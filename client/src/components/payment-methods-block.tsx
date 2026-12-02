@@ -4,22 +4,30 @@
 // Remove (MANAGE_PAYMENT_METHODS; the list itself is open to every role, the
 // last four being the owner's "must be visible"), and Add card: a dialog
 // that asks the server for a SetupIntent session (POST
-// /api/accounts/:id/setup-intents) and mounts Stripe's own Payment Element
-// against its client secret, so no card number ever reaches PestFlow (PCI
+// /api/accounts/:id/setup-intents) and mounts Stripe's own Card Element (one
+// line: number, expiry, CVC, ZIP - Pass 40b, FB-024: the Payment Element it
+// replaced is a customer checkout form, with Link's "save my information"
+// sections, too tall for a laptop; the office keys a card in for a customer,
+// so Link is disabled) and confirms the session's client secret with it, so
+// no card number ever reaches PestFlow (PCI
 // SAQ-A - PLAN_BILLING_V1.md §1.2); on success the SetupIntent id goes to
 // POST /api/accounts/:id/payment-methods, which reads the intent back from
 // the provider and stores the display fields. Stripe.js loads from
 // js.stripe.com only when the dialog opens, keyed by the org's publishable
 // key. No provider connected (Settings -> Payments): Add card says so and
 // does nothing (dev rule 6). The block is account-level - cards belong to
-// the account, a billing profile picks one (PaymentMethodSelect).
+// the account, a billing profile picks one (PaymentMethodSelect). Pass 40b
+// (FB-025): a card takes an optional nickname ("Tenant") - typed in the Add
+// card dialog, changed from the row's Rename (PATCH /api/payment-methods/:id);
+// PestFlow's own field, never sent to the provider.
 
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { loadStripe, type Stripe } from "@stripe/stripe-js";
-import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
+import { CardElement, Elements, useElements, useStripe } from "@stripe/react-stripe-js";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,6 +49,7 @@ import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
 import { invalidatePaymentMethodViews } from "@/lib/invalidate-audit-views";
 import { can, describePermissionHolders, PERMISSIONS } from "@shared/permissions";
 import {
+  PAYMENT_METHOD_NICKNAME_MAX,
   describePaymentProvider,
   describeStoredPaymentMethod,
   isPaymentMethodExpired,
@@ -132,7 +141,19 @@ export function PaymentMethodsBlock({
   const { data: provider } = usePaymentProviderSummary();
   const [addOpen, setAddOpen] = useState(false);
   const [removing, setRemoving] = useState<StoredPaymentMethodSummary | null>(null);
+  const [renaming, setRenaming] = useState<StoredPaymentMethodSummary | null>(null);
+  const [nicknameDraft, setNicknameDraft] = useState("");
 
+  const rename = useMutation({
+    mutationFn: async ({ method, nickname }: { method: StoredPaymentMethodSummary; nickname: string }) =>
+      (await apiRequest("PATCH", `/api/payment-methods/${method.id}`, { nickname: nickname.trim() || null })).json(),
+    onSuccess: () => {
+      invalidatePaymentMethodViews();
+      setRenaming(null);
+      toast({ title: "Card nickname saved" });
+    },
+    onError: (err: Error) => toast({ title: "Could not save the nickname", description: getApiErrorMessage(err), variant: "destructive" }),
+  });
   const makeDefault = useMutation({
     mutationFn: async (method: StoredPaymentMethodSummary) => (await apiRequest("POST", `/api/payment-methods/${method.id}/make-default`, {})).json(),
     onSuccess: () => {
@@ -189,6 +210,9 @@ export function PaymentMethodsBlock({
                     Make default
                   </Button>
                 )}
+                <Button type="button" size="sm" variant="ghost" onClick={() => { setNicknameDraft(method.nickname ?? ""); setRenaming(method); }} disabled={!canManage || rename.isPending} title={canManage ? undefined : managedBy} data-testid={`button-card-rename-${method.id}`}>
+                  {method.nickname ? "Rename" : "Add nickname"}
+                </Button>
                 <Button type="button" size="sm" variant="ghost" onClick={() => setRemoving(method)} disabled={!canManage || remove.isPending} title={canManage ? undefined : managedBy} data-testid={`button-card-remove-${method.id}`}>
                   Remove
                 </Button>
@@ -201,6 +225,41 @@ export function PaymentMethodsBlock({
         <p className="text-xs text-muted-foreground" data-testid={`text-${idPrefix}-no-provider`}>No payment provider is connected yet - Settings &rarr; Payments.</p>
       )}
       <AddCardDialog accountId={accountId} open={addOpen} onOpenChange={setAddOpen} provider={provider ?? null} />
+      <Dialog open={!!renaming} onOpenChange={(open) => { if (!open) setRenaming(null); }}>
+        <DialogContent className="max-w-sm" data-testid="dialog-card-nickname">
+          <DialogHeader>
+            <DialogTitle>Card nickname</DialogTitle>
+          </DialogHeader>
+          {/* A div, not a form: this dialog renders inside Edit Location's form, and a nested submit would save the location. */}
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">{renaming ? describeStoredPaymentMethod({ ...renaming, nickname: null }) : ""}</p>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-card-nickname`}>Nickname (optional)</Label>
+              <Input
+                id={`${idPrefix}-card-nickname`}
+                value={nicknameDraft}
+                maxLength={PAYMENT_METHOD_NICKNAME_MAX}
+                placeholder="e.g. Tenant, Office card"
+                onChange={(e) => setNicknameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (renaming && !rename.isPending) rename.mutate({ method: renaming, nickname: nicknameDraft });
+                  }
+                }}
+                data-testid="input-card-nickname"
+              />
+              <p className="text-xs text-muted-foreground">Shown beside the card wherever it is listed. Leave it blank for none.</p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setRenaming(null)} disabled={rename.isPending}>Cancel</Button>
+              <Button type="button" onClick={() => { if (renaming) rename.mutate({ method: renaming, nickname: nicknameDraft }); }} disabled={rename.isPending} data-testid="button-card-nickname-save">
+                {rename.isPending ? "Saving..." : "Save"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       <AlertDialog open={!!removing} onOpenChange={(open) => { if (!open) setRemoving(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -220,10 +279,23 @@ export function PaymentMethodsBlock({
 }
 
 // The capture dialog. Opening it asks the server for a SetupIntent session;
-// the Payment Element mounts against the session's client secret (one
-// Elements instance per session - the secret is single-use); Save confirms
-// with Stripe in the browser (no redirect for a card) and then posts the
-// intent id for the server to verify and store.
+// the Card Element mounts in one Elements instance per session (the secret
+// is single-use); Save confirms the session's client secret with the card
+// in the browser (the bank's 3-D Secure prompt, when a card asks for one,
+// opens over the dialog) and then posts the intent id for the server to
+// verify and store. The dialog scrolls inside the window (Pass 40b).
+//
+// Pass 40b (FB-024): the fields are NOT a <form>. The dialog is rendered
+// from inside Edit Location's own form, and React delivers a submit event
+// through a portal to that form - a Save here also saved the location and
+// closed Edit Location, taking this dialog and a decline's message with it.
+
+/** The theme's foreground as a color Stripe's iframe accepts ("hsl(0, 0%, 9%)" from the "0 0% 9%" the CSS variable holds). */
+function themeColor(variable: string, fallback: string): string {
+  if (typeof window === "undefined") return fallback;
+  const parts = getComputedStyle(document.documentElement).getPropertyValue(variable).trim().split(/\s+/);
+  return parts.length === 3 ? `hsl(${parts.join(", ")})` : fallback;
+}
 function AddCardDialog({
   accountId,
   open,
@@ -256,7 +328,7 @@ function AddCardDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md" data-testid="dialog-add-card">
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto" data-testid="dialog-add-card">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             Add card on file
@@ -274,7 +346,7 @@ function AddCardDialog({
         ) : !session.publishableKey ? (
           <p className="text-sm text-destructive">The payment provider has no publishable key - add it under Settings -&gt; Payments.</p>
         ) : (
-          <Elements key={session.setupIntentId} stripe={stripePromise} options={{ clientSecret: session.clientSecret }}>
+          <Elements key={session.setupIntentId} stripe={stripePromise}>
             <CardForm accountId={accountId} session={session} onDone={() => onOpenChange(false)} providerName={provider?.provider ?? session.provider} />
           </Elements>
         )}
@@ -290,45 +362,93 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [makeDefault, setMakeDefault] = useState(false);
+  const [nickname, setNickname] = useState("");
+  const [cardComplete, setCardComplete] = useState(false);
+  const cardStyle = useMemo(
+    () => ({
+      base: { fontSize: "16px", color: themeColor("--foreground", "#171717"), "::placeholder": { color: themeColor("--muted-foreground", "#737373") } },
+      invalid: { color: themeColor("--destructive", "#c51111") },
+    }),
+    [],
+  );
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!stripe || !elements) return;
+  // A refusal is said twice: the banner above the card field (it stays) and a toast (seen wherever the dialog is scrolled).
+  const fail = (message: string) => {
+    setError(message);
+    toast({ title: "The card was not saved", description: message, variant: "destructive" });
+  };
+
+  const submit = async () => {
+    if (!stripe || !elements || submitting) return;
+    const card = elements.getElement(CardElement);
+    if (!card) return;
     setSubmitting(true);
     setError(null);
-    const result = await stripe.confirmSetup({ elements, confirmParams: { return_url: window.location.href }, redirect: "if_required" });
-    if (result.error) {
-      setError(result.error.message ?? "The card was not saved");
-      setSubmitting(false);
-      return;
-    }
-    const setupIntentId = result.setupIntent?.id ?? session.setupIntentId;
     try {
-      const res = await apiRequest("POST", `/api/accounts/${accountId}/payment-methods`, { setupIntentId, makeDefault });
+      const result = await stripe.confirmCardSetup(session.clientSecret, { payment_method: { card } });
+      if (result.error) {
+        fail(result.error.message ?? "The card was declined or could not be verified");
+        return;
+      }
+      const setupIntentId = result.setupIntent?.id ?? session.setupIntentId;
+      const res = await apiRequest("POST", `/api/accounts/${accountId}/payment-methods`, { setupIntentId, makeDefault, nickname: nickname.trim() || null });
       const saved = (await res.json()) as StoredPaymentMethodSummary;
       invalidatePaymentMethodViews();
       toast({ title: "Card saved", description: `${describeStoredPaymentMethod(saved)} is on file${saved.isDefault ? " as the default card" : ""}.` });
       onDone();
     } catch (err) {
-      setError(getApiErrorMessage(err));
+      fail(getApiErrorMessage(err));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <form onSubmit={submit} className="space-y-4" data-testid="form-add-card">
-      <PaymentElement options={{ layout: "tabs" }} />
+    <div className="space-y-4" data-testid="form-add-card">
+      {error && (
+        <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive" data-testid="text-add-card-error">
+          {error}
+        </p>
+      )}
+      <div className="space-y-1.5">
+        <Label>Card</Label>
+        <div className="rounded-md border border-input bg-background px-3 py-2.5" data-testid="field-add-card">
+          <CardElement
+            options={{ disableLink: true, style: cardStyle }}
+            onChange={(event) => {
+              setCardComplete(event.complete);
+              if (event.error) setError(event.error.message);
+              else if (error) setError(null);
+            }}
+          />
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="add-card-nickname">Nickname (optional)</Label>
+        <Input
+          id="add-card-nickname"
+          value={nickname}
+          maxLength={PAYMENT_METHOD_NICKNAME_MAX}
+          placeholder="e.g. Tenant, Office card"
+          onChange={(e) => setNickname(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (cardComplete) void submit();
+            }
+          }}
+          data-testid="input-add-card-nickname"
+        />
+      </div>
       <label className="flex items-center gap-2 text-sm">
         <Checkbox checked={makeDefault} onCheckedChange={(checked) => setMakeDefault(checked === true)} data-testid="checkbox-add-card-default" />
         <span>Make this the account's default card</span>
       </label>
-      {error && <p className="text-sm text-destructive" data-testid="text-add-card-error">{error}</p>}
       <p className="text-xs text-muted-foreground">The card details go to {describePaymentProvider(providerName)} directly; PestFlow stores the brand, last four and expiry.</p>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onDone} disabled={submitting}>Cancel</Button>
-        <Button type="submit" disabled={!stripe || !elements || submitting} data-testid="button-add-card-save">{submitting ? "Saving..." : "Save card"}</Button>
+        <Button type="button" onClick={() => void submit()} disabled={!stripe || !elements || !cardComplete || submitting} data-testid="button-add-card-save">{submitting ? "Saving..." : "Save card"}</Button>
       </div>
-    </form>
+    </div>
   );
 }

@@ -160,6 +160,35 @@ export function describeLocationBilling(billing: LocationBillingProjection | nul
   return `${billing.label} (${describeBillingProfileSource(billing.source)})`;
 }
 
+/** The header chip since Pass 40b (FB-027): the label alone - "Corporate Card", "No billing profile". Where it came from is the chip's tooltip. */
+export function describeLocationBillingShort(billing: LocationBillingProjection | null | undefined): string {
+  if (!billing || billing.source === "NONE" || !billing.label) return "No billing profile";
+  return billing.label;
+}
+
+/**
+ * Pass 40b (FB-026): the label a billing profile gets from its type when the
+ * office has not typed one - "Card on file", "ACH", "Net 30 invoice" /
+ * "Invoice", "Cash", "Check". The form fills the label field with it and
+ * follows the type until the label is edited by hand.
+ */
+export function deriveBillingProfileLabel(
+  billingType: string | null | undefined,
+  invoiceTerms: string | null | undefined,
+  describeTerms: (invoiceTerms: string | null | undefined) => string | null,
+): string {
+  switch (billingType) {
+    case "card":
+      return "Card on file";
+    case "invoice_terms": {
+      const terms = invoiceTerms ? describeTerms(invoiceTerms) : null;
+      return terms ? `${terms} invoice` : "Invoice";
+    }
+    default:
+      return describeBillingType(billingType) ?? "Billing profile";
+  }
+}
+
 /** "Card", "Invoice terms · Net 30" - the type with the terms when the type carries them. */
 export function describeBillingProfileTerms(
   billing: { billingType: string | null; invoiceTerms: string | null } | null | undefined,

@@ -31,13 +31,15 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews, invalidateBillingProfileViews } from "@/lib/invalidate-audit-views";
 import { PaymentMethodSelect, PaymentMethodsBlock, useAccountPaymentMethods } from "@/components/payment-methods-block";
-import { describeStoredPaymentMethod, type StoredPaymentMethodSummary } from "@shared/payment-methods";
+import { describeStoredPaymentMethod, describeStoredPaymentMethodShort, type StoredPaymentMethodSummary } from "@shared/payment-methods";
 import {
   BILLING_TYPES,
   INVOICE_TERMS,
+  deriveBillingProfileLabel,
   describeBillingProfileTerms,
   describeBillingType,
   describeLocationBilling,
+  describeLocationBillingShort,
   type BillingDefaults,
   type BillingProfileSummary,
   type LocationBillingProjection,
@@ -162,10 +164,25 @@ function billingProfileFormFromTemplate(template: BillingProfileTemplate | null 
   };
 }
 
-/** The fields POST / PATCH /api/billing-profiles take from the form. */
+/** Pass 40b (FB-026): the label the form's type (and terms) gives a profile - what the Label field is filled with until it is typed over. */
+function derivedBillingProfileLabel(form: Pick<BillingProfileFormState, "billingType" | "invoiceTerms">): string {
+  return deriveBillingProfileLabel(form.billingType, form.invoiceTerms || null, describeInvoiceTerms);
+}
+
+/**
+ * A type or terms change on the form: the label follows while it is blank
+ * or still the one the previous type gave it; a label the office typed (or
+ * a template's name) is left alone.
+ */
+function withBillingTypeChange(form: BillingProfileFormState, change: Pick<BillingProfileFormState, "billingType" | "invoiceTerms">): BillingProfileFormState {
+  const follows = !form.label.trim() || form.label.trim() === derivedBillingProfileLabel(form);
+  return { ...form, ...change, label: follows ? derivedBillingProfileLabel(change) : form.label };
+}
+
+/** The fields POST / PATCH /api/billing-profiles take from the form. A blank label is the derived one (Pass 40b). */
 function billingProfilePayload(form: BillingProfileFormState) {
   return {
-    label: form.label.trim(),
+    label: form.label.trim() || derivedBillingProfileLabel(form),
     billingType: form.billingType,
     invoiceTerms: form.billingType === "invoice_terms" && form.invoiceTerms ? form.invoiceTerms : null,
     billingName: form.billingName.trim() || null,
@@ -210,12 +227,13 @@ function BillingProfileFields({
     <div className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-label`}>Label *</Label>
-          <Input id={`${idPrefix}-label`} data-testid={`input-${idPrefix}-label`} placeholder="e.g. Net 30 invoice, Corporate card" value={form.label} onChange={(e) => onChange({ ...form, label: e.target.value })} />
+          <Label htmlFor={`${idPrefix}-label`}>Label</Label>
+          <Input id={`${idPrefix}-label`} data-testid={`input-${idPrefix}-label`} placeholder={derivedBillingProfileLabel(form)} value={form.label} onChange={(e) => onChange({ ...form, label: e.target.value })} />
+          <p className="text-xs text-muted-foreground" data-testid={`text-${idPrefix}-label-hint`}>Filled in from the billing type. Type your own to tell two profiles apart.</p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor={`${idPrefix}-type`}>Billing Type</Label>
-          <Select value={form.billingType} onValueChange={(value) => onChange({ ...form, billingType: value, invoiceTerms: value === "invoice_terms" ? form.invoiceTerms : "" })}>
+          <Select value={form.billingType} onValueChange={(value) => onChange(withBillingTypeChange(form, { billingType: value, invoiceTerms: value === "invoice_terms" ? form.invoiceTerms : "" }))}>
             <SelectTrigger id={`${idPrefix}-type`} data-testid={`select-${idPrefix}-type`}><SelectValue /></SelectTrigger>
             <SelectContent>
               {BILLING_TYPES.map((type) => (
@@ -228,7 +246,7 @@ function BillingProfileFields({
       {form.billingType === "invoice_terms" && (
         <div className="space-y-1.5">
           <Label htmlFor={`${idPrefix}-terms`}>Invoice Terms</Label>
-          <Select value={form.invoiceTerms || "NONE"} onValueChange={(value) => onChange({ ...form, invoiceTerms: value === "NONE" ? "" : value })}>
+          <Select value={form.invoiceTerms || "NONE"} onValueChange={(value) => onChange(withBillingTypeChange(form, { billingType: form.billingType, invoiceTerms: value === "NONE" ? "" : value }))}>
             <SelectTrigger id={`${idPrefix}-terms`} data-testid={`select-${idPrefix}-terms`}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="NONE">Unset - invoices get no due date</SelectItem>
@@ -1036,11 +1054,7 @@ function AddLocationDialog({
       return;
     }
 
-    if (billingMode === "OVERRIDE" && !billingForm.label.trim()) {
-      toast({ title: "A billing override needs a label", variant: "destructive" });
-      return;
-    }
-
+    // Pass 40b (FB-026): an override no longer needs a typed label - a blank one is saved as the billing type's.
     mutation.mutate(form);
   };
 
@@ -1357,11 +1371,7 @@ function EditLocationDialog({
       }
     }
 
-    if (billingMode === "OVERRIDE" && !overrideForm.label.trim()) {
-      toast({ title: "A billing override needs a label", variant: "destructive" });
-      return;
-    }
-
+    // Pass 40b (FB-026): an override no longer needs a typed label - a blank one is saved as the billing type's.
     mutation.mutate(form);
   };
 
@@ -1497,7 +1507,7 @@ function EditLocationDialog({
                 ? "Every location of this account bills this way unless it has an override."
                 : defaultTemplate
                   ? `This account has no billing default yet. Saving with a label creates one - prefilled from the Settings default template "${defaultTemplate.name}".`
-                  : "This account has no billing default yet. Saving with a label creates one; leave the label blank to keep none."}
+                  : "This account has no billing default yet. Pick a billing type (the label fills in) or type a label, and saving creates one; leave the label blank to keep none."}
             </p>
           </div>
           <BillingProfileFields form={accountDefaultForm} onChange={setAccountDefaultForm} idPrefix="edit-account-default" paymentMethods={accountPaymentMethods ?? []} />
@@ -4472,10 +4482,19 @@ export default function CustomerDetail() {
                         <MapPin className="h-3 w-3 mr-1" /> Primary: {primaryLocation.name}
                       </Badge>
                     )}
-                    <Badge variant="secondary" className="text-xs" data-testid="chip-billing" title={locationBillingTerms ?? "No billing profile resolves for the selected location"}>
-                      <CreditCard className="h-3 w-3 mr-1" /> Billing: {describeLocationBilling(locationBilling)}
+                    {/* Pass 40b (FB-027): the chip is the label and the card's brand + last four; where the profile
+                        comes from, its terms, the card's nickname and expiry are the tooltip (and the location line below). */}
+                    <Badge
+                      variant="secondary"
+                      className="text-xs"
+                      data-testid="chip-billing"
+                      title={locationBilling && locationBilling.source !== "NONE"
+                        ? [describeLocationBilling(locationBilling), locationBillingTerms, locationBilling.paymentMethod ? describeStoredPaymentMethod(locationBilling.paymentMethod) : null].filter(Boolean).join(" · ")
+                        : "No billing profile resolves for the selected location"}
+                    >
+                      <CreditCard className="h-3 w-3 mr-1" /> Billing: {describeLocationBillingShort(locationBilling)}
                       {/* Pass 40 (C6.1; B18): the card the profile charges - brand and last four, never a token. */}
-                      {locationBilling?.paymentMethod ? <span data-testid="chip-billing-card"> · {describeStoredPaymentMethod(locationBilling.paymentMethod)}</span> : null}
+                      {locationBilling?.paymentMethod ? <span data-testid="chip-billing-card"> · {describeStoredPaymentMethodShort(locationBilling.paymentMethod)}</span> : null}
                     </Badge>
                     <CustomerAgingChips aging={customerAging} locationCount={allLocations?.length ?? 0} />
                     <TechnicianPreferenceChips entries={activeLocationPreferences?.accountRows ?? []} testIdPrefix="chip-account-technician-preference" />

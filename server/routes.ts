@@ -33,7 +33,7 @@ import type { Request } from "express";
 import { requirePermission } from "./auth";
 import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentMethodError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
-import { PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
+import { PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
 import { USER_STATUSES } from "@shared/users";
 import { HISTORY_REVERT_CODES, type RevertableAuditEntityType } from "@shared/audit";
@@ -1516,8 +1516,11 @@ export async function registerRoutes(
       makeDefault: z.boolean().optional(),
       billingProfileId: z.string().trim().min(1).nullable().optional(),
       locationId: z.string().trim().min(1).nullable().optional(),
+      nickname: z.string().trim().max(PAYMENT_METHOD_NICKNAME_MAX).nullable().optional(),
     })
     .strict();
+  // Pass 40b (FB-025): the one field a card on file's PATCH takes.
+  const paymentMethodNicknameSchema = z.object({ nickname: z.string().trim().max(PAYMENT_METHOD_NICKNAME_MAX).nullable() }).strict();
 
   app.get("/api/payment-provider", async (req, res) => {
     res.json(await req.storage.getPaymentProviderAccount());
@@ -1573,6 +1576,18 @@ export async function registerRoutes(
     try {
       res.json(await req.storage.setDefaultPaymentMethod(req.params.id, getAuditActor(req)));
     } catch (e: any) {
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 40b (FB-025): name or rename a card - the nickname only (strict).
+  app.patch("/api/payment-methods/:id", requirePermission(PERMISSIONS.MANAGE_PAYMENT_METHODS), async (req, res) => {
+    try {
+      const validated = paymentMethodNicknameSchema.parse(req.body);
+      res.json(await req.storage.setPaymentMethodNickname(req.params.id, validated.nickname, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
       if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }

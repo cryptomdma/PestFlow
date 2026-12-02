@@ -157,6 +157,17 @@ export interface PaymentMethodDisplay {
   isDefault: boolean;
   status: StoredPaymentMethodStatus;
   livemode: boolean;
+  /** Pass 40b (FB-025): the office's own name for the card ("Tenant", "Office card"); null = none. Display only. */
+  nickname: string | null;
+}
+
+/** Pass 40b (FB-025): the longest nickname a card on file takes. */
+export const PAYMENT_METHOD_NICKNAME_MAX = 40;
+
+/** A typed nickname as stored: trimmed, blank = null. */
+export function normalizePaymentMethodNickname(value: string | null | undefined): string | null {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed ? trimmed.slice(0, PAYMENT_METHOD_NICKNAME_MAX) : null;
 }
 
 /** One row of GET /api/accounts/:accountId/payment-methods. */
@@ -187,6 +198,8 @@ export interface ConfirmPaymentMethodInput {
   billingProfileId?: string | null;
   /** A location of the account the card is noted against (display only; the card belongs to the account). */
   locationId?: string | null;
+  /** Pass 40b (FB-025): the office's name for the card; blank or absent = none. */
+  nickname?: string | null;
 }
 
 const CARD_BRAND_LABELS: Record<string, string> = {
@@ -219,11 +232,17 @@ export function isPaymentMethodExpired(method: { expMonth: number | null; expYea
   return now.getTime() >= firstDayAfter.getTime();
 }
 
-/** "Visa •••• 4242 · exp 04/28" - the chip, the dialog rows, the ticket header one day. */
+/** "Visa •••• 4242" - the customer screen's billing chip (Pass 40b, FB-027: no expiry, no nickname). */
+export function describeStoredPaymentMethodShort(method: PaymentMethodDisplay | null | undefined): string {
+  if (!method) return "No card on file";
+  return `${describeCardBrand(method.brand, method.type)} •••• ${method.last4}`;
+}
+
+/** "Visa •••• 4242 · exp 04/28", "Tenant · Visa •••• 4242 · exp 04/28" with a nickname (Pass 40b) - the dialog rows, the selects, the location line. */
 export function describeStoredPaymentMethod(method: PaymentMethodDisplay | null | undefined): string {
   if (!method) return "No card on file";
   const expiry = formatCardExpiry(method.expMonth, method.expYear);
-  return `${describeCardBrand(method.brand, method.type)} •••• ${method.last4}${expiry ? ` · exp ${expiry}` : ""}`;
+  return `${method.nickname ? `${method.nickname} · ` : ""}${describeStoredPaymentMethodShort(method)}${expiry ? ` · exp ${expiry}` : ""}`;
 }
 
 /** The account's default card: the active row flagged default, else the first active row (the oldest), else null. */

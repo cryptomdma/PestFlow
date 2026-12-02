@@ -31,13 +31,35 @@ run `db:push` afterwards.
 `ON_ERROR_STOP=1` matters: without it a failing statement leaves a half-restored database that still
 looks like it worked. Keep dumps out of the repo (`*.sql` is not gitignored) and off OneDrive.
 
+**Never restore over an older database** (found 2026-12-02, moving the work to a second machine): a
+custom-format dump restored with `pg_restore --clean --if-exists` into a database that already held an
+older copy only drops the objects the dump contains, so a table a later pass dropped survives from the
+old copy. There it was `technicians` (dropped by Pass 38): `bootstrapTechnicianUsers` found it and logged
+`column "user_id" does not exist` on every boot, with the server otherwise running. Restore into an
+empty database as above; to check an existing one, compare
+`SELECT tablename FROM pg_tables WHERE schemaname = 'public'` with the dump's `pg_restore -l` list.
+
+## A second dev machine
+- The other machine's repo is `C:\dev\PestFlow-main`, on Node 26.13.1 / npm 11.20 (the pinned version is
+  24, `.nvmrc`). Its npm does not run dependency install scripts until they are approved (the `esbuild`
+  and `bufferutil` warnings after `npm ci`); the app runs without them.
+- `git pull`, `npm ci` (again after any checkout that changes `package.json`), then the database: dump on
+  the old machine, restore into an EMPTY database on the new one (above).
+- `.env` is per machine. `PAYMENT_CREDENTIALS_KEY` differs per machine, so the Stripe keys are entered
+  again under Settings → Payments after a restore (a provider row saved under another machine's key does
+  not decrypt).
+- The agent's scratchpad is per machine and per session: a kit a handoff names (`smoke40.mts`,
+  `pass41-inventory.md`) exists only where that session ran.
+
 ## Payments (Stripe) locally - Pass 40 (C6.1)
 - Add `PAYMENT_CREDENTIALS_KEY` to `.env` (64 hex characters; `PROJECT_MAP.md` has the one-liner) and restart,
   or Settings → Payments cannot store a key and every boot warns.
 - Connect a Stripe **test** account on Settings → Payments: mode Test, the `pk_test_...` publishable key and
   the `sk_test_...` secret key from the Stripe dashboard. Never a live key on the dev database.
-- Then Edit Location on any customer shows "Cards on file" - Add card opens Stripe's own form (test card
-  4242 4242 4242 4242, any future expiry, any CVC). The card number never reaches PestFlow.
+- Then Edit Location on any customer shows "Cards on file" - Add card opens Stripe's own card field (test
+  card 4242 4242 4242 4242, any future expiry, any CVC and ZIP; 4000 0000 0000 0002 is declined, 4000 0025
+  0000 3155 asks for 3-D Secure). The card number never reaches PestFlow. Since Pass 40b the field is the
+  one-line Card Element with Link disabled, and a card takes an optional nickname.
 - A smoke test without a key starts the server with `PAYMENT_PROVIDER_FAKE_ALLOWED=1` and connects
   `provider: "fake"` through `PUT /api/payment-provider` (see the Pass 40 smoke test in the session's
   scratchpad); the fake provider is refused without that flag and always in production.

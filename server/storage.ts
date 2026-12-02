@@ -81,6 +81,7 @@ import {
   FAKE_PAYMENT_PROVIDER,
   PAYMENT_METHOD_ERROR_CODES,
   PAYMENT_PROVIDER_ERROR_CODES,
+  normalizePaymentMethodNickname,
   resolveProfilePaymentMethod,
   stripePublishableKeyMode,
   stripeSecretKeyMode,
@@ -454,6 +455,7 @@ function summarizeStoredPaymentMethod(row: StoredPaymentMethod): StoredPaymentMe
     isDefault: row.isDefault,
     status: row.status === "removed" ? "removed" : "active",
     livemode: row.livemode,
+    nickname: row.nickname,
     addedByLabel: row.addedByLabel,
     createdAt: row.createdAt,
     removedAt: row.removedAt,
@@ -473,6 +475,7 @@ function paymentMethodAuditSnapshot(row: StoredPaymentMethod): Record<string, un
     isDefault: row.isDefault,
     status: row.status,
     livemode: row.livemode,
+    nickname: row.nickname,
     addedByLabel: row.addedByLabel,
     removedAt: row.removedAt,
   };
@@ -1852,6 +1855,7 @@ export interface IStorage {
   createSetupIntentForAccount(accountId: string, actor?: AuditActor | null): Promise<SetupIntentSession>;
   confirmSetupIntentForAccount(accountId: string, input: ConfirmPaymentMethodInput, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
   setDefaultPaymentMethod(paymentMethodId: string, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
+  setPaymentMethodNickname(paymentMethodId: string, nickname: string | null, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
   removePaymentMethod(paymentMethodId: string, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
 
   getNotesByLocation(locationId: string): Promise<CustomerNote[]>;
@@ -5094,6 +5098,7 @@ export class DatabaseStorage implements IStorage {
             isDefault: active.length === 0,
             status: "active",
             livemode: result.livemode,
+            nickname: normalizePaymentMethodNickname(input.nickname),
             addedByUserId: actor?.userId ?? null,
             addedByLabel: actor?.actorLabel ?? null,
           })
@@ -5121,6 +5126,30 @@ export class DatabaseStorage implements IStorage {
         throw new PaymentMethodError(409, PAYMENT_METHOD_ERROR_CODES.REMOVED, "A removed card cannot be made the default");
       }
       return summarizeStoredPaymentMethod(await this.setPaymentMethodDefaultTx(tx, row, actor));
+    });
+  }
+
+  // Pass 40b (FB-025): name or rename a card on file - PestFlow's own display
+  // field, nothing goes to the provider. Blank clears it; an unchanged value
+  // writes nothing; a removed card is refused like make-default.
+  async setPaymentMethodNickname(paymentMethodId: string, nickname: string | null, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary> {
+    return db.transaction(async (tx) => {
+      const [row] = await tx.select().from(paymentMethods).where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, paymentMethodId)));
+      if (!row) {
+        throw new PaymentMethodError(404, PAYMENT_METHOD_ERROR_CODES.NOT_FOUND, "Card on file not found");
+      }
+      if (row.status !== "active") {
+        throw new PaymentMethodError(409, PAYMENT_METHOD_ERROR_CODES.REMOVED, "A removed card cannot be renamed");
+      }
+      const next = normalizePaymentMethodNickname(nickname);
+      if ((row.nickname ?? null) === next) return summarizeStoredPaymentMethod(row);
+      const [updated] = await tx
+        .update(paymentMethods)
+        .set({ nickname: next, updatedAt: new Date() })
+        .where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, row.id)))
+        .returning();
+      await this.auditChangeTx(tx, "payment_method", row.id, paymentMethodAuditSnapshot(row), paymentMethodAuditSnapshot(updated), actor);
+      return summarizeStoredPaymentMethod(updated);
     });
   }
 

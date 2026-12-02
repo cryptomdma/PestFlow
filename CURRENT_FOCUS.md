@@ -39,7 +39,8 @@ Pass 34 (billing profile on the customer screen, C5.2) is merged (PR #106); Pass
 C5.3) is merged (PR #107); Pass 36 (UI hygiene, C5.4) is merged (PR #108); Pass 37 (role profiles in Settings,
 C5.6) is merged (PR #109); Pass 38 (technicians are users, C5.7 - the last scheduled Phase 5 row) is merged
 (PR #110); Pass 39 (schema and settings hygiene, C5.8 - the last Phase 5 row built) is merged (PR #111); Pass 40
-(the payment provider port, C6.1 - the first Phase 6 row) is pushed, awaiting merge; **next pass: 41, charge from
+(the payment provider port, C6.1 - the first Phase 6 row, with the owner's first hands-on notes FB-024 to FB-027 as
+Pass 40b on the same PR) is pushed, awaiting merge; **next pass: 41, charge from
 the invoice** (C6.2), unless the owner sequences C5.5, C5.9 or C5.10 first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
@@ -1971,6 +1972,39 @@ and, until the env key is set, the `PAYMENT_CREDENTIALS_KEY is unset` warning on
 FB-023 reviewed: QUALIFIED - the per-agreement card pointer joins C6.2's auto-charge; the payer-split half is a
 billing-profile-per-agreement question for the owner.
 
+Pass 40b (2026-12-02, Pass 40's branch and PR #112, C6.1b) pushed, awaiting merge with it. **The owner's first
+hands-on test of the card on file**, on a second dev machine with a Stripe test account connected (cards saved,
+3-D Secure worked): four notes, logged as FB-024 to FB-027 and built on the open PR at the owner's word. **(1) The
+Add card dialog (FB-024):** Stripe's Payment Element is a customer checkout form (Link's "save my information"
+sections) and stood taller than a laptop screen - replaced by the one-line Card Element with Link disabled
+(`stripe.confirmCardSetup` on the session's client secret), the dialog limited to 90% of the window with its own
+scroll. The "no clear error" on a declined card had a cause in the code, not in Stripe: the card fields were a
+`<form>` rendered from inside Edit Location's form, and React delivers a submit through the dialog's portal to
+the outer form, so Save card ALSO saved the location and closed Edit Location, taking the dialog and the decline
+message with it. The fields are a `<div>` with `type="button"` buttons now; a refusal is a banner above the card
+field and a toast; Save is disabled until the card is complete. **(2) A card nickname (FB-025, from the owner's
+FB-023 answer):** `payment_methods.nickname` (nullable, 40 characters; the bootstrap adds the column and prints
+once), typed in the Add card dialog, changed by the row's Add nickname / Rename through `PATCH
+/api/payment-methods/:id` (MANAGE_PAYMENT_METHODS, strict, audited, 409 on a removed card); every card
+projection carries it and `describeStoredPaymentMethod` prints it first ("Tenant · Visa •••• 4242 · exp 11/28").
+**(3) The billing profile label (FB-026, the owner's option 4a):** filled from the billing type and terms
+(`deriveBillingProfileLabel`: "Card on file", "Net 30 invoice", ...), following the type until it is typed
+over; a blank label saves as the derived one, so the two "A billing override needs a label" refusals are gone;
+an untouched blank label on an account with no default still creates none. **(4) The header chip (FB-027):**
+"Billing: CC on File · Visa •••• 4242" - the source, the terms, the nickname and the expiry moved to its hover
+text; the location line is unchanged. **FB-023:** the owner answered - a card per agreement, chosen from the
+account's cards, with a cardholder name and an optional nickname at capture; reviewed QUALIFIED again: the
+nickname is built, the pointer is C6.2b's, and two points are still open (a cardholder-name field; whether the
+tenant needs their own Bill To). **Verified** on PORT=5001 against a copy (`pestflow_verify`, dropped) with the
+fake provider: `npm run check` clean; boot 1 printed the column, boot 2 only the serving line; 33 smoke
+assertions; Vite 200 on both client modules. **Not rendered in a browser** - the Card Element, the banner, the
+rename dialog, the label and the chip are the owner's check after restarting `npm run dev:full` (the server and
+the schema changed). **Found on this machine:** its dev database was restored over an older copy and kept a
+pre-Pass-38 `technicians` table, so every boot logs `Technician users bootstrap error: column "user_id" does not
+exist` (the server runs); the fix is `DROP TABLE technicians` on that database - proved on the copy (a third
+boot with an empty error log), left for the owner to approve on the dev database; `DEV_NOTES.md` records the
+trap and the second machine (Node 26.13.1, `C:\dev\PestFlow-main`, no Pass 40 scratchpad kit).
+
 Next up: **Pass 41** — charge from the invoice (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2 - the second Phase 6
 row; the owner may sequence C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the home
 address) or C5.10 (the workflow gates) ahead of it): "Charge card on file" / "Process card" on the invoice
@@ -2240,12 +2274,15 @@ final message. Written 2026-10-09, after Pass 40 was pushed as `feature/phase-6-
 Its ground truth came from a read-only Explore subagent's inventory of the working tree at the START of Pass 40
 (origin/main after PR #111, before Pass 40's code), plus the SQL it ran, with the key file:line citations
 below re-grepped on the finished Pass 40 tree. They are that tree's, so run the SQL and grep the names
-before trusting any claim.
+before trusting any claim. **Amended 2026-12-02 by Pass 40b** (same branch and PR): the "Pass 40b" paragraph
+inside the prompt lists what that addendum changed, the line shifts it caused per file, the owner's FB-023
+answer and the second dev machine; the Pass 40 citations elsewhere in the prompt were NOT re-grepped one by
+one - apply the shifts or grep the names.
 
 ```text
 Start Pass 41 — Charge from the invoice (C6.2)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2 (grep `| C6.2 |`, :445 after Pass 40's doc edits; C6.1 :444 is the row
-just built, C6.3 :446 is email): "Charge from the invoice (modal: 'Charge card on file' / 'Process card' ->
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2 (grep `| C6.2 |`, :446 after Pass 40b's doc edits; C6.1 :444 and C6.1b
+:445 are the rows just built, C6.3 :447 is email): "Charge from the invoice (modal: 'Charge card on file' / 'Process card' ->
 PaymentIntent -> payment CAPTURED -> applied), refunds through the provider, webhooks via a transactional outbox;
 batch auto-charge with the confirmation prompt (billing profile autoChargeOnFile); 'pay this invoice' magic link
 (access_tokens, V1 §1.8). Card icon on the ticket and appointment details, last four behind a click,
@@ -2268,7 +2305,60 @@ OWNER_FEEDBACK.md (its review process applies at the start and end of the sessio
 entries (Pass 39, Pass 40 and "Next up") are the ones that matter.
 
 Branch feature/phase-6-charge-from-invoice from origin/main. Confirm main contains the Pass 40 merge
-(feature/phase-6-payment-provider-port) before branching.
+(feature/phase-6-payment-provider-port, PR #112 - it carries Pass 40b too) before branching.
+
+Pass 40b (2026-12-02, on PR #112 - read "Pass 40b addendum" under "Shipped in Pass 40" in the roadmap and the Pass
+40b entry in CURRENT_FOCUS): my first hands-on test, built on the open PR. What it changed that this prompt's
+Pass 40 facts do not say:
+- The Add card dialog mounts Stripe's CARD Element (disableLink, stripe.confirmCardSetup(clientSecret, {
+  payment_method: { card } })), not the Payment Element; its fields are a <div>, never a <form> - a submit inside a
+  dialog rendered from Edit Location's form crosses the portal and saves the location. Any dialog C6.2 opens from
+  inside another form (the invoice modal, the ticket) must follow that rule; "Process card" (item 3) would be a
+  second Card Element use, not a Payment Element.
+- payment_methods.nickname (nullable, 40 chars) + PaymentMethodDisplay.nickname on every card projection +
+  PATCH /api/payment-methods/:id (strict { nickname }) + IStorage.setPaymentMethodNickname;
+  describeStoredPaymentMethod prints the nickname first, describeStoredPaymentMethodShort is brand + last four (the
+  header chip); the card icon of item (8) should use the short form and put the nickname behind the same click.
+- The billing profile label follows the billing type (deriveBillingProfileLabel, withBillingTypeChange in
+  customer-detail.tsx); a blank label saves as the derived one. The header chip is the label + the short card, the
+  rest in its title (describeLocationBillingShort).
+- FB-023, my answer (OWNER_FEEDBACK.md :56-61): a card per agreement, picked from the account's cards on file, with
+  the cardholder name and an optional nickname collected at capture. The nickname is built; the pointer is item
+  (10). Still open, ask me again before building (10): (a) a typed cardholder-name field beside the nickname, or
+  does the nickname cover it; (b) with only a card choice the tenant's invoices and receipts are still addressed
+  and delivered to the property manager (Bill To comes from the location's billing profile) - is that acceptable,
+  or does the tenant need their own Bill To (the payer-per-agreement half).
+- A 3-D Secure prompt cannot be completed by the office for a customer on the phone; Stripe's MOTO exemption is an
+  account feature Stripe enables on request - ask me whether to pursue it when the charge lands.
+- Line shifts from Pass 40b, for the Pass 40 citations below (add to a cited line at or after the threshold):
+  server/storage.ts +1 from :84, +2 from :457, +3 from :476, +4 from :1855, +5 from :5097, +29 from :5127
+  (setPaymentMethodNickname is :5135; removePaymentMethod :5163; recordPayment :13516; recordPayment and everything after it +29);
+  server/routes.ts +1 from :1519, +3 from :1521, +15 from :1581 (the PATCH is :1585; every later route +15);
+  shared/payment-methods.ts +11 from :160, +13 from :190, +19 from :223 (resolveProfilePaymentMethod is :259);
+  shared/schema.ts +1 from :157; client/src/pages/customer-detail.tsx +2 from :41, +17 from :166, +18 from :214,
+  +14 from :1040, +10 from :1361, +19 from :4476 (BillingProfileFields :214, LocationBillingSelector :290,
+  EditLocationDialog :1168, the cards block :1495, the chip :4497); PLAN_ROADMAP_V2.md +1 from :445 and a further
+  +46 after the Pass 40 "Verified" paragraph (Shipped in Pass 40 is :4738; Part E is :4884); OWNER_FEEDBACK.md
+  FB-023 still :56, the Archive grew by FB-024 to FB-027.
+- This machine is my SECOND dev box (DEV_NOTES.md "A second dev machine"): repo C:\dev\PestFlow-main, Node
+  26.13.1 / npm 11.20, the session's shell tool is PowerShell 5.1 (no Bash tool; write .ps1 files and run them
+  with powershell -File). The Pass 40 scratchpad kit this prompt names (smoke40.mts, boot.sh, counts.sql,
+  pass41-inventory.md, the spec files) is on the OTHER machine (C:/Users/Austin/...) - if I am on this one, say so
+  at the start and either ask me to copy that folder over or redo the inventory with a read-only Explore subagent.
+  Pass 40b's own kit is in its session's scratchpad on this machine (grep -l smoke40b under
+  C:\Users\solar\AppData\Local\Temp\claude\*\*\scratchpad): boot.ps1 (-Name bootN: DATABASE_URL rewritten to
+  pestflow_verify, PORT=5001, PAYMENT_PROVIDER_FAKE_ALLOWED=1, the pid saved), stop.ps1 (walks the 5001 tree to the
+  saved root, refuses the 5000 owner's tree), smoke40b.ps1 + smoke40b-part2.ps1 (Invoke-WebRequest with a
+  WebRequestSession per role; PowerShell 5.1 refuses a Connection header). The copy recipe in PowerShell:
+  docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d postgres
+  -q -c 'CREATE DATABASE pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q -v ON_ERROR_STOP=1
+  -f /tmp/verify.sql"; DROP DATABASE and rm the file at the end.
+- This machine's dev database kept a pre-Pass-38 `technicians` table from before the restore (2 rows from April;
+  nothing references it), so every boot logs "Technician users bootstrap error: column "user_id" does not exist" and
+  carries on. Check whether it is still there (SELECT to_regclass('technicians')); if it is, ask me before dropping
+  it, and expect that error in every boot log until then - it is not your pass's.
+- The dev database now holds my real Stripe TEST account row and the test cards I saved (payment_methods has rows;
+  payment_method / payment_provider_account audit rows exist) - the "DB today" figures below predate that.
 
 This row is LARGE (five features: the charge, refunds, webhooks + the outbox worker, batch auto-charge, the magic
 link, plus the card icon) and most of it is design the owner has not decided. Decide and state, in the pass,
@@ -2393,7 +2483,7 @@ Ground truth today (line numbers from the working tree at the end of Pass 40; th
   schemas :1503 / :1513, GET / PUT / DELETE /api/payment-provider :1522-1545, GET
   /api/accounts/:accountId/payment-methods :1546, POST .../setup-intents :1551, POST .../payment-methods :1560,
   make-default :1572, remove :1583; client/src/components/payment-methods-block.tsx (PaymentMethodsBlock,
-  PaymentMethodSelect, AddCardDialog with loadStripe / Elements / PaymentElement / confirmSetup),
+  PaymentMethodSelect, AddCardDialog with loadStripe / Elements / CardElement / confirmCardSetup since Pass 40b),
   payment-provider-settings-card.tsx (the Payments card), customer-detail.tsx BillingProfileFields :197,
   LocationBillingSelector :272, EditLocationDialog :1154 with the block :1485, the chip :4478; settings.tsx the
   card :2601; lib/invalidate-audit-views.ts invalidatePaymentMethodViews.
@@ -2457,7 +2547,8 @@ decide whether CAPTURED is `payment_confirmed`'s sibling or a new action - / pay
 ids stripped), the docs; and 2b's items only if the owner says both. Not touched: email (C6.3), ACH, the legacy
 column drop, C5.5 / C5.9 / C5.10, Smart Schedule.
 
-Environment: Node 24.21.0, npm run dev:full (restart it before manually testing), DEV_NOTES.md for the DB backup
+Environment: Node 24.21.0 on the first machine, 26.13.1 on the second (the Pass 40b paragraph above - on the second
+machine the Bash recipes below become the PowerShell ones named there), npm run dev:full (restart it before manually testing), DEV_NOTES.md for the DB backup
 / restore, the copy-database recipe and the PowerShell traps, gh logged in so the session can open the PR. Verify
 on PORT=5001 as the previous passes did: this pass ADDS columns and tables - use the copy-database recipe
 (USE_COPY=1 in boot.sh: pg_dump, CREATE DATABASE pestflow_verify, restore, boot, PGDB=pestflow_verify for the
