@@ -2339,6 +2339,15 @@ places): I tested 40b and took one item back.
   fills it from billing_details.name; the fake provider does not, so the confirm body's cardholderName is the
   fallback). Not editable after capture. This ANSWERS FB-023's open point (a) below - do not ask it again; point
   (b), the tenant's own Bill To, is still open.
+- The wallets "never" option on that dialog was the session's own addition, not my request. I let it stand for
+  the Add card dialog ONLY (it hides the office browser's own wallet buttons; it has nothing to do with tap to
+  pay). I control payment methods in the Stripe dashboard: do not put that option on the invoice's "Process card",
+  the magic-link page or anything a technician uses, and do not hide or force a payment method in code without
+  asking me. Technicians will need tap to pay (Apple / Google / Samsung Pay) in the field - a card-present flow
+  (Stripe Terminal / Tap to Pay), not built and in no roadmap row; the roadmap's "Note for field payments" under
+  the Pass 40c addendum records it for the mobile platform's field test.
+- More generally: twice on PR #112 a session made a product decision I had not asked for. Build what I ask; put
+  anything extra to me as a numbered question first.
 - The stale technicians table is dropped on the second machine's dev database; a boot there is clean.
 - Its kit: smoke40c.ps1 beside the 40b kit (25 assertions). Line numbers moved again in server/storage.ts,
   server/routes.ts, shared/payment-methods.ts, shared/schema.ts, the docs - grep the names.

@@ -4913,6 +4913,16 @@ Payment Element and no Card Element). The fake provider reports no billing name,
 fallback. **Not rendered in a browser.** The stale `technicians` table on the second machine's dev database was dropped at the
 owner's word.
 
+**Note for field payments / the mobile platform (owner, 2026-12-03).** The `wallets: { applePay, googlePay, link: "never" }` option
+above was NOT asked for - the session added it on its own and the owner objected: he prefers to control payment methods in the
+Stripe dashboard, and technicians will need to take **tap to pay (Apple / Google / Samsung Pay) in the field**. He let the option
+stand for this one dialog only because it does not touch that: it hides the wallet buttons of the OFFICE browser's own wallet in
+Add card (a card-on-file capture keyed in for a customer), nothing else. Tap to pay is a card-present payment (Stripe Terminal /
+Tap to Pay on the technician's phone), not built and not in any roadmap row yet. When field collection or the mobile platform is
+planned or field-tested: (1) do not copy this `wallets` option onto any customer-facing or technician-facing payment form - leave
+wallets to the dashboard; (2) revisit whether it should come off the Add card dialog too; (3) ask the owner before hiding or
+forcing any payment method in code.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
