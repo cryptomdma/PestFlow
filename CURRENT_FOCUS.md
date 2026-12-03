@@ -40,7 +40,7 @@ C5.3) is merged (PR #107); Pass 36 (UI hygiene, C5.4) is merged (PR #108); Pass 
 C5.6) is merged (PR #109); Pass 38 (technicians are users, C5.7 - the last scheduled Phase 5 row) is merged
 (PR #110); Pass 39 (schema and settings hygiene, C5.8 - the last Phase 5 row built) is merged (PR #111); Pass 40
 (the payment provider port, C6.1 - the first Phase 6 row, with the owner's first hands-on notes FB-024 to FB-027 as
-Pass 40b on the same PR) is pushed, awaiting merge; **next pass: 41, charge from
+Pass 40b and FB-028 as Pass 40c on the same PR) is pushed, awaiting merge; **next pass: 41, charge from
 the invoice** (C6.2), unless the owner sequences C5.5, C5.9 or C5.10 first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
@@ -2005,6 +2005,25 @@ exist` (the server runs); the fix is `DROP TABLE technicians` on that database -
 boot with an empty error log), left for the owner to approve on the dev database; `DEV_NOTES.md` records the
 trap and the second machine (Node 26.13.1, `C:\dev\PestFlow-main`, no Pass 40 scratchpad kit).
 
+Pass 40c (2026-12-03, the same branch and PR #112, C6.1c; FB-028) pushed, awaiting merge with it. The owner
+tested Pass 40b and reversed one item: **the Add card dialog is back on Stripe's Payment Element** ("the size and
+format was fine once I turned Link off; the compact one line version isn't working and is not intuitive"), with
+`wallets: { applePay, googlePay, link: "never" }` and `fields.billingDetails.name: "never"`, confirmed by
+`stripe.confirmSetup({ elements, confirmParams: { return_url, payment_method_data: { billing_details: { name } } },
+redirect: "if_required" })`. **A required Cardholder name field** (PestFlow's own input above the element) answers
+FB-023's open point (1): the name goes to Stripe as the card's billing name and is stored as
+`payment_methods.cardholder_name` (nullable, 100 characters; the bootstrap adds the column and prints once) -
+`PaymentMethodRef.cardholderName` from the provider when it reports one (Stripe's `billing_details.name`), else
+the confirm body's `cardholderName`; on every card projection and audit snapshot; shown beside the card in Cards
+on file; not editable after capture (the PATCH stays nickname-only). Kept from Pass 40b: the nickname, the
+banner and toast, the fields as a `<div>` (never a `<form>`), the dialog's scroll. **The stale `technicians`
+table was dropped on this machine's dev database** at the owner's word (2 rows, no foreign key pointed at it).
+**Verified** on PORT=5001 against a copy (dropped) with the fake provider: `npm run check` clean; boot 1 printed
+`added column payment_methods.cardholder_name` and no technician-bootstrap error, boot 2 only the serving line;
+25 smoke assertions (`smoke40c.ps1`). The fake provider reports no name, so the "provider's name wins" branch
+ran only through its fallback. **Not rendered in a browser.** FB-023 point (2) (the tenant's own Bill To) is
+still open.
+
 Next up: **Pass 41** — charge from the invoice (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2 - the second Phase 6
 row; the owner may sequence C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the home
 address) or C5.10 (the workflow gates) ahead of it): "Charge card on file" / "Process card" on the invoice
@@ -2277,7 +2296,8 @@ below re-grepped on the finished Pass 40 tree. They are that tree's, so run the 
 before trusting any claim. **Amended 2026-12-02 by Pass 40b** (same branch and PR): the "Pass 40b" paragraph
 inside the prompt lists what that addendum changed, the line shifts it caused per file, the owner's FB-023
 answer and the second dev machine; the Pass 40 citations elsewhere in the prompt were NOT re-grepped one by
-one - apply the shifts or grep the names.
+one - apply the shifts or grep the names. **Amended again 2026-12-03 by Pass 40c** (the "Pass 40c" paragraph
+inside the prompt; it added lines to the same files, so grep the names rather than add up the shifts).
 
 ```text
 Start Pass 41 — Charge from the invoice (C6.2)
@@ -2306,6 +2326,22 @@ entries (Pass 39, Pass 40 and "Next up") are the ones that matter.
 
 Branch feature/phase-6-charge-from-invoice from origin/main. Confirm main contains the Pass 40 merge
 (feature/phase-6-payment-provider-port, PR #112 - it carries Pass 40b too) before branching.
+
+Pass 40c (2026-12-03, on PR #112 too - read it BEFORE the Pass 40b paragraph below, which it corrects in three
+places): I tested 40b and took one item back.
+- The Add card dialog mounts Stripe's PAYMENT Element again (wallets and Link "never", fields.billingDetails.name
+  "never", stripe.confirmSetup with redirect "if_required"), NOT the Card Element the 40b paragraph and the client
+  line further down describe. Its fields are still a <div>, never a <form>. "Process card" (item 3) follows the
+  same shape: a Payment Element, not the one-line Card Element - I found that one unintuitive.
+- A required Cardholder name input above the element: sent as payment_method_data.billing_details.name, stored as
+  payment_methods.cardholder_name (nullable, 100 chars), on PaymentMethodDisplay.cardholderName and every audit
+  snapshot, shown beside the card in Cards on file. PaymentMethodRef.cardholderName is optional on the port (Stripe
+  fills it from billing_details.name; the fake provider does not, so the confirm body's cardholderName is the
+  fallback). Not editable after capture. This ANSWERS FB-023's open point (a) below - do not ask it again; point
+  (b), the tenant's own Bill To, is still open.
+- The stale technicians table is dropped on the second machine's dev database; a boot there is clean.
+- Its kit: smoke40c.ps1 beside the 40b kit (25 assertions). Line numbers moved again in server/storage.ts,
+  server/routes.ts, shared/payment-methods.ts, shared/schema.ts, the docs - grep the names.
 
 Pass 40b (2026-12-02, on PR #112 - read "Pass 40b addendum" under "Shipped in Pass 40" in the roadmap and the Pass
 40b entry in CURRENT_FOCUS): my first hands-on test, built on the open PR. What it changed that this prompt's
@@ -2483,7 +2519,7 @@ Ground truth today (line numbers from the working tree at the end of Pass 40; th
   schemas :1503 / :1513, GET / PUT / DELETE /api/payment-provider :1522-1545, GET
   /api/accounts/:accountId/payment-methods :1546, POST .../setup-intents :1551, POST .../payment-methods :1560,
   make-default :1572, remove :1583; client/src/components/payment-methods-block.tsx (PaymentMethodsBlock,
-  PaymentMethodSelect, AddCardDialog with loadStripe / Elements / CardElement / confirmCardSetup since Pass 40b),
+  PaymentMethodSelect, AddCardDialog with loadStripe / Elements / PaymentElement / confirmSetup - Pass 40c),
   payment-provider-settings-card.tsx (the Payments card), customer-detail.tsx BillingProfileFields :197,
   LocationBillingSelector :272, EditLocationDialog :1154 with the block :1485, the chip :4478; settings.tsx the
   card :2601; lib/invalidate-audit-views.ts invalidatePaymentMethodViews.

@@ -116,6 +116,12 @@ export async function bootstrapPaymentMethods(): Promise<void> {
     await db.execute(sql`ALTER TABLE payment_methods ADD COLUMN IF NOT EXISTS nickname text`);
     console.log("[payment-methods-bootstrap] added column payment_methods.nickname");
   }
+  // Pass 40c (FB-028): the name on the card, typed in the Add card dialog -
+  // display only, nullable, no backfill (a card captured earlier has none).
+  if (!(await columnExists("payment_methods", "cardholder_name"))) {
+    await db.execute(sql`ALTER TABLE payment_methods ADD COLUMN IF NOT EXISTS cardholder_name text`);
+    console.log("[payment-methods-bootstrap] added column payment_methods.cardholder_name");
+  }
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_methods_provider_method_uidx ON payment_methods (org_id, provider_payment_method_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS payment_methods_account_id_idx ON payment_methods (account_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS payment_methods_location_id_idx ON payment_methods (location_id)`);

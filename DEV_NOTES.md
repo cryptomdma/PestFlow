@@ -58,8 +58,9 @@ empty database as above; to check an existing one, compare
   the `sk_test_...` secret key from the Stripe dashboard. Never a live key on the dev database.
 - Then Edit Location on any customer shows "Cards on file" - Add card opens Stripe's own card field (test
   card 4242 4242 4242 4242, any future expiry, any CVC and ZIP; 4000 0000 0000 0002 is declined, 4000 0025
-  0000 3155 asks for 3-D Secure). The card number never reaches PestFlow. Since Pass 40b the field is the
-  one-line Card Element with Link disabled, and a card takes an optional nickname.
+  0000 3155 asks for 3-D Secure). The card number never reaches PestFlow. The dialog is Stripe's
+  Payment Element (Pass 40b's one-line Card Element was taken back in Pass 40c) with Link and the wallets asked
+  off, a required Cardholder name above it and an optional nickname below.
 - A smoke test without a key starts the server with `PAYMENT_PROVIDER_FAKE_ALLOWED=1` and connects
   `provider: "fake"` through `PUT /api/payment-provider` (see the Pass 40 smoke test in the session's
   scratchpad); the fake provider is refused without that flag and always in production.

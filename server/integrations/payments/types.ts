@@ -41,6 +41,8 @@ export interface PaymentMethodRef {
   expMonth: number | null;
   expYear: number | null;
   livemode: boolean;
+  /** Pass 40c (FB-028): the billing name the provider holds for the instrument; null / absent when it has none. */
+  cardholderName?: string | null;
 }
 
 export interface SetupIntentRef {

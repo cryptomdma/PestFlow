@@ -33,7 +33,7 @@ import type { Request } from "express";
 import { requirePermission } from "./auth";
 import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentMethodError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
-import { PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
+import { PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
 import { USER_STATUSES } from "@shared/users";
 import { HISTORY_REVERT_CODES, type RevertableAuditEntityType } from "@shared/audit";
@@ -1517,6 +1517,7 @@ export async function registerRoutes(
       billingProfileId: z.string().trim().min(1).nullable().optional(),
       locationId: z.string().trim().min(1).nullable().optional(),
       nickname: z.string().trim().max(PAYMENT_METHOD_NICKNAME_MAX).nullable().optional(),
+      cardholderName: z.string().trim().max(PAYMENT_METHOD_CARDHOLDER_NAME_MAX).nullable().optional(),
     })
     .strict();
   // Pass 40b (FB-025): the one field a card on file's PATCH takes.

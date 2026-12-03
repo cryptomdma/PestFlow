@@ -4,12 +4,14 @@
 // Remove (MANAGE_PAYMENT_METHODS; the list itself is open to every role, the
 // last four being the owner's "must be visible"), and Add card: a dialog
 // that asks the server for a SetupIntent session (POST
-// /api/accounts/:id/setup-intents) and mounts Stripe's own Card Element (one
-// line: number, expiry, CVC, ZIP - Pass 40b, FB-024: the Payment Element it
-// replaced is a customer checkout form, with Link's "save my information"
-// sections, too tall for a laptop; the office keys a card in for a customer,
-// so Link is disabled) and confirms the session's client secret with it, so
-// no card number ever reaches PestFlow (PCI
+// /api/accounts/:id/setup-intents) and mounts Stripe's own Payment Element
+// against its client secret (Pass 40c, FB-028: Pass 40b had swapped it for
+// the one-line Card Element, which the owner found unintuitive and not
+// working - the Payment Element is back, with the wallets and Link asked
+// off since the office keys a card in for a customer, and a Cardholder name
+// field of PestFlow's own above it, sent to the provider as the card's
+// billing name and stored for display), so no card number ever reaches
+// PestFlow (PCI
 // SAQ-A - PLAN_BILLING_V1.md §1.2); on success the SetupIntent id goes to
 // POST /api/accounts/:id/payment-methods, which reads the intent back from
 // the provider and stores the display fields. Stripe.js loads from
@@ -24,7 +26,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { loadStripe, type Stripe } from "@stripe/stripe-js";
-import { CardElement, Elements, useElements, useStripe } from "@stripe/react-stripe-js";
+import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -49,6 +51,7 @@ import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
 import { invalidatePaymentMethodViews } from "@/lib/invalidate-audit-views";
 import { can, describePermissionHolders, PERMISSIONS } from "@shared/permissions";
 import {
+  PAYMENT_METHOD_CARDHOLDER_NAME_MAX,
   PAYMENT_METHOD_NICKNAME_MAX,
   describePaymentProvider,
   describeStoredPaymentMethod,
@@ -202,6 +205,7 @@ export function PaymentMethodsBlock({
             <li key={method.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5" data-testid={`row-card-${method.id}`}>
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span data-testid={`text-card-${method.id}`}>{describeStoredPaymentMethod(method)}</span>
+                {method.cardholderName && <span className="text-xs text-muted-foreground" data-testid={`text-card-holder-${method.id}`}>{method.cardholderName}</span>}
                 <CardBadges method={method} />
               </div>
               <div className="flex items-center gap-1">
@@ -279,23 +283,18 @@ export function PaymentMethodsBlock({
 }
 
 // The capture dialog. Opening it asks the server for a SetupIntent session;
-// the Card Element mounts in one Elements instance per session (the secret
-// is single-use); Save confirms the session's client secret with the card
-// in the browser (the bank's 3-D Secure prompt, when a card asks for one,
-// opens over the dialog) and then posts the intent id for the server to
-// verify and store. The dialog scrolls inside the window (Pass 40b).
+// the Payment Element mounts against the session's client secret (one
+// Elements instance per session - the secret is single-use); Save confirms
+// with Stripe in the browser (no redirect for a card; the bank's 3-D Secure
+// prompt, when a card asks for one, opens over the dialog), sending the
+// typed cardholder name as the card's billing name, and then posts the
+// intent id for the server to verify and store. The dialog scrolls inside
+// the window (Pass 40b).
 //
 // Pass 40b (FB-024): the fields are NOT a <form>. The dialog is rendered
 // from inside Edit Location's own form, and React delivers a submit event
 // through a portal to that form - a Save here also saved the location and
 // closed Edit Location, taking this dialog and a decline's message with it.
-
-/** The theme's foreground as a color Stripe's iframe accepts ("hsl(0, 0%, 9%)" from the "0 0% 9%" the CSS variable holds). */
-function themeColor(variable: string, fallback: string): string {
-  if (typeof window === "undefined") return fallback;
-  const parts = getComputedStyle(document.documentElement).getPropertyValue(variable).trim().split(/\s+/);
-  return parts.length === 3 ? `hsl(${parts.join(", ")})` : fallback;
-}
 function AddCardDialog({
   accountId,
   open,
@@ -346,7 +345,7 @@ function AddCardDialog({
         ) : !session.publishableKey ? (
           <p className="text-sm text-destructive">The payment provider has no publishable key - add it under Settings -&gt; Payments.</p>
         ) : (
-          <Elements key={session.setupIntentId} stripe={stripePromise}>
+          <Elements key={session.setupIntentId} stripe={stripePromise} options={{ clientSecret: session.clientSecret }}>
             <CardForm accountId={accountId} session={session} onDone={() => onOpenChange(false)} providerName={provider?.provider ?? session.provider} />
           </Elements>
         )}
@@ -364,13 +363,9 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
   const [makeDefault, setMakeDefault] = useState(false);
   const [nickname, setNickname] = useState("");
   const [cardComplete, setCardComplete] = useState(false);
-  const cardStyle = useMemo(
-    () => ({
-      base: { fontSize: "16px", color: themeColor("--foreground", "#171717"), "::placeholder": { color: themeColor("--muted-foreground", "#737373") } },
-      invalid: { color: themeColor("--destructive", "#c51111") },
-    }),
-    [],
-  );
+  const [cardholderName, setCardholderName] = useState("");
+  const holder = cardholderName.trim().replace(/\s+/g, " ");
+  const canSave = !!stripe && !!elements && cardComplete && !!holder && !submitting;
 
   // A refusal is said twice: the banner above the card field (it stays) and a toast (seen wherever the dialog is scrolled).
   const fail = (message: string) => {
@@ -380,18 +375,24 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
 
   const submit = async () => {
     if (!stripe || !elements || submitting) return;
-    const card = elements.getElement(CardElement);
-    if (!card) return;
+    if (!holder) {
+      fail("Enter the cardholder name as it appears on the card");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      const result = await stripe.confirmCardSetup(session.clientSecret, { payment_method: { card } });
+      const result = await stripe.confirmSetup({
+        elements,
+        confirmParams: { return_url: window.location.href, payment_method_data: { billing_details: { name: holder } } },
+        redirect: "if_required",
+      });
       if (result.error) {
         fail(result.error.message ?? "The card was declined or could not be verified");
         return;
       }
       const setupIntentId = result.setupIntent?.id ?? session.setupIntentId;
-      const res = await apiRequest("POST", `/api/accounts/${accountId}/payment-methods`, { setupIntentId, makeDefault, nickname: nickname.trim() || null });
+      const res = await apiRequest("POST", `/api/accounts/${accountId}/payment-methods`, { setupIntentId, makeDefault, nickname: nickname.trim() || null, cardholderName: holder });
       const saved = (await res.json()) as StoredPaymentMethodSummary;
       invalidatePaymentMethodViews();
       toast({ title: "Card saved", description: `${describeStoredPaymentMethod(saved)} is on file${saved.isDefault ? " as the default card" : ""}.` });
@@ -411,17 +412,36 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
         </p>
       )}
       <div className="space-y-1.5">
-        <Label>Card</Label>
-        <div className="rounded-md border border-input bg-background px-3 py-2.5" data-testid="field-add-card">
-          <CardElement
-            options={{ disableLink: true, style: cardStyle }}
-            onChange={(event) => {
-              setCardComplete(event.complete);
-              if (event.error) setError(event.error.message);
-              else if (error) setError(null);
-            }}
-          />
-        </div>
+        <Label htmlFor="add-card-holder">Cardholder name</Label>
+        <Input
+          id="add-card-holder"
+          value={cardholderName}
+          maxLength={PAYMENT_METHOD_CARDHOLDER_NAME_MAX}
+          placeholder="Name as it appears on the card"
+          autoComplete="off"
+          onChange={(e) => setCardholderName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (canSave) void submit();
+            }
+          }}
+          data-testid="input-add-card-holder"
+        />
+      </div>
+      {/* The office keys the card in for a customer: no wallets, no Link, and the name is the field above (so Stripe shows none of its own). */}
+      <div data-testid="field-add-card">
+        <PaymentElement
+          options={{
+            layout: "tabs",
+            wallets: { applePay: "never", googlePay: "never", link: "never" },
+            fields: { billingDetails: { name: "never" } },
+          }}
+          onChange={(event) => {
+            setCardComplete(event.complete);
+            if (error) setError(null);
+          }}
+        />
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="add-card-nickname">Nickname (optional)</Label>
@@ -434,7 +454,7 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              if (cardComplete) void submit();
+              if (canSave) void submit();
             }
           }}
           data-testid="input-add-card-nickname"
@@ -444,10 +464,10 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
         <Checkbox checked={makeDefault} onCheckedChange={(checked) => setMakeDefault(checked === true)} data-testid="checkbox-add-card-default" />
         <span>Make this the account's default card</span>
       </label>
-      <p className="text-xs text-muted-foreground">The card details go to {describePaymentProvider(providerName)} directly; PestFlow stores the brand, last four and expiry.</p>
+      <p className="text-xs text-muted-foreground">The card details go to {describePaymentProvider(providerName)} directly; PestFlow stores the cardholder name, brand, last four and expiry.</p>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onDone} disabled={submitting}>Cancel</Button>
-        <Button type="button" onClick={() => void submit()} disabled={!stripe || !elements || !cardComplete || submitting} data-testid="button-add-card-save">{submitting ? "Saving..." : "Save card"}</Button>
+        <Button type="button" onClick={() => void submit()} disabled={!canSave} title={cardComplete && !holder ? "Enter the cardholder name" : undefined} data-testid="button-add-card-save">{submitting ? "Saving..." : "Save card"}</Button>
       </div>
     </div>
   );

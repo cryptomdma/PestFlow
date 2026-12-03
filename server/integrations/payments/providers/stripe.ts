@@ -47,6 +47,7 @@ function toPaymentMethodRef(method: Stripe.PaymentMethod, livemode: boolean): Pa
       expMonth: method.card.exp_month ?? null,
       expYear: method.card.exp_year ?? null,
       livemode,
+      cardholderName: method.billing_details?.name ?? null,
     };
   }
   if (method.type === "us_bank_account" && method.us_bank_account) {

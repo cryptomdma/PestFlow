@@ -159,10 +159,21 @@ export interface PaymentMethodDisplay {
   livemode: boolean;
   /** Pass 40b (FB-025): the office's own name for the card ("Tenant", "Office card"); null = none. Display only. */
   nickname: string | null;
+  /** Pass 40c (FB-028): the name on the card as typed at capture (also the provider's billing name); null on a card captured before it. Display only. */
+  cardholderName: string | null;
 }
 
 /** Pass 40b (FB-025): the longest nickname a card on file takes. */
 export const PAYMENT_METHOD_NICKNAME_MAX = 40;
+
+/** Pass 40c (FB-028): the longest cardholder name a card on file takes. */
+export const PAYMENT_METHOD_CARDHOLDER_NAME_MAX = 100;
+
+/** A typed cardholder name as stored: trimmed, inner whitespace collapsed, blank = null. */
+export function normalizeCardholderName(value: string | null | undefined): string | null {
+  const trimmed = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  return trimmed ? trimmed.slice(0, PAYMENT_METHOD_CARDHOLDER_NAME_MAX) : null;
+}
 
 /** A typed nickname as stored: trimmed, blank = null. */
 export function normalizePaymentMethodNickname(value: string | null | undefined): string | null {
@@ -200,6 +211,8 @@ export interface ConfirmPaymentMethodInput {
   locationId?: string | null;
   /** Pass 40b (FB-025): the office's name for the card; blank or absent = none. */
   nickname?: string | null;
+  /** Pass 40c (FB-028): the name on the card as the office typed it; the provider's own billing name wins when it reports one. */
+  cardholderName?: string | null;
 }
 
 const CARD_BRAND_LABELS: Record<string, string> = {

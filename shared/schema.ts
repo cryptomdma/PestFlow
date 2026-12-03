@@ -155,6 +155,7 @@ export const paymentMethods = pgTable("payment_methods", {
   status: text("status").notNull().default("active"), // active | removed
   livemode: boolean("livemode").notNull().default(false),
   nickname: text("nickname"), // Pass 40b (FB-025): the office's name for the card; display only
+  cardholderName: text("cardholder_name"), // Pass 40c (FB-028): the name on the card, as typed at capture and sent to the provider; display only
   addedByUserId: varchar("added_by_user_id"),
   addedByLabel: text("added_by_label"),
   removedAt: timestamp("removed_at"),

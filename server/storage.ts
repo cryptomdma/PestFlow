@@ -81,6 +81,7 @@ import {
   FAKE_PAYMENT_PROVIDER,
   PAYMENT_METHOD_ERROR_CODES,
   PAYMENT_PROVIDER_ERROR_CODES,
+  normalizeCardholderName,
   normalizePaymentMethodNickname,
   resolveProfilePaymentMethod,
   stripePublishableKeyMode,
@@ -456,6 +457,7 @@ function summarizeStoredPaymentMethod(row: StoredPaymentMethod): StoredPaymentMe
     status: row.status === "removed" ? "removed" : "active",
     livemode: row.livemode,
     nickname: row.nickname,
+    cardholderName: row.cardholderName,
     addedByLabel: row.addedByLabel,
     createdAt: row.createdAt,
     removedAt: row.removedAt,
@@ -476,6 +478,7 @@ function paymentMethodAuditSnapshot(row: StoredPaymentMethod): Record<string, un
     status: row.status,
     livemode: row.livemode,
     nickname: row.nickname,
+    cardholderName: row.cardholderName,
     addedByLabel: row.addedByLabel,
     removedAt: row.removedAt,
   };
@@ -5099,6 +5102,8 @@ export class DatabaseStorage implements IStorage {
             status: "active",
             livemode: result.livemode,
             nickname: normalizePaymentMethodNickname(input.nickname),
+            // Pass 40c (FB-028): the provider's billing name when it reports one (what the card form sent it), else the typed one.
+            cardholderName: normalizeCardholderName(captured.cardholderName) ?? normalizeCardholderName(input.cardholderName),
             addedByUserId: actor?.userId ?? null,
             addedByLabel: actor?.actorLabel ?? null,
           })
