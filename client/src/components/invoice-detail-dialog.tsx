@@ -43,10 +43,11 @@ import type { AuditLog, Invoice, Location } from "@shared/schema";
 import { InvoiceDocumentActions, InvoiceSentStamp } from "@/components/invoice-document-actions";
 import { InvoiceStatusBadge, isInvoiceOverdue } from "@/components/invoice-status-badge";
 import { RecordPaymentDialog } from "@/components/record-payment-dialog";
+import { ChargeCardDialog, useInvoiceChargeOptions } from "@/components/charge-card-dialog";
 import { ApplyLocationBalancePrompt } from "@/components/apply-location-balance-prompt";
 import { InvoiceApplications, IssueCreditMemoDialog, type InvoiceLedgerResponse } from "@/components/location-ledger-panel";
 import { AuditLogEntryCard, formatAuditTimestamp } from "@/components/audit-log-entry-card";
-import { Ban, CalendarDays, DollarSign, FileCheck, MapPin, User } from "lucide-react";
+import { Ban, CalendarDays, CreditCard, DollarSign, FileCheck, MapPin, User } from "lucide-react";
 
 // The invoice modal (PLAN_ROADMAP_V2.md Part D, Pass 11a). One component
 // carries every figure and every act an invoice row used to spread across six
@@ -178,6 +179,7 @@ export function InvoiceDetailDialog({
   const canEditTerms = can(role, PERMISSIONS.SEND_INVOICE);
   const canRecord = can(role, PERMISSIONS.TAKE_PAYMENT_FIELD);
   const canApply = can(role, PERMISSIONS.APPLY_PAYMENT);
+  const canCharge = can(role, PERMISSIONS.CHARGE_CARD);
   const canCredit = can(role, PERMISSIONS.ISSUE_CREDIT_MEMO);
   const canAssignLocation = can(role, PERMISSIONS.ASSIGN_INVOICE_LOCATION);
 
@@ -219,6 +221,11 @@ export function InvoiceDetailDialog({
     setDueDateDraft(localDateKey(invoice.dueDate));
   }, [invoice?.id, invoice?.notes, invoice?.dueDate]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Pass 41 (C6.2a): "Charge card on file" is offered on an issued invoice
+  // with a balance, to a role holding Charge card on file, when the invoice's
+  // account has a card - the server's answer, asked only then.
+  const { data: chargeOptions } = useInvoiceChargeOptions(invoiceId, enabled && !!invoice && issued && hasLocation && invoice.balanceDueCents > 0 && canCharge);
+  const [chargeOpen, setChargeOpen] = useState(false);
   const [recordOpen, setRecordOpen] = useState(false);
   const [applyInvoice, setApplyInvoice] = useState<Invoice | null>(null);
   const [creditOpen, setCreditOpen] = useState(false);
@@ -277,7 +284,7 @@ export function InvoiceDetailDialog({
         .filter(({ application }) => !application.released)
         .map(({ application, payment }) => ({
           id: application.id,
-          label: `${formatPaymentMethod(payment.method)} payment${payment.checkNumber ? ` #${payment.checkNumber}` : ""}${payment.status === "PENDING" ? " (pending confirmation)" : ""}`,
+          label: `${formatPaymentMethod(payment.method)} payment${payment.checkNumber ? ` #${payment.checkNumber}` : ""}${payment.referenceNumber && payment.method === "CARD" ? ` ${payment.referenceNumber}` : ""}${payment.status === "PENDING" ? (payment.method === "CARD" ? " (not settled yet)" : " (pending confirmation)") : ""}`,
           amountCents: application.amountCents,
         })),
       ...ledger.creditApplications
@@ -624,6 +631,18 @@ export function InvoiceDetailDialog({
                     <DollarSign className="h-3 w-3 mr-1" /> Record Payment
                   </Button>
                 ) : null}
+                {issued && invoice.balanceDueCents > 0 && canCharge && hasLocation && (chargeOptions?.cards.length ?? 0) > 0 ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setChargeOpen(true)}
+                    disabled={!!chargeOptions?.blockedReason}
+                    title={chargeOptions?.blockedReason ?? undefined}
+                    data-testid="button-charge-card"
+                  >
+                    <CreditCard className="h-3 w-3 mr-1" /> Charge card on file
+                  </Button>
+                ) : null}
                 {issued && invoice.balanceDueCents > 0 && canApply && hasLocation && suggestedBalanceCents > 0 ? (
                   <Button variant="outline" size="sm" onClick={() => setApplyInvoice(invoice)} data-testid="button-apply-location-balance-open">
                     Apply location balance
@@ -655,6 +674,7 @@ export function InvoiceDetailDialog({
       {invoice?.locationId ? (
         <RecordPaymentDialog open={recordOpen} onOpenChange={setRecordOpen} locationId={invoice.locationId} invoice={invoice} />
       ) : null}
+      {invoice?.locationId && canCharge ? <ChargeCardDialog invoice={invoice} open={chargeOpen} onOpenChange={setChargeOpen} /> : null}
       <ApplyLocationBalancePrompt invoice={applyInvoice} onClose={() => setApplyInvoice(null)} />
       {invoice?.locationId ? (
         <IssueCreditMemoDialog open={creditOpen} onOpenChange={setCreditOpen} locationId={invoice.locationId} invoices={[invoice]} defaultInvoiceId={invoice.id} />

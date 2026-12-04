@@ -14,6 +14,10 @@ Mechanical reference only — stack, entry points, directories, environment. For
 ## Entry points
 - Server entry: `server/index.ts` — also where every `bootstrap*()` call is sequenced on boot
 - Build script: `script/build.ts`
+- Every HTTP route is under `/api` (behind `requireAuth` + `attachOrgStorage`, `server/index.ts`) except ONE
+  since Pass 41: `POST /webhooks/payments/:providerAccountId`, the payment provider's webhook, registered in
+  `server/routes.ts` before the SPA catch-all. It has no session; the signature over the raw body
+  (`req.rawBody`, kept by `express.json`'s `verify`) is its credential.
 
 ## Important directories
 - `server/` — backend app: `routes.ts` (every HTTP route, always via `req.storage`, never raw Drizzle),
@@ -23,7 +27,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   (PDF/HTML rendering), `integrations/` (the vendor ports - PLAN_BILLING_V1.md §0.4: `payments/types.ts` the
   port the domain imports, `payments/index.ts` the factory, `payments/providers/stripe.ts` the ONLY file that
   imports the `stripe` SDK, `payments/providers/fake.ts` the smoke test's double, `payments/credentials.ts` the
-  encryption at rest; `outbox/`, `accounting/`, `crm/`, `inventory/` are types only - Pass 40, C6.1)
+  encryption at rest; `outbox/`, `accounting/`, `crm/`, `inventory/` are types only - Pass 40, C6.1; the port's
+  `charge` / `cancelCharge` / `refund` / `handleWebhook` are implemented in both adapters since Pass 41, C6.2a)
 - `client/` — frontend app (`src/pages/`, `src/components/`, `src/lib/`)
 - `shared/` — schema, types, and cross-cutting constants shared by both client and server
   (`schema.ts`, `permissions.ts` - the permission list and the `can()` registry -, `role-profiles.ts`,
@@ -33,7 +38,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   `appointment-crew.ts`, `money.ts`, `production-value.ts`, `audit.ts`, `app-settings.ts` - the settings keys
   labelled for the Settings page's "Recent settings changes" list, Pass 39 -, `payment-methods.ts` - the card on
   file and the payment provider account: the vocabulary, the summaries every read answers (display fields, never
-  a provider id), the error codes, Pass 40)
+  a provider id), the error codes, Pass 40 -, `payment-charges.ts` - charging an invoice to a card on file and the
+  card icon: the refusal codes and the shapes the charge, its options read and the two icon reads answer, Pass 41)
 - `script/` — build/util scripts
 
 ## Migration convention
@@ -45,7 +51,10 @@ a one-time table merge that returns silently once the old table is gone - Pass 3
 `billing-profile-bootstrap.ts`: `DROP COLUMN` behind a column-exists check, `ADD CONSTRAINT` behind a
 `pg_constraint` check by column, each printed once and silent after; Pass 40's
 `payment-methods-bootstrap.ts` creates its three tables behind a table-exists check and names its keys and
-indexes the way `db:push` does), run in sequence on every server
+indexes the way `db:push` does, and since Pass 41 also adds the three card columns on `payments` and creates
+`payment_provider_charges` / `payment_provider_events`, because they reference `payment_methods`; Pass 41's
+`role-profile-bootstrap.ts` creates `role_profile_seeded_grants`, the record that makes a later-added permission's
+grant to a built-in profile happen once), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.

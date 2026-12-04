@@ -6,14 +6,27 @@ import { ROLE_PROFILE_SEED } from "@shared/role-profiles";
 // A permission added AFTER an org's profiles were seeded is granted here to
 // the seeded built-in profiles that should hold it (the rule in the comment
 // below): an INSERT per (built-in key, permission) guarded by the profile's
-// key and is_built_in, ON CONFLICT DO NOTHING, printed once when it inserts.
+// key and is_built_in, ON CONFLICT DO NOTHING, printed when it inserts.
 // ROLE_PERMISSIONS seeds a NEW org only; the office's own profiles and a
 // built-in the office edited are never touched beyond the one row added.
+//
+// ONCE, since Pass 41 (owner, 2026-12-03): each (org, built-in key,
+// permission) is recorded in role_profile_seeded_grants the first boot it
+// runs, and a boot that finds the record grants nothing - so a permission the
+// office removes from a built-in profile in Settings -> Roles stays removed.
+// Before Pass 41 the INSERT re-ran on every boot and a removed grant came
+// back at the next restart. The first boot on Pass 41's code has no record
+// of the two earlier grants, so it runs them one last time (a removed one
+// returns once) and records them.
 const SEEDED_PROFILE_GRANTS: ReadonlyArray<{ permission: Permission; keys: readonly BuiltInRole[]; addedIn: string }> = [
   // Pass 38 (C5.7): open another technician's day on the Tech View.
   { permission: PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK, keys: ["support", "manager", "admin"], addedIn: "Pass 38" },
   // Pass 40 (C6.1): add, default or remove a card on file.
   { permission: PERMISSIONS.MANAGE_PAYMENT_METHODS, keys: ["support", "manager", "admin"], addedIn: "Pass 40" },
+  // Pass 41 (C6.2a): charge an invoice to a card on file.
+  { permission: PERMISSIONS.CHARGE_CARD, keys: ["support", "manager", "admin"], addedIn: "Pass 41" },
+  // Pass 41 (C6.2a): open the card behind the card icon - every built-in, the technician included (owner, 2026-12-03).
+  { permission: PERMISSIONS.VIEW_CARD_ON_FILE, keys: ["technician", "support", "manager", "admin"], addedIn: "Pass 41" },
 ];
 
 // Pass 37 (PLAN_ROADMAP_V2.md C5.6; B16): the role-profile tables and the
@@ -63,6 +76,23 @@ export async function bootstrapRoleProfiles(): Promise<void> {
     sql`CREATE UNIQUE INDEX IF NOT EXISTS role_profile_permissions_profile_permission_uidx ON role_profile_permissions (profile_id, permission)`,
   );
 
+  const hadGrantRecord = await db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'role_profile_seeded_grants'`);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS role_profile_seeded_grants (
+      id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+      org_id varchar NOT NULL,
+      profile_key text NOT NULL,
+      permission text NOT NULL,
+      granted_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  await db.execute(
+    sql`CREATE UNIQUE INDEX IF NOT EXISTS role_profile_seeded_grants_org_key_permission_uidx ON role_profile_seeded_grants (org_id, profile_key, permission)`,
+  );
+  if (!hadGrantRecord.rows.length) {
+    console.log("[role-profile-bootstrap] created table role_profile_seeded_grants (a built-in profile's later-added permissions are granted once from now on)");
+  }
+
   const orgRows = await db.execute(sql`SELECT id, name FROM organizations ORDER BY created_at, id`);
   const orgs = orgRows.rows as Array<{ id: string; name: string }>;
   let seededAny = false;
@@ -105,10 +135,17 @@ export async function bootstrapRoleProfiles(): Promise<void> {
     for (const orphan of orphans.rows as Array<{ email: string; role: string }>) {
       console.warn(`[role-profile-bootstrap] user ${orphan.email} holds role "${orphan.role}", which is not an active role profile of org "${org.name}" - they have no permissions until Settings -> Users assigns one`);
     }
-    // The later-added permissions, granted to the seeded built-ins once.
+    // The later-added permissions, granted to the seeded built-ins ONCE: the
+    // record row is claimed first, and only the boot that claims it grants.
     for (const grant of SEEDED_PROFILE_GRANTS) {
       const granted: string[] = [];
       for (const key of grant.keys) {
+        const claimed = await db.execute(sql`
+          INSERT INTO role_profile_seeded_grants (org_id, profile_key, permission)
+          VALUES (${org.id}, ${key}, ${grant.permission})
+          ON CONFLICT (org_id, profile_key, permission) DO NOTHING
+        `);
+        if (!claimed.rowCount) continue;
         const result = await db.execute(sql`
           INSERT INTO role_profile_permissions (org_id, profile_id, permission)
           SELECT p.org_id, p.id, ${grant.permission} FROM role_profiles p

@@ -875,6 +875,22 @@ export const roleProfilePermissions = pgTable("role_profile_permissions", {
   profilePermission: uniqueIndex("role_profile_permissions_profile_permission_uidx").on(table.profileId, table.permission),
 }));
 
+// Pass 41 (owner, 2026-12-03): the record that a later-added permission was
+// offered to a seeded built-in profile (server/role-profile-bootstrap.ts
+// SEEDED_PROFILE_GRANTS). One row per (org, built-in key, permission), written
+// the first boot the grant runs; a boot that finds the row grants nothing, so
+// a permission the office removes from a built-in profile stays removed.
+// Written by the bootstrap only - no route reads or writes it.
+export const roleProfileSeededGrants = pgTable("role_profile_seeded_grants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  profileKey: text("profile_key").notNull(),
+  permission: text("permission").notNull(),
+  grantedAt: timestamp("granted_at").defaultNow().notNull(),
+}, (table) => ({
+  orgKeyPermission: uniqueIndex("role_profile_seeded_grants_org_key_permission_uidx").on(table.orgId, table.profileKey, table.permission),
+}));
+
 // Pass 26 (PLAN_ROADMAP_V2.md C4.1b): zones - named zip-code lists the
 // office keeps in Settings -> Zones (shared/zones.ts). zip_codes holds
 // unique five-digit ZIPs, normalized and refused otherwise by storage. The
@@ -1219,8 +1235,63 @@ export const payments = pgTable("payments", {
   refundedByLabel: text("refunded_by_label"),
   refundedAt: timestamp("refunded_at"),
   refundReason: text("refund_reason"),
+  // Pass 41 (C6.2a): a CARD payment names the card on file it was charged to
+  // (PestFlow's own id - display fields only behind it) and, when the charge
+  // did not go through, why. The provider's payment and refund ids are NOT
+  // here: this row is returned whole by the ledger reads and snapshotted
+  // whole into the audit log, so they live in payment_provider_charges below.
+  paymentMethodId: varchar("payment_method_id").references(() => paymentMethods.id),
+  failureCode: text("failure_code"),
+  failureMessage: text("failure_message"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+// Pass 41 (C6.2a): the provider side of a card payment - one row per charge
+// attempt, 1:1 with its payments row. It holds what must never reach a read
+// or an audit snapshot: the provider's payment id (Stripe's PaymentIntent)
+// and refund id. `idempotencyKey` is the client's key for the attempt (a
+// repeat answers the first and charges nothing); the key sent to the
+// provider is the payment's own id. `invoiceId` is the invoice the charge was
+// made for, which is where a charge the webhook settles later is applied.
+// No route, projection or audit row selects from this table.
+export const paymentProviderCharges = pgTable("payment_provider_charges", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  paymentId: varchar("payment_id").notNull().references(() => payments.id),
+  invoiceId: varchar("invoice_id").references(() => invoices.id),
+  provider: text("provider").notNull(),
+  livemode: boolean("livemode").notNull().default(false),
+  providerPaymentId: text("provider_payment_id"),
+  providerRefundId: text("provider_refund_id"),
+  idempotencyKey: text("idempotency_key").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => ({
+  payment: uniqueIndex("payment_provider_charges_payment_uidx").on(table.paymentId),
+  idempotency: uniqueIndex("payment_provider_charges_idempotency_uidx").on(table.orgId, table.idempotencyKey),
+  providerPayment: index("payment_provider_charges_provider_payment_idx").on(table.provider, table.providerPaymentId),
+}));
+
+// Pass 41 (C6.2a): the provider's webhook deliveries, deduplicated. One row
+// per event id per provider, written in the SAME transaction as the ledger
+// change the event causes, so a redelivery finds the row and does nothing.
+// `outcome` says what the event did (settled / failed / refunded / ignored /
+// unmatched) and `note` why; the provider's payload is not stored (it carries
+// the cardholder's details and nothing the ledger does not already hold).
+export const paymentProviderEvents = pgTable("payment_provider_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  provider: text("provider").notNull(),
+  eventId: text("event_id").notNull(),
+  eventType: text("event_type").notNull(),
+  livemode: boolean("livemode").notNull().default(false),
+  outcome: text("outcome").notNull(),
+  note: text("note"),
+  paymentId: varchar("payment_id").references(() => payments.id),
+  receivedAt: timestamp("received_at").defaultNow().notNull(),
+}, (table) => ({
+  providerEvent: uniqueIndex("payment_provider_events_provider_event_uidx").on(table.provider, table.eventId),
+}));
 
 // payment -> invoice, many-to-many. Application and release are explicit,
 // role-gated, audit-logged acts (D5). Release is not a delete: the row stays
@@ -1664,6 +1735,8 @@ export type InsertInvoiceLineItem = z.infer<typeof insertInvoiceLineItemSchema>;
 export type Payment = typeof payments.$inferSelect;
 export type InsertPayment = z.infer<typeof insertPaymentSchema>;
 export type PaymentApplication = typeof paymentApplications.$inferSelect;
+export type PaymentProviderCharge = typeof paymentProviderCharges.$inferSelect;
+export type PaymentProviderEvent = typeof paymentProviderEvents.$inferSelect;
 export type InsertPaymentApplication = z.infer<typeof insertPaymentApplicationSchema>;
 export type CreditMemo = typeof creditMemos.$inferSelect;
 export type InsertCreditMemo = z.infer<typeof insertCreditMemoSchema>;

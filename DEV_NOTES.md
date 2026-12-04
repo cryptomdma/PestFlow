@@ -51,7 +51,7 @@ empty database as above; to check an existing one, compare
 - The agent's scratchpad is per machine and per session: a kit a handoff names (`smoke40.mts`,
   `pass41-inventory.md`) exists only where that session ran.
 
-## Payments (Stripe) locally - Pass 40 (C6.1)
+## Payments (Stripe) locally - Pass 40 (C6.1) and Pass 41 (C6.2a)
 - Add `PAYMENT_CREDENTIALS_KEY` to `.env` (64 hex characters; `PROJECT_MAP.md` has the one-liner) and restart,
   or Settings → Payments cannot store a key and every boot warns.
 - Connect a Stripe **test** account on Settings → Payments: mode Test, the `pk_test_...` publishable key and
@@ -64,6 +64,27 @@ empty database as above; to check an existing one, compare
 - A smoke test without a key starts the server with `PAYMENT_PROVIDER_FAKE_ALLOWED=1` and connects
   `provider: "fake"` through `PUT /api/payment-provider` (see the Pass 40 smoke test in the session's
   scratchpad); the fake provider is refused without that flag and always in production.
+- **Charging (Pass 41).** With a test account connected and a card on file, open an issued invoice with a
+  balance: "Charge card on file" sits after Record Payment. Stripe's test cards decide the outcome - save
+  4000 0000 0000 0341 as a card on file to see a decline at charge time (it attaches and then declines),
+  4000 0027 6000 3184 (Stripe's "always authenticate" card) to see "the bank requires the cardholder to
+  authenticate" (recorded Failed, nothing charged; 4000 0025 0000 3155 will NOT show it - once saved through a
+  SetupIntent it charges without a prompt). Check the numbers against Stripe's testing page if one behaves
+  differently. An approved charge shows in the Stripe dashboard under Payments with the description "Invoice
+  INV-...". Refund it from the location's ledger (Payments and credits → Refund, after releasing it from the
+  invoice); the refund appears in the dashboard too.
+- **The webhook (Pass 41).** Settings → Payments prints the endpoint address
+  (`<site>/webhooks/payments/<provider account id>`) and the three events to select. Stripe cannot reach
+  `localhost`: on a dev machine run the Stripe CLI, `stripe listen --forward-to
+  localhost:5000/webhooks/payments/<provider account id>`, and paste the `whsec_...` it prints into the
+  Webhook signing secret field (the CLI's secret, not the dashboard endpoint's). Without a stored secret a
+  delivery is refused 409; a wrong one 400. The charge itself does not need the webhook - it is answered
+  in the same request - the webhook covers a refund made in the Stripe dashboard and a charge that
+  settles late.
+- The fake provider's charge is decided by the amount's last two digits: ..05 declines, ..55 wants the
+  cardholder, ..77 stays pending (a webhook settles it), ..99 fails the request, anything else succeeds;
+  its webhook signature is the hex HMAC-SHA256 of the raw body under the stored signing secret, sent as
+  `x-pestflow-signature` (the Pass 41 smoke test in the session's scratchpad drives all of it).
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

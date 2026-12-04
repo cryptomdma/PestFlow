@@ -149,6 +149,68 @@ export async function bootstrapPaymentMethods(): Promise<void> {
   }
   await db.execute(sql`CREATE INDEX IF NOT EXISTS billing_profiles_default_payment_method_id_idx ON billing_profiles (default_payment_method_id)`);
 
+  // Pass 41 (PLAN_ROADMAP_V2.md C6.2a): charging a card on file. Here rather
+  // than in payments-bootstrap (which owns the payments table and runs
+  // earlier) because the new column references payment_methods, created
+  // above. Three nullable columns on payments - the card charged and why a
+  // charge failed - and two tables: payment_provider_charges (the provider's
+  // payment / refund ids, kept out of the payments row every ledger read and
+  // audit snapshot returns whole) and payment_provider_events (the webhook
+  // deliveries, deduplicated on the provider's event id).
+  if (!(await columnExists("payments", "payment_method_id"))) {
+    await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method_id varchar CONSTRAINT payments_payment_method_id_payment_methods_id_fk REFERENCES payment_methods(id)`);
+    console.log("[payment-methods-bootstrap] added column payments.payment_method_id");
+  }
+  if (!(await columnExists("payments", "failure_code"))) {
+    await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS failure_code text`);
+    console.log("[payment-methods-bootstrap] added column payments.failure_code");
+  }
+  if (!(await columnExists("payments", "failure_message"))) {
+    await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS failure_message text`);
+    console.log("[payment-methods-bootstrap] added column payments.failure_message");
+  }
+
+  if (!(await tableExists("payment_provider_charges"))) {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS payment_provider_charges (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id varchar NOT NULL,
+        payment_id varchar NOT NULL CONSTRAINT payment_provider_charges_payment_id_payments_id_fk REFERENCES payments(id),
+        invoice_id varchar CONSTRAINT payment_provider_charges_invoice_id_invoices_id_fk REFERENCES invoices(id),
+        provider text NOT NULL,
+        livemode boolean NOT NULL DEFAULT false,
+        provider_payment_id text,
+        provider_refund_id text,
+        idempotency_key text NOT NULL,
+        created_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    console.log("[payment-methods-bootstrap] created table payment_provider_charges");
+  }
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_charges_payment_uidx ON payment_provider_charges (payment_id)`);
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_charges_idempotency_uidx ON payment_provider_charges (org_id, idempotency_key)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS payment_provider_charges_provider_payment_idx ON payment_provider_charges (provider, provider_payment_id)`);
+
+  if (!(await tableExists("payment_provider_events"))) {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS payment_provider_events (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id varchar NOT NULL,
+        provider text NOT NULL,
+        event_id text NOT NULL,
+        event_type text NOT NULL,
+        livemode boolean NOT NULL DEFAULT false,
+        outcome text NOT NULL,
+        note text,
+        payment_id varchar CONSTRAINT payment_provider_events_payment_id_payments_id_fk REFERENCES payments(id),
+        received_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    console.log("[payment-methods-bootstrap] created table payment_provider_events");
+  }
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_events_provider_event_uidx ON payment_provider_events (provider, event_id)`);
+
   const keyProblem = describeCredentialsKeyProblem();
   if (keyProblem) {
     console.warn(`[payment-methods-bootstrap] ${PAYMENT_CREDENTIALS_KEY_ENV} is ${keyProblem}: Settings -> Payments cannot store a provider key until it is set in .env (PROJECT_MAP.md) and the server restarted`);

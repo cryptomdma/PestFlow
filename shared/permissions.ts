@@ -140,6 +140,20 @@ export const PERMISSIONS = {
   // last four stays visible to every role (B18): reads are open. Granted to
   // the seeded built-ins by SEEDED_PROFILE_GRANTS (the Pass 38 rule).
   MANAGE_PAYMENT_METHODS: "manage_payment_methods",
+  // Pass 41 (C6.2a): charge an invoice to a card on file (POST
+  // /api/invoices/:id/charge - the provider is asked for the money and the
+  // payment posts CAPTURED and applied). Support, manager and admin by
+  // default; the technician records money in the field, it does not charge a
+  // stored card. Refunding the charge stays REFUND_PAYMENT.
+  CHARGE_CARD: "charge_card",
+  // Pass 41 (C6.2a): open the card behind the "card on file" icon on the
+  // ticket, the dispatch sheet and the technician's Appointment Details - the
+  // last four, the expiry and the nickname. The icon itself (a card, its
+  // brand, or none) is open to everyone. Every built-in profile holds it by
+  // default (owner, 2026-12-03: a technician confirms "the Visa ending 4242"
+  // at the door); the office removes it from a profile in Settings -> Roles.
+  // The customer screen's billing chip and Cards on file list stay open (B18).
+  VIEW_CARD_ON_FILE: "view_card_on_file",
   MANAGE_SETTINGS: "manage_settings",
 } as const;
 
@@ -186,6 +200,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   edit_any_service_instructions: "Edit any service instructions",
   view_other_technician_work: "View another technician's day",
   manage_payment_methods: "Manage cards on file",
+  charge_card: "Charge card on file",
+  view_card_on_file: "View card on file",
   manage_settings: "Manage Settings",
 };
 
@@ -213,13 +229,15 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   confirm_payment: "Confirm a check or other payment on clearance.",
   confirm_cash_payment: "Confirm a cash payment - cash-handling authority.",
   void_payment: "Void a recorded payment.",
-  refund_payment: "Record a refund against a payment.",
+  refund_payment: "Refund a payment - a card charge is returned through the payment provider, a cash or check refund is recorded.",
   waive_cancellation_fee: "Waive the fee an agreement's cancellation policy charges.",
   view_cost_margin_ltv: "Read cost, margin and lifetime value figures (not checked by any route or screen yet - the money reads are listed under PLAN_ROADMAP_V2.md C5.10).",
   view_production_value: "Read the production value ledger.",
   edit_any_service_instructions: "Change a service's instructions whoever added it; without it, only on a service you added in the field.",
   view_other_technician_work: "Open any technician's day on the Tech View; without it, only your own.",
   manage_payment_methods: "Add a card on file for an account, make one the default or remove one (the last four is visible to everyone).",
+  charge_card: "Charge an invoice to a card on file from the invoice (the charge counts as paid at once).",
+  view_card_on_file: "Open the card behind the card icon on a ticket, the dispatch sheet and the technician's appointment details - last four, expiry, nickname.",
   manage_settings: "Every Settings card - reference lists, templates, zones, rules, role profiles, users and technicians, the payment provider.",
 };
 
@@ -262,6 +280,8 @@ export const PERMISSION_GROUPS: ReadonlyArray<{ label: string; permissions: read
       PERMISSIONS.VOID_PAYMENT,
       PERMISSIONS.REFUND_PAYMENT,
       PERMISSIONS.MANAGE_PAYMENT_METHODS,
+      PERMISSIONS.CHARGE_CARD,
+      PERMISSIONS.VIEW_CARD_ON_FILE,
     ],
   },
   {
@@ -295,13 +315,15 @@ export function describePermission(permission: string): string {
 // permission added later is granted to the seeded built-ins by
 // server/role-profile-bootstrap.ts SEEDED_PROFILE_GRANTS (Pass 38 was the
 // first: technician 4 / support 14 / manager 29 / admin 30; Pass 40's
-// MANAGE_PAYMENT_METHODS makes it 4 / 15 / 30 / 31).
+// MANAGE_PAYMENT_METHODS makes it 4 / 15 / 30 / 31; Pass 41's CHARGE_CARD and
+// VIEW_CARD_ON_FILE make it 5 / 17 / 32 / 33).
 export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
   technician: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
     PERMISSIONS.ADJUST_PRICE_NON_AGREEMENT,
     PERMISSIONS.ADD_FIELD_SURCHARGE,
     PERMISSIONS.TAKE_PAYMENT_FIELD,
+    PERMISSIONS.VIEW_CARD_ON_FILE,
   ]),
   support: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -319,6 +341,8 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.EDIT_ANY_SERVICE_INSTRUCTIONS,
     PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK,
     PERMISSIONS.MANAGE_PAYMENT_METHODS,
+    PERMISSIONS.CHARGE_CARD,
+    PERMISSIONS.VIEW_CARD_ON_FILE,
   ]),
   manager: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -351,6 +375,8 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.EDIT_ANY_SERVICE_INSTRUCTIONS,
     PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK,
     PERMISSIONS.MANAGE_PAYMENT_METHODS,
+    PERMISSIONS.CHARGE_CARD,
+    PERMISSIONS.VIEW_CARD_ON_FILE,
   ]),
   admin: new Set<Permission>(Object.values(PERMISSIONS)),
 };

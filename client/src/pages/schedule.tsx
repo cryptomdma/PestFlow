@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { CardOnFileIndicator } from "@/components/card-on-file-indicator";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearch } from "wouter";
 import { Badge } from "@/components/ui/badge";
@@ -635,6 +636,10 @@ function AppointmentSheet({
                   <Badge variant="outline">{describeAppointmentStatus(appointment)}</Badge>
                 </div>
                 <Link href={locationPath(appointment.customerId, appointment.locationId)} className="mt-2 block text-xs text-muted-foreground hover:underline" data-testid="link-sheet-location">{locationLabel}</Link>
+                {/* Pass 41 (C6.2a): the card on file - the icon for everyone, the card behind a click. */}
+                <div className="mt-1">
+                  <CardOnFileIndicator locationId={appointment.locationId} idPrefix="sheet" />
+                </div>
                 {/* Pass 28 (C4.3a; B13 "Appointment Details"): the visit's composition - each service with its
                     type (a select on one-time work; locked on agreement work unless the role holds
                     ADJUST_PRICE_AGREEMENT, and once a ticket is posted), its expected duration (committed on

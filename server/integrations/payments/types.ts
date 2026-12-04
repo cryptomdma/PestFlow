@@ -65,23 +65,51 @@ export interface SetupIntentResult {
   paymentMethod: PaymentMethodRef | null;
 }
 
+/**
+ * What the provider said about one charge of a stored card (Pass 41, C6.2a).
+ * succeeded = the money moved; failed = the bank declined (failureCode /
+ * failureMessage say why); requires_action = the bank will only approve with
+ * the cardholder present (3-D Secure) - nothing moved; pending = the provider
+ * is still processing and will report through a webhook. A DECLINE is an
+ * answer, not an error: only a request the provider could not process at all
+ * is thrown (PaymentProviderError 502).
+ */
 export interface ChargeResult {
-  externalChargeId: string;
+  /** The provider's payment id (Stripe: the PaymentIntent). Null when the provider refused before creating one. */
+  externalChargeId: string | null;
   amountCents: number;
-  status: "succeeded" | "pending" | "failed";
+  status: "succeeded" | "pending" | "requires_action" | "failed";
+  failureCode?: string | null;
+  failureMessage?: string | null;
 }
 
 export interface RefundResult {
   externalRefundId: string;
   amountCents: number;
   status: "succeeded" | "pending" | "failed";
+  failureMessage?: string | null;
 }
 
+/**
+ * A verified webhook delivery, normalized so storage never reads a vendor
+ * payload. `kind` is what the ledger acts on; `other` is every event type the
+ * adapter does not map (recorded as ignored).
+ */
 export interface WebhookEvent {
   eventId: string;
   eventType: string;
   livemode: boolean;
-  data: unknown;
+  kind: "charge_succeeded" | "charge_failed" | "charge_refunded" | "other";
+  /** The provider's payment id the event is about (Stripe: the PaymentIntent), when it names one. */
+  externalChargeId: string | null;
+  amountCents: number | null;
+  /** charge_refunded: how much of the charge has been refunded in total, and whether that is all of it. */
+  refundedCents: number | null;
+  fullyRefunded: boolean;
+  failureCode: string | null;
+  failureMessage: string | null;
+  /** The metadata the charge was created with (pestflowOrgId / pestflowInvoiceId / pestflowPaymentId). */
+  metadata: Record<string, string>;
 }
 
 /** A provider-side refusal or a configuration gap, answered by the route as { code, message } under `status`. The message never carries a key. */
@@ -108,10 +136,18 @@ export interface PaymentProvider {
   retrieveSetupIntent(setupIntentId: string): Promise<SetupIntentResult>;
   /** Detach a stored instrument from its customer - the provider side of "Remove"; the row stays, status `removed`. */
   detachPaymentMethod(externalPaymentMethodId: string): Promise<void>;
-  // C6.2 (PLAN_ROADMAP_V2.md): charge from the invoice, refunds through the
-  // provider, webhooks. Declared so the seam is whole; the Stripe adapter
-  // answers 501 PAYMENT_PROVIDER_NOT_IMPLEMENTED until that pass fills them.
-  charge(customer: PaymentCustomerRef, input: { amountCents: number; externalPaymentMethodId: string; description?: string | null; metadata?: Record<string, string> }): Promise<ChargeResult>;
-  refund(externalChargeId: string, amountCents: number): Promise<RefundResult>;
+  // Pass 41 (PLAN_ROADMAP_V2.md C6.2a): charge a stored card with the
+  // cardholder absent (off-session, confirmed at once), cancel an attempt
+  // the bank would not approve without them, refund a charge, and verify +
+  // normalize a webhook delivery.
+  /** `idempotencyKey` makes a retried request the same charge at the provider, never a second one. */
+  charge(
+    customer: PaymentCustomerRef,
+    input: { amountCents: number; externalPaymentMethodId: string; idempotencyKey: string; description?: string | null; metadata?: Record<string, string> },
+  ): Promise<ChargeResult>;
+  /** Cancel a charge that did not complete (requires_action). Best effort: a charge the provider no longer holds open is not an error. */
+  cancelCharge(externalChargeId: string): Promise<void>;
+  refund(externalChargeId: string, amountCents: number, idempotencyKey: string): Promise<RefundResult>;
+  /** Verify the signature against the account's signing secret (400 WEBHOOK_SIGNATURE_INVALID, 409 WEBHOOK_SECRET_MISSING) and normalize the event. */
   handleWebhook(rawBody: Buffer, signature: string): Promise<WebhookEvent>;
 }

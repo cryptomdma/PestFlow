@@ -230,8 +230,13 @@ a real issued invoice at agreement start. Three tools, three jobs:
 Stripe remains Phase 2 (read: `PLAN_ROADMAP_V2.md` Phase 6). **Landed in Pass 40 (C6.1, 2026-10-09):** the
 provider port and the Stripe adapter, the per-org provider account (encrypted keys, Settings → Payments), one
 provider Customer per account and the card on file (`payment_methods`, captured by Stripe's own form through a
-SetupIntent - PestFlow never sees a card number). Still C6.2's: charging from the invoice, refunds through the
-provider, webhooks, batch auto-charge, the magic link; the CARD / ACH methods below stay refused until then.
+SetupIntent - PestFlow never sees a card number). **Landed in Pass 41 (C6.2a, 2026-12-03):** "Charge card on
+file" on the invoice modal - a CARD payment the provider settles (CAPTURED counts at once with no office
+confirmation, FAILED is kept as the record of a decline), for less or more than the balance (the excess stays
+unapplied at the location), refunds through the provider under REFUND_PAYMENT, the provider's webhook, and the
+card icon on the ticket / dispatch sheet / technician's appointment details. Still C6.2b's: batch auto-charge, a
+keyed-in card ("Process card"), the per-agreement card, the magic link; ACH stays refused. The Record Payment
+route below still takes the manual methods only - a card payment is never typed in.
 Phase 1 builds the ledger with manual instruments:
 
 - `payments` (append-only; CASH | CHECK | OTHER now; CARD/ACH enums present but unreachable until

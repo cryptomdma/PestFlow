@@ -8,15 +8,20 @@
 // C6.1 implements the capture half of the port: a Customer per PestFlow
 // account, a SetupIntent (usage off_session, card only) whose client secret
 // the browser's Payment Element consumes, the intent read back with its
-// PaymentMethod expanded, and detach. charge / refund / handleWebhook are
-// C6.2's and answer 501 until then. Every Stripe failure is re-thrown as a
-// 502 PAYMENT_PROVIDER_REQUEST_FAILED carrying Stripe's own message - never a
+// PaymentMethod expanded, and detach. Pass 41 (C6.2a) adds the money half:
+// charge (an off-session PaymentIntent on the stored card), cancelCharge,
+// refund and handleWebhook (signature check + normalization). Every Stripe
+// failure that is not a card decline is re-thrown as a 502
+// PAYMENT_PROVIDER_REQUEST_FAILED carrying Stripe's own message - never a
 // key.
 
 import Stripe from "stripe";
 import { PAYMENT_PROVIDER_ERROR_CODES } from "@shared/payment-methods";
 import {
   PaymentProviderError,
+  type ChargeResult,
+  type RefundResult,
+  type WebhookEvent,
   type PaymentCustomerRef,
   type PaymentMethodRef,
   type PaymentProvider,
@@ -76,8 +81,27 @@ function toProviderError(error: unknown): PaymentProviderError {
   });
 }
 
-function notImplemented(operation: string): PaymentProviderError {
-  return new PaymentProviderError(501, PAYMENT_PROVIDER_ERROR_CODES.NOT_IMPLEMENTED, `${operation} through the provider is PLAN_ROADMAP_V2.md C6.2's work and is not built yet`);
+// Every amount in PestFlow is US cents (shared/money.ts); there is no org
+// currency setting, so the charge names USD.
+const CHARGE_CURRENCY = "usd";
+
+function toChargeResult(intent: Stripe.PaymentIntent, requestedCents: number): ChargeResult {
+  if (intent.status === "succeeded") {
+    return { externalChargeId: intent.id, amountCents: intent.amount_received || intent.amount, status: "succeeded" };
+  }
+  if (intent.status === "processing") {
+    return { externalChargeId: intent.id, amountCents: requestedCents, status: "pending" };
+  }
+  if (intent.status === "requires_action") {
+    return { externalChargeId: intent.id, amountCents: requestedCents, status: "requires_action", failureCode: "authentication_required", failureMessage: "The bank requires the cardholder to authenticate" };
+  }
+  return {
+    externalChargeId: intent.id,
+    amountCents: requestedCents,
+    status: "failed",
+    failureCode: intent.last_payment_error?.decline_code ?? intent.last_payment_error?.code ?? intent.status,
+    failureMessage: intent.last_payment_error?.message ?? `The charge did not complete (${intent.status})`,
+  };
 }
 
 export function createStripeProvider(credentials: PaymentProviderCredentials): PaymentProvider {
@@ -142,16 +166,109 @@ export function createStripeProvider(credentials: PaymentProviderCredentials): P
       }
     },
 
-    async charge() {
-      throw notImplemented("Charging a card");
+    // Pass 41 (C6.2a): one PaymentIntent on the stored card, the cardholder
+    // absent (off_session) and confirmed in the same call. The card to
+    // charge is named, so nothing here selects or hides a payment method -
+    // which methods the account offers stays the Stripe dashboard's (owner,
+    // 2026-12-03). `allow_redirects: "never"` is not a method choice: a
+    // server-side charge has no browser to redirect, and without it Stripe
+    // demands a return_url. A decline is an ANSWER (status failed with the
+    // bank's code and message), as is "the bank wants the cardholder"
+    // (requires_action); only a request Stripe could not process is thrown.
+    async charge(customer, input): Promise<ChargeResult> {
+      try {
+        const intent = await stripe.paymentIntents.create(
+          {
+            amount: input.amountCents,
+            currency: CHARGE_CURRENCY,
+            customer: customer.externalCustomerId,
+            payment_method: input.externalPaymentMethodId,
+            off_session: true,
+            confirm: true,
+            automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+            ...(input.description ? { description: input.description } : {}),
+            ...(input.metadata ? { metadata: input.metadata } : {}),
+          },
+          { idempotencyKey: input.idempotencyKey },
+        );
+        return toChargeResult(intent, input.amountCents);
+      } catch (error) {
+        const cardError = error as { type?: string; code?: string; decline_code?: string; message?: string; payment_intent?: Stripe.PaymentIntent } | null;
+        if (cardError?.type === "StripeCardError") {
+          const authentication = cardError.code === "authentication_required" || cardError.payment_intent?.status === "requires_action";
+          return {
+            externalChargeId: cardError.payment_intent?.id ?? null,
+            amountCents: input.amountCents,
+            status: authentication ? "requires_action" : "failed",
+            failureCode: cardError.decline_code ?? cardError.code ?? "card_declined",
+            failureMessage: cardError.message ?? "The card was declined",
+          };
+        }
+        throw toProviderError(error);
+      }
     },
 
-    async refund() {
-      throw notImplemented("Refunding");
+    async cancelCharge(externalChargeId) {
+      try {
+        await stripe.paymentIntents.cancel(externalChargeId);
+      } catch {
+        // An intent Stripe already closed (a declined one is left
+        // requires_payment_method and cancels; a succeeded or cancelled one
+        // refuses) - either way there is nothing left open to cancel.
+      }
     },
 
-    async handleWebhook() {
-      throw notImplemented("Handling a webhook");
+    async refund(externalChargeId, amountCents, idempotencyKey): Promise<RefundResult> {
+      try {
+        const refund = await stripe.refunds.create({ payment_intent: externalChargeId, amount: amountCents }, { idempotencyKey });
+        const status = refund.status === "succeeded" ? "succeeded" : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
+        return { externalRefundId: refund.id, amountCents: refund.amount, status, failureMessage: refund.failure_reason ?? null };
+      } catch (error) {
+        throw toProviderError(error);
+      }
+    },
+
+    async handleWebhook(rawBody, signature): Promise<WebhookEvent> {
+      if (!credentials.webhookSecret) {
+        throw new PaymentProviderError(409, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SECRET_MISSING, "No webhook signing secret is stored for this provider account - paste it under Settings -> Payments");
+      }
+      let event: Stripe.Event;
+      try {
+        event = stripe.webhooks.constructEvent(rawBody, signature, credentials.webhookSecret);
+      } catch {
+        throw new PaymentProviderError(400, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SIGNATURE_INVALID, "The webhook signature did not verify against the stored signing secret");
+      }
+      const base = { eventId: event.id, eventType: event.type, livemode: event.livemode };
+      if (event.type === "payment_intent.succeeded" || event.type === "payment_intent.payment_failed") {
+        const intent = event.data.object;
+        const failed = event.type === "payment_intent.payment_failed";
+        return {
+          ...base,
+          kind: failed ? "charge_failed" : "charge_succeeded",
+          externalChargeId: intent.id,
+          amountCents: intent.amount,
+          refundedCents: null,
+          fullyRefunded: false,
+          failureCode: failed ? intent.last_payment_error?.decline_code ?? intent.last_payment_error?.code ?? "card_declined" : null,
+          failureMessage: failed ? intent.last_payment_error?.message ?? "The card was declined" : null,
+          metadata: intent.metadata ?? {},
+        };
+      }
+      if (event.type === "charge.refunded") {
+        const charge = event.data.object;
+        return {
+          ...base,
+          kind: "charge_refunded",
+          externalChargeId: idOf(charge.payment_intent),
+          amountCents: charge.amount,
+          refundedCents: charge.amount_refunded,
+          fullyRefunded: charge.refunded === true,
+          failureCode: null,
+          failureMessage: null,
+          metadata: charge.metadata ?? {},
+        };
+      }
+      return { ...base, kind: "other", externalChargeId: null, amountCents: null, refundedCents: null, fullyRefunded: false, failureCode: null, failureMessage: null, metadata: {} };
     },
   };
 }

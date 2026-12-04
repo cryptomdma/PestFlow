@@ -58,6 +58,15 @@ export function log(message: string, source = "express") {
   console.log(`${formattedTime} [${source}] ${message}`);
 }
 
+// Pass 41: the response log prints every /api JSON body, and two of them
+// carry a provider client secret (the SetupIntent session of Pass 40; any
+// payment session later). A secret is single-use and tied to one intent, but
+// it has no business in stdout: any key whose name contains "secret" is
+// printed as "[redacted]".
+function redactSecrets(key: string, value: unknown): unknown {
+  return /secret/i.test(key) && typeof value === "string" ? "[redacted]" : value;
+}
+
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
@@ -74,7 +83,7 @@ app.use((req, res, next) => {
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
       if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+        logLine += ` :: ${JSON.stringify(capturedJsonResponse, redactSecrets)}`;
       }
 
       log(logLine);

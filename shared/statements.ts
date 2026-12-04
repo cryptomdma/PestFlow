@@ -50,7 +50,7 @@ import {
 } from "./aging";
 import { isInvoiceIssued } from "./invoice-status";
 import { formatCents } from "./money";
-import { formatCreditMemoReason, formatPaymentMethod, paymentHoldsValue, utcDayKey, utcDayRange } from "./payments";
+import { formatCreditMemoReason, formatPaymentMethod, paymentCountsAsPaid, paymentHoldsValue, utcDayKey, utcDayRange } from "./payments";
 
 // ---------------------------------------------------------------------------
 // Vocabulary
@@ -388,7 +388,7 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
     if (application.sourceKind === "payment") {
       const payment = paymentById.get(application.sourceId);
       if (!payment || !paymentHoldsValue(payment.status)) continue;
-      placed.push({ application, at, counted: payment.status === "CONFIRMED", pending: payment.status === "PENDING", invoice, payment, creditMemo: null });
+      placed.push({ application, at, counted: paymentCountsAsPaid(payment.status), pending: payment.status === "PENDING", invoice, payment, creditMemo: null });
     } else {
       const memo = creditById.get(application.sourceId);
       if (!memo || memo.status !== "ISSUED") continue;

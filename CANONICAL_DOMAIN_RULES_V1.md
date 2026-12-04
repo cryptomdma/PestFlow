@@ -321,8 +321,21 @@ with no pointer resolves to - `resolveProfilePaymentMethod` in `shared/payment-m
 * Who: adding a card, making one the default and removing one are `MANAGE_PAYMENT_METHODS` (support /
   manager / admin by default); the first active card of an account is its default; removing the
   default promotes the oldest remaining active card and clears every profile pointer at it.
-* Charging the card, refunds through the provider, webhooks and auto-charge are C6.2's; the CARD / ACH
-  payment methods on a Payment stay refused until then.
+* **Charging it (Pass 41, PLAN_ROADMAP_V2.md C6.2a).** An issued invoice with a balance is charged to one
+  of its account's active cards from the invoice modal (`POST /api/invoices/:id/charge`, `CHARGE_CARD` -
+  support / manager / admin by default): the card preselected is the location's billing profile's card,
+  else the account's default (a location with no profile at all still resolves its account's default).
+  The result is a Payment of method `CARD` (§14). A card captured under another provider or mode than the
+  one connected now is refused (409 `PAYMENT_CHARGE_CARD_MODE_MISMATCH`) - a test card is never charged
+  with live keys.
+* **The card icon (Pass 41).** The ticket header, the dispatch sheet and the technician's Appointment
+  Details show whether the location has a card to charge and its brand - one open read
+  (`GET /api/locations/:id/card-on-file`) that answers nothing else. The card itself (last four, expiry,
+  nickname, cardholder) is behind a click and `VIEW_CARD_ON_FILE`, which every built-in profile holds by
+  default, the technician included (owner, 2026-12-03); the office removes it from a profile in Settings.
+  The customer screen's billing chip and Edit Location's Cards on file list stay open to every role (B18).
+* Still later (C6.2b): batch auto-charge (`autoChargeOnFile`), a card keyed in for one payment ("Process
+  card"), the per-agreement card (FB-023), the "pay this invoice" link; ACH is named and not captured.
 
 ---
 
@@ -1509,6 +1522,14 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
 * A **Payment** is money received: an event, recorded once and never edited. Its lifecycle
   (`PENDING` → `CONFIRMED`, or `VOIDED`, or `REFUNDED`) is a stamped transition with who / when / why,
   never a change to the amount. A mistake is a voided payment and a new one.
+* A **card** payment (Pass 41, C6.2a) is settled by the payment provider, not by the office: an approved
+  charge is `CAPTURED` and **counts at once**, exactly as a confirmed check does (PLAN_BILLING_V1.md §1.4
+  "approval / decline is authoritative"); a declined one is `FAILED`, kept as the record of the attempt
+  and holding nothing. It is never hand-confirmed and never voided - money a card was charged goes back
+  by a **refund through the provider**, the whole payment, under the ledger's own rule (nothing still
+  applied from it). A charge may be for less than the invoice's balance or for more: what the invoice
+  cannot take stays on the Location's account as unapplied money (owner, 2026-12-03 - paid-in-advance
+  customers), as an overpayment by check does.
 * Cash, check and "other" post `PENDING`; a check confirms on clearance, cash only by a user with
   cash-handling authority. A pending payment may be applied and shows on the invoice; it **counts**
   only once confirmed.
@@ -1621,13 +1642,15 @@ Money collection or recorded payment event.
 * id
 * customerId
 * locationId — the balance lives here (D4), so it is required
-* method (`CASH` | `CHECK` | `OTHER` now; `CARD` | `ACH` named for PLAN_ROADMAP_V2.md C6.2 - charging
-  through the provider; the card on file itself exists since Pass 40, C6.1, as the Card on file entity
-  under §4, and a card Payment will name it and the provider's payment id in C6.2 - no such column yet)
+* method (`CASH` | `CHECK` | `OTHER` - recorded by hand; `CARD` - written only by the charge through
+  the provider since Pass 41, C6.2a, and still refused by the Record Payment route, since a card payment
+  is a fact the provider reports; `ACH` named, not captured)
 * amountCents
-* status (`PENDING` | `CONFIRMED` | `VOIDED` | `REFUNDED`; `AUTHORIZED` | `CAPTURED` | `FAILED` are
-  the C6.2 card states - note for that pass: `paymentHoldsValue` / `paymentCountsAsPaid` know PENDING
-  and CONFIRMED only today)
+* status (`PENDING` | `CONFIRMED` | `VOIDED` | `REFUNDED` for the manual instruments; a card payment
+  is `PENDING` only until the provider answers, then `CAPTURED` (counts at once) or `FAILED` (holds
+  nothing), and `REFUNDED` once returned to the card; `AUTHORIZED` is named and unused.
+  `paymentHoldsValue` = PENDING | CONFIRMED | CAPTURED and `paymentCountsAsPaid` = CONFIRMED | CAPTURED
+  in `shared/payments.ts` are the two predicates every rollup, aging figure and statement reads)
 * receivedAt — when the money changed hands, entered; createdAt is when it was recorded
 * createdAt
 
@@ -1647,6 +1670,26 @@ Money collection or recorded payment event.
 * confirmedBy* / confirmedAt, voidedBy* / voidedAt / voidReason, refundedBy* / refundedAt /
   refundReason — lifecycle stamps
 * proofAttachmentId — not built (check photo / cash signature from the historical plan)
+* paymentMethodId nullable — the card on file a `CARD` payment was charged to (Pass 41; PestFlow's own
+  id, display fields only behind it); `referenceNumber` holds the card as the office reads it
+  ("Visa •••• 4242")
+* failureCode / failureMessage nullable — why a card charge did not go through (the bank's decline
+  code and text; `authentication_required` when the bank would only approve with the cardholder
+  present - that attempt is cancelled at the provider, never left open; `provider_error` when the
+  provider could not be reached)
+
+**The provider's ids are not on the Payment.** The row is returned whole by the ledger reads and
+snapshotted whole into the audit log, so the provider's payment id (Stripe's PaymentIntent) and refund
+id live in `payment_provider_charges` (Pass 41), one row per charge attempt beside its Payment, with the
+invoice the charge was made for and the client's idempotency key (a repeated request answers the first
+attempt and charges nothing; the key sent to the provider is the Payment's own id). No route, projection
+or audit row reads that table. The provider's **webhook** (`POST /webhooks/payments/:providerAccountId` -
+the one route outside `/api`; its credential is the signature, verified against that account's stored
+signing secret before the body is read) records each delivery once in `payment_provider_events` (unique
+on the provider's event id) in the same transaction as the ledger change it causes, signed "System": a
+charge that settles or fails after the fact, and a **full** refund made at the provider (the payment's
+applications are released and it is marked `REFUNDED`); a partial refund made there is recorded and NOT
+applied - PestFlow refunds whole payments.
 
 An Invoice's money comes to it only through **payment_applications** and **credit_applications**
 (paymentId or creditMemoId, invoiceId, amountCents, appliedBy / appliedAt, released + releasedBy /
@@ -1832,7 +1875,12 @@ removed - the snapshots are the display fields, brand / last four / expiry / def
 provider id; the rows sit with the account on the customer-level History and with the location a card was noted
 against) and the org's payment provider account (`payment_provider_account`: `created` / `update` /
 `status_changed` - provider, mode, publishable key, connected account, status and a short fingerprint per secret,
-never a key; org-wide, listed on the Settings Payments card) write theirs; neither is revertable. There is no
+never a key; org-wide, listed on the Settings Payments card) write theirs; neither is revertable. Since Pass 41
+(C6.2a) a card charge writes `payment_recorded` when the attempt is written, then `payment_captured` ("Card
+charged") or `payment_failed` ("Card charge failed") when the provider answers, on the `payment` entity like
+every other payment row, with `payment_applied` on the invoice it lands on and `payment_refunded` when it goes
+back to the card; the rows a webhook causes are signed "System"; none carries a provider id (the Payment row has
+none). The webhook deliveries themselves (`payment_provider_events`) are a provider log, not audit rows. There is no
 `account` entity: the account's facts are logged on the
 location whose primary flag moved or on the customer. `service_records`' content edits are D9's
 `ticket_edited`; a price change is Pass 8's `price_overridden`.

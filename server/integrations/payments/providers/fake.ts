@@ -17,9 +17,24 @@
 // throws the Stripe-shaped 502 for an unknown id; `detachPaymentMethod`
 // throws for an unknown or already-detached method, as Stripe does. State is
 // per process; a restart forgets it, which is what a test double should do.
+//
+// Pass 41 (C6.2a) added the money half: `charge` (decided by the amount's
+// last two digits - see the method), `cancelCharge`, `refund` (re_fake_<n>
+// for a charge this process approved) and `handleWebhook` (an HMAC-SHA256
+// signature over the raw body, Stripe's event type names).
 
+import { createHmac, timingSafeEqual } from "crypto";
 import { PAYMENT_PROVIDER_ERROR_CODES } from "@shared/payment-methods";
-import { PaymentProviderError, type PaymentMethodRef, type PaymentProvider, type PaymentProviderCredentials, type SetupIntentResult } from "../types";
+import {
+  PaymentProviderError,
+  type ChargeResult,
+  type PaymentMethodRef,
+  type PaymentProvider,
+  type PaymentProviderCredentials,
+  type RefundResult,
+  type SetupIntentResult,
+  type WebhookEvent,
+} from "../types";
 
 interface FakeIntent {
   customerId: string;
@@ -29,6 +44,10 @@ interface FakeIntent {
 let counter = 0;
 const intents = new Map<string, FakeIntent>();
 const attachedMethods = new Set<string>();
+const chargesByKey = new Map<string, ChargeResult>();
+const succeededCharges = new Map<string, number>();
+const cancelledCharges = new Set<string>();
+const refundsByKey = new Map<string, RefundResult>();
 
 function requestFailed(message: string): PaymentProviderError {
   return new PaymentProviderError(502, PAYMENT_PROVIDER_ERROR_CODES.REQUEST_FAILED, `Fake provider: ${message}`, { providerCode: "resource_missing" });
@@ -90,16 +109,94 @@ export function createFakePaymentProvider(credentials: PaymentProviderCredential
       attachedMethods.delete(externalPaymentMethodId);
     },
 
-    async charge() {
-      throw new PaymentProviderError(501, PAYMENT_PROVIDER_ERROR_CODES.NOT_IMPLEMENTED, "Charging is PLAN_ROADMAP_V2.md C6.2's work");
+    // Pass 41 (C6.2a). Deterministic by the amount's last two digits, so a
+    // smoke test picks its outcome: ..05 the bank declines, ..55 the bank
+    // wants the cardholder (requires_action), ..77 the provider is still
+    // processing (pending - a webhook settles it), ..99 the request itself
+    // fails (a thrown 502), anything else succeeds. The same idempotency key
+    // answers the same charge, as a real provider does.
+    async charge(_customer, input): Promise<ChargeResult> {
+      const known = chargesByKey.get(input.idempotencyKey);
+      if (known) return known;
+      const cents = input.amountCents % 100;
+      if (cents === 99) {
+        throw requestFailed("the charge request failed");
+      }
+      counter += 1;
+      const id = `pi_fake_${counter}`;
+      let result: ChargeResult;
+      if (cents === 5) {
+        result = { externalChargeId: id, amountCents: input.amountCents, status: "failed", failureCode: "insufficient_funds", failureMessage: "Your card has insufficient funds." };
+      } else if (cents === 55) {
+        result = { externalChargeId: id, amountCents: input.amountCents, status: "requires_action", failureCode: "authentication_required", failureMessage: "The bank requires the cardholder to authenticate" };
+      } else if (cents === 77) {
+        result = { externalChargeId: id, amountCents: input.amountCents, status: "pending" };
+      } else {
+        result = { externalChargeId: id, amountCents: input.amountCents, status: "succeeded" };
+        succeededCharges.set(id, input.amountCents);
+      }
+      chargesByKey.set(input.idempotencyKey, result);
+      return result;
     },
 
-    async refund() {
-      throw new PaymentProviderError(501, PAYMENT_PROVIDER_ERROR_CODES.NOT_IMPLEMENTED, "Refunding is PLAN_ROADMAP_V2.md C6.2's work");
+    async cancelCharge(externalChargeId) {
+      cancelledCharges.add(externalChargeId);
     },
 
-    async handleWebhook() {
-      throw new PaymentProviderError(501, PAYMENT_PROVIDER_ERROR_CODES.NOT_IMPLEMENTED, "Webhooks are PLAN_ROADMAP_V2.md C6.2's work");
+    async refund(externalChargeId, amountCents, idempotencyKey): Promise<RefundResult> {
+      const known = refundsByKey.get(idempotencyKey);
+      if (known) return known;
+      if (!succeededCharges.has(externalChargeId)) {
+        throw requestFailed(`No such succeeded payment_intent: '${externalChargeId}'`);
+      }
+      counter += 1;
+      const result: RefundResult = { externalRefundId: `re_fake_${counter}`, amountCents, status: "succeeded" };
+      refundsByKey.set(idempotencyKey, result);
+      return result;
+    },
+
+    // The signature is the hex HMAC-SHA256 of the raw body under the stored
+    // signing secret - the shape of the real check without the vendor's
+    // timestamp scheme. The body: { id, type, livemode, data: { object: {
+    // paymentIntentId, amount, amountRefunded, refunded, failureCode,
+    // failureMessage, metadata } } }, with Stripe's event type names.
+    async handleWebhook(rawBody, signature): Promise<WebhookEvent> {
+      if (!credentials.webhookSecret) {
+        throw new PaymentProviderError(409, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SECRET_MISSING, "No webhook signing secret is stored for this provider account - paste it under Settings -> Payments");
+      }
+      const expected = createHmac("sha256", credentials.webhookSecret).update(rawBody).digest("hex");
+      const given = Buffer.from(String(signature ?? ""), "utf8");
+      const wanted = Buffer.from(expected, "utf8");
+      if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
+        throw new PaymentProviderError(400, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SIGNATURE_INVALID, "The webhook signature did not verify against the stored signing secret");
+      }
+      let event: { id?: unknown; type?: unknown; livemode?: unknown; data?: { object?: Record<string, unknown> } };
+      try {
+        event = JSON.parse(rawBody.toString("utf8"));
+      } catch {
+        throw new PaymentProviderError(400, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SIGNATURE_INVALID, "The webhook body is not JSON");
+      }
+      const object = event.data?.object ?? {};
+      const type = String(event.type ?? "");
+      const kind: WebhookEvent["kind"] =
+        type === "payment_intent.succeeded" ? "charge_succeeded" : type === "payment_intent.payment_failed" ? "charge_failed" : type === "charge.refunded" ? "charge_refunded" : "other";
+      const metadata: Record<string, string> = {};
+      for (const [key, value] of Object.entries((object.metadata as Record<string, unknown> | undefined) ?? {})) {
+        metadata[key] = String(value);
+      }
+      return {
+        eventId: String(event.id ?? ""),
+        eventType: type,
+        livemode: event.livemode === true,
+        kind,
+        externalChargeId: typeof object.paymentIntentId === "string" ? object.paymentIntentId : null,
+        amountCents: typeof object.amount === "number" ? object.amount : null,
+        refundedCents: typeof object.amountRefunded === "number" ? object.amountRefunded : null,
+        fullyRefunded: object.refunded === true,
+        failureCode: typeof object.failureCode === "string" ? object.failureCode : null,
+        failureMessage: typeof object.failureMessage === "string" ? object.failureMessage : null,
+        metadata,
+      };
     },
   };
 }

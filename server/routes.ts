@@ -31,7 +31,7 @@ import {
 import { ZodError, z } from "zod";
 import type { Request } from "express";
 import { requirePermission } from "./auth";
-import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentMethodError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError } from "./storage";
+import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
 import { PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
@@ -672,7 +672,7 @@ export async function registerRoutes(
   // Pass 40 (C6.1): a provider-side failure or configuration gap, or a
   // card-on-file rule - both carry a status and a code.
   const respondPaymentError = (res: any, e: unknown): boolean => {
-    if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError)) return false;
+    if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError) && !(e instanceof PaymentChargeError)) return false;
     res.status(e.status).json({ code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) });
     return true;
   };
@@ -1462,6 +1462,23 @@ export async function registerRoutes(
     res.json(data);
   });
 
+  // Pass 41 (C6.2a): the "card on file" icon on the ticket, the dispatch
+  // sheet and the technician's Appointment Details. The first read is open
+  // like every read here and answers only whether a card resolves for the
+  // location and its brand; the card itself (last four, expiry, nickname) is
+  // behind a click and VIEW_CARD_ON_FILE (every built-in profile by default).
+  app.get("/api/locations/:locationId/card-on-file", async (req, res) => {
+    const data = await req.storage.getLocationCardOnFile(req.params.locationId);
+    if (!data) return res.status(404).json({ message: "Location not found" });
+    res.json(data);
+  });
+
+  app.get("/api/locations/:locationId/card-on-file/details", requirePermission(PERMISSIONS.VIEW_CARD_ON_FILE), async (req, res) => {
+    const data = await req.storage.getLocationCardOnFileDetails(req.params.locationId);
+    if (!data) return res.status(404).json({ message: "Location not found" });
+    res.json(data);
+  });
+
   app.post("/api/billing-profiles", async (req, res) => {
     try {
       const validated = billingProfileWriteSchema.parse(req.body);
@@ -1522,6 +1539,33 @@ export async function registerRoutes(
     .strict();
   // Pass 40b (FB-025): the one field a card on file's PATCH takes.
   const paymentMethodNicknameSchema = z.object({ nickname: z.string().trim().max(PAYMENT_METHOD_NICKNAME_MAX).nullable() }).strict();
+
+  // Pass 41 (C6.2a): the provider's webhook - the ONE route outside /api.
+  // It cannot sit under /api (every /api route is behind requireAuth and the
+  // provider has no session); it is registered here, before the SPA
+  // catch-all. Its credential is the signature: the provider-account id in
+  // the URL names the row whose signing secret verifies the raw body, and
+  // nothing in the body is trusted before that check. Unknown id 404, a bad
+  // signature 400, no signing secret stored 409; a verified delivery is
+  // answered 200 whatever it did (settled / failed / refunded / ignored /
+  // unmatched / duplicate), so the provider stops redelivering it.
+  app.post("/webhooks/payments/:providerAccountId", async (req, res) => {
+    try {
+      const orgId = await findPaymentProviderAccountOrgId(req.params.providerAccountId);
+      if (!orgId) return res.status(404).json({ message: "Unknown payment provider account" });
+      const rawBody = req.rawBody;
+      if (!Buffer.isBuffer(rawBody)) return res.status(400).json({ message: "A JSON body is required" });
+      const header = req.headers["stripe-signature"] ?? req.headers["x-pestflow-signature"];
+      const signature = Array.isArray(header) ? header[0] : header;
+      if (!signature) return res.status(400).json({ message: "The signature header is missing" });
+      const result = await createOrgScopedStorage(orgId).handlePaymentProviderWebhook(req.params.providerAccountId, rawBody, signature);
+      res.json({ received: true, ...result });
+    } catch (e: any) {
+      if (respondPaymentError(res, e)) return;
+      console.error("Payment webhook error:", e);
+      res.status(500).json({ message: "The webhook could not be processed" });
+    }
+  });
 
   app.get("/api/payment-provider", async (req, res) => {
     res.json(await req.storage.getPaymentProviderAccount());
@@ -3738,6 +3782,41 @@ export async function registerRoutes(
     }
   });
 
+  // Pass 41 (PLAN_ROADMAP_V2.md C6.2a): charge the invoice to a card on file.
+  // CHARGE_CARD (support, manager, admin by default). The options read is
+  // what the dialog opens with - the account's cards, the one preselected,
+  // what the invoice can take; the POST asks the provider for the money and
+  // answers the outcome: captured (CAPTURED, counted at once, applied),
+  // failed (a decline, or the bank wanting the cardholder - a FAILED row,
+  // nothing charged) or pending. A decline is a 200 with outcome "failed",
+  // not an error: the request was carried out and the bank said no. The
+  // amount may exceed the balance (the rest stays on the location's
+  // account). `idempotencyKey` makes a repeated request one charge.
+  const chargeInvoiceSchema = z
+    .object({
+      amountCents: centsSchema,
+      paymentMethodId: z.string().trim().min(1).nullable().optional(),
+      idempotencyKey: z.string().trim().min(8).max(100),
+    })
+    .strict();
+
+  app.get("/api/invoices/:id/charge-options", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    const data = await req.storage.getInvoiceChargeOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Invoice not found" });
+    res.json(data);
+  });
+
+  app.post("/api/invoices/:id/charge", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    try {
+      const validated = chargeInvoiceSchema.parse(req.body ?? {});
+      res.json(await req.storage.chargeInvoiceWithStoredCard(req.params.id, validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
   app.get("/api/payments/by-location/:locationId", async (req, res) => {
     const data = await req.storage.getPaymentsByLocation(req.params.locationId);
     res.json(data);
@@ -3865,6 +3944,7 @@ export async function registerRoutes(
       if (!data) return res.status(404).json({ message: "Payment not found" });
       res.json(data);
     } catch (e: any) {
+      if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
   });
@@ -3896,10 +3976,14 @@ export async function registerRoutes(
       res.json(data);
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
   });
 
+  // Pass 41 (C6.2a): a CARD payment is refunded through the provider (the
+  // whole payment back to the card); cash, check and other stay a record of a
+  // refund made outside the app. Same gate, same reason, same release-first rule.
   app.post("/api/payments/:id/refund", requirePermission(PERMISSIONS.REFUND_PAYMENT), async (req, res) => {
     try {
       const { reason } = ledgerReasonSchema.parse(req.body ?? {});
@@ -3908,6 +3992,7 @@ export async function registerRoutes(
       res.json(data);
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
   });
