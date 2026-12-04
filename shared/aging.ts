@@ -318,7 +318,8 @@ export function summarizeAgingByLocation(
   }
   for (const source of sources) {
     if (source.unappliedCents <= 0) continue;
-    if (source.status !== "PENDING" && source.status !== "CONFIRMED" && source.status !== "ISSUED") continue;
+    // PENDING, CONFIRMED and (Pass 41) a CAPTURED card charge hold value; ISSUED is a credit memo.
+    if (!paymentHoldsValue(source.status) && source.status !== "ISSUED") continue;
     addOnAccount(entryFor(source.customerId, source.locationId), source);
   }
 

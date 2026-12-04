@@ -23,6 +23,8 @@ import {
   formatPaymentStatus,
   mayConfirmPayment,
   needsCashAuthority,
+  isProviderBackedPaymentMethod,
+  paymentCountsAsPaid,
   paymentHoldsValue,
   type LocationLedgerSummary,
 } from "@shared/payments";
@@ -63,6 +65,9 @@ function formatDate(value: string | Date | null | undefined) {
 function paymentStatusClass(status: string) {
   switch (status) {
     case "CONFIRMED": return "bg-primary/10 text-primary";
+    // Pass 41: a card charge the provider approved counts like a confirmed payment; a failed one never did.
+    case "CAPTURED": return "bg-primary/10 text-primary";
+    case "FAILED": return "bg-destructive/10 text-destructive";
     case "PENDING": return "bg-chart-3/10 text-chart-3";
     default: return "bg-muted text-muted-foreground";
   }
@@ -346,7 +351,7 @@ export function InvoiceApplications({ invoice, confirmPending = false }: { invoi
       application,
       label: `${formatPaymentMethod(payment.method)} payment${payment.checkNumber ? ` #${payment.checkNumber}` : ""}`,
       status: payment.status,
-      counted: payment.status === "CONFIRMED",
+      counted: paymentCountsAsPaid(payment.status),
       payment: payment as Payment | null,
     })),
     ...(ledger?.creditApplications ?? []).map(({ application, creditMemo }) => ({
@@ -609,6 +614,7 @@ export function LocationLedgerPanel({
                       {payment.designatedAgreementId ? ` - for ${agreementNameById.get(payment.designatedAgreementId) ?? "an agreement"}` : ""}
                       {payment.status === "VOIDED" && payment.voidReason ? ` - voided: ${payment.voidReason}` : ""}
                       {payment.status === "REFUNDED" && payment.refundReason ? ` - refunded: ${payment.refundReason}` : ""}
+                      {payment.status === "FAILED" && payment.failureMessage ? ` - not charged: ${payment.failureMessage}` : ""}
                       {payment.memo ? ` - ${payment.memo}` : ""}
                     </p>
                     {needsCashAuthority(payment, authority) ? (
@@ -622,10 +628,12 @@ export function LocationLedgerPanel({
                     {live && unapplied > 0 && canApply ? (
                       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setApplySource({ kind: "payment", id: payment.id, label, unappliedCents: unapplied })} data-testid={`button-apply-payment-${payment.id}`}>Apply</Button>
                     ) : null}
-                    {payment.status === "CONFIRMED" && unapplied === payment.amountCents && canRefund ? (
+                    {/* Pass 41: a CAPTURED card charge refunds like a CONFIRMED payment - through the provider, back to the card. */}
+                    {paymentCountsAsPaid(payment.status) && unapplied === payment.amountCents && canRefund ? (
                       <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setReasonAct({ kind: "refund_payment", id: payment.id, label })} data-testid={`button-refund-payment-${payment.id}`}>Refund</Button>
                     ) : null}
-                    {live && unapplied === payment.amountCents && canVoid ? (
+                    {/* A card charge is refunded, never voided - except an attempt still pending, which the server voids only when it never reached the provider. */}
+                    {live && unapplied === payment.amountCents && canVoid && (!isProviderBackedPaymentMethod(payment.method) || payment.status === "PENDING") ? (
                       <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setReasonAct({ kind: "void_payment", id: payment.id, label })} data-testid={`button-void-payment-${payment.id}`}>Void</Button>
                     ) : null}
                   </div>

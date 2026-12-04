@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { CardOnFileIndicator } from "@/components/card-on-file-indicator";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -757,6 +758,8 @@ export function ServiceCompletionDialog({
                         : "No billing profile resolves for this location"}
                     </p>
                   )}
+                  {/* Pass 41 (C6.2a): the card on file - the icon for everyone, the card behind a click. */}
+                  <CardOnFileIndicator locationId={service.locationId} idPrefix="ticket" />
                 </div>
               </div>
               <div className="mt-3 border-t pt-3">

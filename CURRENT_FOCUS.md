@@ -40,8 +40,9 @@ C5.3) is merged (PR #107); Pass 36 (UI hygiene, C5.4) is merged (PR #108); Pass 
 C5.6) is merged (PR #109); Pass 38 (technicians are users, C5.7 - the last scheduled Phase 5 row) is merged
 (PR #110); Pass 39 (schema and settings hygiene, C5.8 - the last Phase 5 row built) is merged (PR #111); Pass 40
 (the payment provider port, C6.1 - the first Phase 6 row, with the owner's first hands-on notes FB-024 to FB-027 as
-Pass 40b and FB-028 as Pass 40c on the same PR) is pushed, awaiting merge; **next pass: 41, charge from
-the invoice** (C6.2), unless the owner sequences C5.5, C5.9 or C5.10 first. The roadmap
+Pass 40b and FB-028 as Pass 40c on the same PR) is merged (PR #112); Pass 41 (charge from the invoice, C6.2a - the
+first half of the C6.2 row, split on the owner's decision of 2026-12-03) is pushed, awaiting merge; **next pass:
+42, the rest of that row** (C6.2b), unless the owner sequences C5.5, C5.9 or C5.10 first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -1903,7 +1904,7 @@ owner's restart after the merge prints the migration once** (the two drops, the 
 nothing after. OWNER_FEEDBACK FB022 reviewed: QUALIFIED - most of it exists since Pass 38; the home / starting
 address joins C5.9.
 
-Pass 40 (`feature/phase-6-payment-provider-port`, 2026-10-09, C6.1) pushed, awaiting merge. **The payment
+Pass 40 (`feature/phase-6-payment-provider-port`, 2026-10-09, C6.1) merged as PR #112 (with 40b and 40c). **The payment
 provider port** - the first Phase 6 row; three tables, one column, a reshaped port and the Stripe adapter, a 31st
 permission, two audit entities, one Settings card, one block in Edit Location. **Decided (1), the account model:**
 a per-org provider-account ROW (`payment_provider_accounts`: provider, mode test | live, the keys, a nullable
@@ -1972,7 +1973,7 @@ and, until the env key is set, the `PAYMENT_CREDENTIALS_KEY is unset` warning on
 FB-023 reviewed: QUALIFIED - the per-agreement card pointer joins C6.2's auto-charge; the payer-split half is a
 billing-profile-per-agreement question for the owner.
 
-Pass 40b (2026-12-02, Pass 40's branch and PR #112, C6.1b) pushed, awaiting merge with it. **The owner's first
+Pass 40b (2026-12-02, Pass 40's branch and PR #112, C6.1b) merged with it. **The owner's first
 hands-on test of the card on file**, on a second dev machine with a Stripe test account connected (cards saved,
 3-D Secure worked): four notes, logged as FB-024 to FB-027 and built on the open PR at the owner's word. **(1) The
 Add card dialog (FB-024):** Stripe's Payment Element is a customer checkout form (Link's "save my information"
@@ -2005,7 +2006,7 @@ exist` (the server runs); the fix is `DROP TABLE technicians` on that database -
 boot with an empty error log), left for the owner to approve on the dev database; `DEV_NOTES.md` records the
 trap and the second machine (Node 26.13.1, `C:\dev\PestFlow-main`, no Pass 40 scratchpad kit).
 
-Pass 40c (2026-12-03, the same branch and PR #112, C6.1c; FB-028) pushed, awaiting merge with it. The owner
+Pass 40c (2026-12-03, the same branch and PR #112, C6.1c; FB-028) merged with it. The owner
 tested Pass 40b and reversed one item: **the Add card dialog is back on Stripe's Payment Element** ("the size and
 format was fine once I turned Link off; the compact one line version isn't working and is not intuitive"), with
 `wallets: { applePay, googlePay, link: "never" }` and `fields.billingDetails.name: "never"`, confirmed by
@@ -2024,14 +2025,51 @@ table was dropped on this machine's dev database** at the owner's word (2 rows, 
 ran only through its fallback. **Not rendered in a browser.** FB-023 point (2) (the tenant's own Bill To) is
 still open.
 
-Next up: **Pass 41** — charge from the invoice (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2 - the second Phase 6
-row; the owner may sequence C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the home
-address) or C5.10 (the workflow gates) ahead of it): "Charge card on file" / "Process card" on the invoice
-modal through a PaymentIntent on the card Pass 40 stored (the payment row's provider id and card pointer, the
-CAPTURED state that counts as paid), refunds through the provider, the webhook route and the outbox worker,
-batch auto-charge with the confirmation prompt (`autoChargeOnFile`), the "pay this invoice" magic link, the
-card icon on the ticket and appointment details, FB-023's per-agreement card. The handoff prompt for Pass 41 is
-the last section of this file; the Pass 41 session writes the next one.
+Pass 41 (`feature/phase-6-charge-from-invoice`, 2026-12-03, C6.2a) pushed, awaiting merge. **An invoice is
+charged to a card on file.** The session began with the scope question and seventeen numbered decisions, each with
+a recommendation; the owner answered "all as recommended, except 4b: allow more" (recorded in `PLAN_ROADMAP_V2.md`
+Part E, "Owner's decisions of 2026-12-03") and the C6.2 row was split: C6.2a here, C6.2b next. **The charge:**
+"Charge card on file" sits after Record Payment on the invoice modal (and nowhere else), for a role holding the
+new `CHARGE_CARD` (support / manager / admin), on an issued invoice with a balance whose account has a card. The
+dialog preselects the location's billing profile's card, else the account default (a picker only with more than
+one card), and defaults the amount to the balance - editable down (a partial payment) and UP (paid-in-advance
+customers: what the invoice cannot take stays on the location's account as unapplied money).
+`POST /api/invoices/:id/charge` writes a `CARD` payment PENDING, asks the provider for the money outside any
+transaction (an off-session PaymentIntent on the stored card, keyed by the payment's id so a retry is one charge),
+and records the answer: **CAPTURED - counted at once, no office confirmation - and applied**, or **FAILED** with
+the bank's reason, kept as the record of the attempt. A bank that would only approve with the cardholder present
+(3-D Secure) is cancelled at the provider and recorded FAILED, never left open. `paymentHoldsValue` /
+`paymentCountsAsPaid` learned CAPTURED and every hard-coded CONFIRMED site reads them. A card payment is never
+hand-confirmed or voided; **Refund** (the existing action, `REFUND_PAYMENT`, release from the invoice first) sends
+the whole payment back through the provider. **The provider's ids never reach the payment row** - they live in
+`payment_provider_charges` beside it - so no ledger read, list or audit snapshot can carry one. **The webhook:**
+`POST /webhooks/payments/:providerAccountId`, the one route outside `/api`, verifies the signature against that
+account's stored signing secret, records each delivery once (`payment_provider_events`) and settles a late charge
+or records a full refund made in the provider's dashboard (released and REFUNDED, signed "System"; a partial one
+is logged, not applied). Settings → Payments prints the endpoint address and the three events to select.
+**The card icon** (brand, or "No card on file") is on the ticket header, the dispatch sheet and the technician's
+Appointment Details for everyone; the card behind it needs the new `VIEW_CARD_ON_FILE`, granted to all four
+built-in profiles. **Grants once:** a later-added permission is granted to a built-in profile one time
+(`role_profile_seeded_grants`), so one the office removes stays removed - the first boot on this code runs the
+Pass 38 / 40 grants one last time. The response log no longer prints a provider client secret. **Migration**
+(`payment-methods-bootstrap.ts`, `role-profile-bootstrap.ts`; additive, each step printed once): three nullable
+columns on `payments`, three tables, the two grants (5 / 17 / 32 / 33 permissions on the built-ins). **Verified**
+on PORT=5001 against a copy (dropped) with the fake provider: `npm run check` clean; boot 1 printed the steps,
+boot 2 only the serving line with all 56 table counts unchanged; 107 smoke assertions. **Not rendered in a
+browser** (the dialog, the button, the icon, the Payments filters, the Settings webhook lines) and **never run
+against Stripe** - the real adapter's charge / cancel / refund / webhook ran only through the fake provider; the
+owner's test with his test key is the first real one (`DEV_NOTES.md`). Not built: "Process card", batch
+auto-charge and the outbox worker, the magic link, the per-agreement card (all C6.2b), partial refunds, disputes.
+**Restart `npm run dev:full` after the merge** - the pass adds columns, tables and routes; nothing is dropped, so a
+server still on the old code keeps working until then. Signatures and behavior are under "Shipped in Pass 41" at
+the end of `PLAN_ROADMAP_V2.md` Part D.
+
+Next up: **Pass 42** — the rest of the C6.2 row (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2b; the owner may sequence
+C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the home address) or C5.10 (the workflow
+gates) ahead of it): "Process card" on the invoice, batch auto-charge with the confirmation prompt
+(`autoChargeOnFile`) and the outbox worker, FB-023's per-agreement card (the pointer only - decided), the "pay
+this invoice" magic link. That row is large again; the handoff asks the next session to open with the scope
+question. The handoff prompt for Pass 42 is the last section of this file; the Pass 42 session writes the next one.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
 `PLAN_BILLING_V1_1_EXECUTION.md` — read it when a pass builds on a Phase 1 helper (its "Shipped in
@@ -2289,340 +2327,140 @@ pointer and that prompt.
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner
 pastes it verbatim to start the next session; it is also the last thing in the finishing session's
-final message. Written 2026-10-09, after Pass 40 was pushed as `feature/phase-6-payment-provider-port`.
-Its ground truth came from a read-only Explore subagent's inventory of the working tree at the START of Pass 40
-(origin/main after PR #111, before Pass 40's code), plus the SQL it ran, with the key file:line citations
-below re-grepped on the finished Pass 40 tree. They are that tree's, so run the SQL and grep the names
-before trusting any claim. **Amended 2026-12-02 by Pass 40b** (same branch and PR): the "Pass 40b" paragraph
-inside the prompt lists what that addendum changed, the line shifts it caused per file, the owner's FB-023
-answer and the second dev machine; the Pass 40 citations elsewhere in the prompt were NOT re-grepped one by
-one - apply the shifts or grep the names. **Amended again 2026-12-03 by Pass 40c** (the "Pass 40c" paragraph
-inside the prompt; it added lines to the same files, so grep the names rather than add up the shifts).
+final message. Written 2026-12-03, after Pass 41 was pushed as `feature/phase-6-charge-from-invoice`.
+Its file:line citations were grepped on the finished Pass 41 tree (after the docs were applied); they
+drift, the names do not - grep the names before trusting a line. Its data figures are the dev database's
+on 2026-12-03 (the second dev machine); run the SQL.
 
 ```text
-Start Pass 41 — Charge from the invoice (C6.2)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2 (grep `| C6.2 |`, :446 after Pass 40b's doc edits; C6.1 :444 and C6.1b
-:445 are the rows just built, C6.3 :447 is email): "Charge from the invoice (modal: 'Charge card on file' / 'Process card' ->
-PaymentIntent -> payment CAPTURED -> applied), refunds through the provider, webhooks via a transactional outbox;
-batch auto-charge with the confirmation prompt (billing profile autoChargeOnFile); 'pay this invoice' magic link
-(access_tokens, V1 §1.8). Card icon on the ticket and appointment details, last four behind a click,
-permission-gated." plus the Pass 40 notes appended to the row (the CAPTURED predicates, the stored webhook secret,
-resolveProfilePaymentMethod, FB-023); B18 / B19 (roadmap :308-323: the owner agreed; "auto-process with a
-confirmation"); PLAN_BILLING_V1.md §0.4 (:130-155, the port rule :143), §1.4 (:371-407 - "Card -> Stripe
-PaymentIntent; approval/decline is authoritative", "Cards do not" need office confirmation), §1.8 (:568-580 - the
-magic link, "a portal-of-one"); PLAN_BILLING_V1_1.md D5 (:228-247, the Pass 40 note at :230); canon §4's "Card on
-file" (:296), §13 Invoice (:1378), §14 Payment (:1613 - the CARD / ACH methods and the C6.2 card states), §17
-(:1790); dev rules 2, 3, 4 and 6 (AGENT_WORKING_AGREEMENT.md). Phase order: Pass 40 (C6.1) built the port, the
-provider account and the card on file; C6.2 is the next Phase 6 row in order; C5.5 (org timezone), C5.9 (the
-password / invite flow, the client Technician sweep, FB022's home address) and C5.10 (the workflow gates - a LIST
-to decide route by route) are still unscheduled - say so in the handoff and let the owner pick. OWNER_FEEDBACK.md:
-FB-023 (:56, "isolate payment type per agreement") was reviewed QUALIFIED by Pass 40 into THIS row's notes (the
-per-agreement card pointer; the payer-split half is a billing-profile-per-agreement question - ask); FB-001 (:25,
-Apply Payment ahead of the Generate Invoice prompt) touches the same invoice actions and is still open; FB-002 is
-C3.8, FB-013 / -014 / -015 are C4.7, FB-020 is C4.6, FB022 is C5.9, the rest are other surfaces - review any new
-item at the start and end, build none unless I say so. Read the CLAUDE.md docs in order first, and
-OWNER_FEEDBACK.md (its review process applies at the start and end of the session); CURRENT_FOCUS.md's last
-entries (Pass 39, Pass 40 and "Next up") are the ones that matter.
+Start Pass 42 — the rest of the C6.2 row (C6.2b)
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2b - grep `| C6.2b |`, :448; C6.2a :447 is the row Pass 41 built, C6.3
+:449 is email): "Process card" on the invoice (a card keyed in for one payment), batch auto-charge with the
+confirmation prompt (billing profile autoChargeOnFile) and the outbox worker it needs, the per-agreement card
+(FB-023), the "pay this invoice" magic link (access_tokens, V1 §1.8). B19 (roadmap, grep "**B19."): "auto-process
+with a confirmation" - agreed. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process
+applies at the start and end of the session). CURRENT_FOCUS.md's Pass 41 entry and "Next up", "Shipped in Pass 41"
+(roadmap, grep "**Shipped in Pass 41**", :4927 - every signature) and Part E's "Owner's decisions of 2026-12-03"
+(the end of the roadmap) are the ones that matter. C5.5 (org timezone), C5.9 (the password / invite flow, the
+client Technician sweep, FB022's home address) and C5.10 (the workflow gates, a list to decide route by route) are
+still unscheduled - say so and let me pick.
 
-Branch feature/phase-6-charge-from-invoice from origin/main. Confirm main contains the Pass 40 merge
-(feature/phase-6-payment-provider-port, PR #112 - it carries Pass 40b too) before branching.
+Branch feature/phase-6-auto-charge-and-pay-link (rename it to fit the scope I choose) from origin/main. Confirm
+main contains the Pass 41 merge (feature/phase-6-charge-from-invoice) before branching.
 
-Pass 40c (2026-12-03, on PR #112 too - read it BEFORE the Pass 40b paragraph below, which it corrects in three
-places): I tested 40b and took one item back.
-- The Add card dialog mounts Stripe's PAYMENT Element again (wallets and Link "never", fields.billingDetails.name
-  "never", stripe.confirmSetup with redirect "if_required"), NOT the Card Element the 40b paragraph and the client
-  line further down describe. Its fields are still a <div>, never a <form>. "Process card" (item 3) follows the
-  same shape: a Payment Element, not the one-line Card Element - I found that one unintuitive.
-- A required Cardholder name input above the element: sent as payment_method_data.billing_details.name, stored as
-  payment_methods.cardholder_name (nullable, 100 chars), on PaymentMethodDisplay.cardholderName and every audit
-  snapshot, shown beside the card in Cards on file. PaymentMethodRef.cardholderName is optional on the port (Stripe
-  fills it from billing_details.name; the fake provider does not, so the confirm body's cardholderName is the
-  fallback). Not editable after capture. This ANSWERS FB-023's open point (a) below - do not ask it again; point
-  (b), the tenant's own Bill To, is still open.
-- The wallets "never" option on that dialog was the session's own addition, not my request. I let it stand for
-  the Add card dialog ONLY (it hides the office browser's own wallet buttons; it has nothing to do with tap to
-  pay). I control payment methods in the Stripe dashboard: do not put that option on the invoice's "Process card",
-  the magic-link page or anything a technician uses, and do not hide or force a payment method in code without
-  asking me. Technicians will need tap to pay (Apple / Google / Samsung Pay) in the field - a card-present flow
-  (Stripe Terminal / Tap to Pay), not built and in no roadmap row; the roadmap's "Note for field payments" under
-  the Pass 40c addendum records it for the mobile platform's field test.
-- More generally: twice on PR #112 a session made a product decision I had not asked for. Build what I ask; put
-  anything extra to me as a numbered question first.
-- The stale technicians table is dropped on the second machine's dev database; a boot there is clean.
-- Its kit: smoke40c.ps1 beside the 40b kit (25 assertions). Line numbers moved again in server/storage.ts,
-  server/routes.ts, shared/payment-methods.ts, shared/schema.ts, the docs - grep the names.
+Rules that matter most to me (unchanged):
+- Build exactly what I ask. Put any extra product decision, hidden option or vendor-setting override to me as a
+  numbered question BEFORE building it, each with your recommendation, and wait for my answers before writing
+  code. Label them (decision 0, 1, 2a ...) - I answer by number.
+- I control payment methods in the Stripe dashboard. Do not hide or force one in code (no `wallets` option, no
+  payment_method_types) on "Process card", the pay-link page or anything a technician uses. Technicians will
+  need tap to pay in the field later (roadmap "Note for field payments", :4917) - a card-present flow, not this row.
+- This row is LARGE again (four features, one of them a customer-facing page with no login). Start with the
+  scope question: I expect a split - recommend one. A natural one: C6.2b = the per-agreement card + batch
+  auto-charge + the outbox worker (one resolution order, one confirmation prompt); C6.2c = "Process card";
+  C6.2d = the magic link (an auth boundary - its own pass).
 
-Pass 40b (2026-12-02, on PR #112 - read "Pass 40b addendum" under "Shipped in Pass 40" in the roadmap and the Pass
-40b entry in CURRENT_FOCUS): my first hands-on test, built on the open PR. What it changed that this prompt's
-Pass 40 facts do not say:
-- The Add card dialog mounts Stripe's CARD Element (disableLink, stripe.confirmCardSetup(clientSecret, {
-  payment_method: { card } })), not the Payment Element; its fields are a <div>, never a <form> - a submit inside a
-  dialog rendered from Edit Location's form crosses the portal and saves the location. Any dialog C6.2 opens from
-  inside another form (the invoice modal, the ticket) must follow that rule; "Process card" (item 3) would be a
-  second Card Element use, not a Payment Element.
-- payment_methods.nickname (nullable, 40 chars) + PaymentMethodDisplay.nickname on every card projection +
-  PATCH /api/payment-methods/:id (strict { nickname }) + IStorage.setPaymentMethodNickname;
-  describeStoredPaymentMethod prints the nickname first, describeStoredPaymentMethodShort is brand + last four (the
-  header chip); the card icon of item (8) should use the short form and put the nickname behind the same click.
-- The billing profile label follows the billing type (deriveBillingProfileLabel, withBillingTypeChange in
-  customer-detail.tsx); a blank label saves as the derived one. The header chip is the label + the short card, the
-  rest in its title (describeLocationBillingShort).
-- FB-023, my answer (OWNER_FEEDBACK.md :56-61): a card per agreement, picked from the account's cards on file, with
-  the cardholder name and an optional nickname collected at capture. The nickname is built; the pointer is item
-  (10). Still open, ask me again before building (10): (a) a typed cardholder-name field beside the nickname, or
-  does the nickname cover it; (b) with only a card choice the tenant's invoices and receipts are still addressed
-  and delivered to the property manager (Bill To comes from the location's billing profile) - is that acceptable,
-  or does the tenant need their own Bill To (the payer-per-agreement half).
-- A 3-D Secure prompt cannot be completed by the office for a customer on the phone; Stripe's MOTO exemption is an
-  account feature Stripe enables on request - ask me whether to pursue it when the charge lands.
-- Line shifts from Pass 40b, for the Pass 40 citations below (add to a cited line at or after the threshold):
-  server/storage.ts +1 from :84, +2 from :457, +3 from :476, +4 from :1855, +5 from :5097, +29 from :5127
-  (setPaymentMethodNickname is :5135; removePaymentMethod :5163; recordPayment :13516; recordPayment and everything after it +29);
-  server/routes.ts +1 from :1519, +3 from :1521, +15 from :1581 (the PATCH is :1585; every later route +15);
-  shared/payment-methods.ts +11 from :160, +13 from :190, +19 from :223 (resolveProfilePaymentMethod is :259);
-  shared/schema.ts +1 from :157; client/src/pages/customer-detail.tsx +2 from :41, +17 from :166, +18 from :214,
-  +14 from :1040, +10 from :1361, +19 from :4476 (BillingProfileFields :214, LocationBillingSelector :290,
-  EditLocationDialog :1168, the cards block :1495, the chip :4497); PLAN_ROADMAP_V2.md +1 from :445 and a further
-  +46 after the Pass 40 "Verified" paragraph (Shipped in Pass 40 is :4738; Part E is :4884); OWNER_FEEDBACK.md
-  FB-023 still :56, the Archive grew by FB-024 to FB-027.
-- This machine is my SECOND dev box (DEV_NOTES.md "A second dev machine"): repo C:\dev\PestFlow-main, Node
-  26.13.1 / npm 11.20, the session's shell tool is PowerShell 5.1 (no Bash tool; write .ps1 files and run them
-  with powershell -File). The Pass 40 scratchpad kit this prompt names (smoke40.mts, boot.sh, counts.sql,
-  pass41-inventory.md, the spec files) is on the OTHER machine (C:/Users/Austin/...) - if I am on this one, say so
-  at the start and either ask me to copy that folder over or redo the inventory with a read-only Explore subagent.
-  Pass 40b's own kit is in its session's scratchpad on this machine (grep -l smoke40b under
-  C:\Users\solar\AppData\Local\Temp\claude\*\*\scratchpad): boot.ps1 (-Name bootN: DATABASE_URL rewritten to
-  pestflow_verify, PORT=5001, PAYMENT_PROVIDER_FAKE_ALLOWED=1, the pid saved), stop.ps1 (walks the 5001 tree to the
-  saved root, refuses the 5000 owner's tree), smoke40b.ps1 + smoke40b-part2.ps1 (Invoke-WebRequest with a
-  WebRequestSession per role; PowerShell 5.1 refuses a Connection header). The copy recipe in PowerShell:
-  docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d postgres
-  -q -c 'CREATE DATABASE pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q -v ON_ERROR_STOP=1
-  -f /tmp/verify.sql"; DROP DATABASE and rm the file at the end.
-- This machine's dev database kept a pre-Pass-38 `technicians` table from before the restore (2 rows from April;
-  nothing references it), so every boot logs "Technician users bootstrap error: column "user_id" does not exist" and
-  carries on. Check whether it is still there (SELECT to_regclass('technicians')); if it is, ask me before dropping
-  it, and expect that error in every boot log until then - it is not your pass's.
-- The dev database now holds my real Stripe TEST account row and the test cards I saved (payment_methods has rows;
-  payment_method / payment_provider_account audit rows exist) - the "DB today" figures below predate that.
+Decisions already made (do not ask again):
+- FB-023 (OWNER_FEEDBACK.md :56): the per-agreement card is the POINTER ONLY - `agreements.paymentMethodId`, one
+  of the agreement location's account's active cards, charged ahead of the billing profile's card. No billing
+  profile per agreement; the tenant's invoices stay addressed to the location's Bill To. Cardholder name and
+  nickname are built.
+- A card charge counts at once (CAPTURED), is never voided or hand-confirmed, and is refunded whole through the
+  provider after its applications are released. A charge may exceed the balance; the excess stays unapplied on
+  the location's account. A 3-D Secure demand on a saved card is cancelled and recorded FAILED. A partial refund
+  made in the Stripe dashboard is logged and not applied. Charging lives on the invoice modal only.
+- A later-added permission is granted to the seeded built-ins ONCE (role_profile_seeded_grants): add the entry
+  to SEEDED_PROFILE_GRANTS (server/role-profile-bootstrap.ts :21) and it runs one time per org.
 
-This row is LARGE (five features: the charge, refunds, webhooks + the outbox worker, batch auto-charge, the magic
-link, plus the card icon) and most of it is design the owner has not decided. Decide and state, in the pass,
-which of these you take, with the recommendations from the Pass 41 inventory the Pass 40 session saved
-(pass41-inventory.md §9 - read it whole; it was taken on the tree BEFORE Pass 40's code, so its storage.ts /
-routes.ts lines are pre-Pass-40 and the Pass 40 symbols below are the finished tree's):
-(0) the SCOPE - recommend splitting the row: C6.2a (this pass) = the charge from the invoice modal on the card on
-file (server-side PaymentIntent, off_session, confirm: true), CAPTURED counting as paid, refunds through the
-provider, the webhook route + the inbound event table, the card icon and the last-four gate; C6.2b (the next
-pass) = the outbox worker, batch auto-charge with the confirmation prompt and `autoChargeOnFile`, the "pay this
-invoice" magic link (a customer-facing auth boundary - a pass of its own), FB-023's per-agreement card. Ask the
-owner; build 2a unless told both.
-(1) the payment row shape - recommend ADD COLUMN on `payments` (server/payments-bootstrap.ts :156's pattern):
-`provider_payment_id` (the PaymentIntent id, unique per org when not null), `payment_method_id` (FK to
-payment_methods), `provider_refund_id`, `failure_code` / `failure_message`, `idempotency_key` (unique; the
-payment's own id); keep provider ids out of every projection and strip them in the `payment_recorded` audit
-snapshot (recordPayment audits the WHOLE row, storage.ts :13487-13560; GET /api/audit-logs :1639 is open).
-(2) CAPTURED - recommend it counts as paid AT ONCE with no office confirmation (V1 :405-407): widen
-`paymentHoldsValue` to PENDING | CONFIRMED | CAPTURED and `paymentCountsAsPaid` to CONFIRMED | CAPTURED
-(shared/payments.ts :36-44) and fix every hard-coded "CONFIRMED" the inventory lists (storage.ts aging and the
-Payments tiles, refundPayment :14033, shared/aging.ts, shared/statements.ts, pages/payments.tsx :80-86 / :377,
-location-ledger-panel.tsx :625); make voidPayment (:13985) and confirmPayment (:13885) REFUSE provider-backed rows
-(a card payment is reversed by a refund, never voided or hand-confirmed). The zero-ripple alternative (post card
-charges as CONFIRMED) contradicts the roadmap and canon vocabulary - second choice.
-(3) the charge itself - recommend one storage method `chargeInvoiceWithStoredCard(invoiceId, { paymentMethodId?,
-actor })` behind `POST /api/invoices/:id/charge` (a NEW permission CHARGE_CARD, support / manager / admin, the
-APPLY_PAYMENT shape; the 32nd - PERMISSIONS, labels, descriptions, the Payments group, ROLE_PERMISSIONS,
-SEEDED_PROFILE_GRANTS): tx 1 locks the invoice (lockInvoiceTx :13315), takes the capacity the way
-assertApplicableTx (:13578) does (total minus every unreleased application, NOT balanceDueCents) and inserts the
-payment PENDING with method CARD, the card and the idempotency key; OUTSIDE any transaction `provider.charge(...)`
-(off_session: true, confirm: true, the idempotency key, metadata { pestflowOrgId, pestflowInvoiceId,
-pestflowPaymentId }); tx 2 on succeeded sets CAPTURED, applies (applyPaymentTx :13619 with null = as much as
-possible) and audits; on a decline FAILED with the code; on requires_action leaves it PENDING for the webhook. The
-card: `resolveProfilePaymentMethod(profile, cards)` (shared/payment-methods.ts :240 - the resolved profile's pointer,
-else the account's default) unless the body names one of the account's active cards. "Process card" (a new card
-on-session through the Payment Element) rides the same server-created intent; recommend it for 2b or as a
-stretch - the saved card is the money path the owner asked for.
-(4) the webhook - recommend `POST /webhooks/payments/stripe/:providerAccountId` mounted OUTSIDE /api inside
-registerRoutes (every /api route sits behind `app.use("/api", requireAuth, attachOrgStorage)` at server/index.ts
-:105; express.json's verify already stores req.rawBody :43); look the Pass 40 `payment_provider_accounts` row up by
-id UNSCOPED, verify the signature with ITS webhook signing secret (stored encrypted since Pass 40 -
-`webhook_secret_encrypted`, decrypted into PaymentProviderCredentials.webhookSecret by
-toPaymentProviderCredentials storage.ts :4754), then createOrgScopedStorage(row.orgId) (:15500); cross-check
-event.data.object.metadata.pestflowOrgId; with Connect later resolve by event.account; dedupe with a NEW inbound
-`payment_provider_events` table (unique (provider, event_id), payload, status, processedAt) written in the same
-transaction as the ledger change; handle payment_intent.succeeded / payment_failed and charge.refunded /
-refund.updated; actor SYSTEM_AUDIT_ACTOR. `handleWebhook(rawBody: Buffer, signature)` is on the port
-(server/integrations/payments/types.ts :114) and 501 in both adapters today (stripe.ts :153, fake.ts) - the Stripe
-one is `stripe.webhooks.constructEvent(rawBody, signature, webhookSecret)`.
-(5) the outbox worker (2b) - `outbox_events` (shared/schema.ts :1517; server/outbox-bootstrap.ts :9) has no
-available_at / locked_at / idempotency key and `recordOutboxEvent` (server/integrations/outbox/index.ts :11) has NO
-caller; recommend ADD COLUMNs, a node-cron job (`"*/30 * * * * *"`, { noOverlap: true }; node-cron 4.6 is
-installed, @types/node-cron is v3-era), `FOR UPDATE SKIP LOCKED` claims, exponential backoff into available_at,
-FAILED after N attempts; per-org work through createOrgScopedStorage (the billing-run precedent,
-server/jobs/billing-run.ts :82; its cron :100 has no overlap guard either - give it one).
-(6) autoChargeOnFile and the batch prompt (2b) - `billing_profiles.auto_charge_on_file boolean NOT NULL DEFAULT
-false` (the billing-profile bootstrap owns the table), in the profile form and the invoice snapshot
-(resolveInvoiceTermsForLocationTx :12165); after Generate the batch dialog's result view
-(client/src/components/batch-invoice-dialog.tsx, Send All :143) shows "Charge N cards on file, $X" and posts `POST
-/api/invoices/batch-charge { invoiceIds }` which enqueues outbox rows; the nightly billing run stays uncharged
-unless the owner says otherwise (it has no confirmation moment).
-(7) the magic link (2b) - a NEW `access_tokens` table (purpose VIEW_INVOICE | PAY_INVOICE, invoiceId, tokenHash -
-sha256 of 32 random bytes, the raw value never stored -, expiresAt, revokedAt, lastUsedAt, useCount,
-createdByUserId); `GET /public/pay/:token` (a customer-safe projection), `/public/pay/:token/document`, `POST
-/public/pay/:token/intent` outside /api and before the SPA catch-all; a client route `/pay/:token` ahead of the
-login gate (client/src/App.tsx :60 renders <Login /> for every path without a user); a new APP_BASE_URL env; rate
-limiting (none exists); `invoices.publicId` (schema :1113) is a stable reference, not a credential.
-(8) the card icon and the last-four gate - recommend a "card on file" icon (yes / no plus the brand) for everyone
-who sees the ticket header (service-completion-dialog.tsx :754 `text-ticket-billing-profile`, which reads the FULL
-billing_profiles row through GET /api/locations/:locationId/billing-profile routes.ts :1459 - add the card to that
-answer as display fields, never the token columns) and the dispatch sheet (pages/schedule.tsx :616
-`sheet-appointment-details`, the header :630-637) and the technician's Appointment Details
-(technician-work.tsx :533); the last four and expiry behind a click, lazily fetched, gated by a NEW
-VIEW_CARD_ON_FILE (support / manager / admin; ask whether technicians get it). Note the tension with B18 as Pass 40
-built it: the customer screen's billing chip (customer-detail.tsx :4478 `chip-billing-card`) and Edit Location's
-Cards on file list show the last four to EVERY role - the owner decides whether the chip stays open when the
-ticket gets a gate.
-(9) refunds - extend refundPayment (:14033): a provider-backed payment calls `provider.refund(externalChargeId,
-amountCents)` (the port :113; stripe.ts :149 is 501), stores provider_refund_id, sets REFUNDED and confirms via
-the webhook; whole-payment, release-first as today; CASH / CHECK refunds stay record-only; REFUND_PAYMENT gates it.
-(10) FB-023 (2b) - a nullable `agreements.payment_method_id` FK to payment_methods (the card belonging to the
-agreement location's account), the charge resolution order the agreement's card, then the profile's pointer,
-then the account default, then none; it applies to schedule-driven and initial-charge invoices through
-billing_events.invoiceId (invoices have no agreementId) and to a visit invoice only when every chargeable line's
-service shares the agreement; set payments.designatedAgreementId on the charge. The example in the note (property
-manager pays termites, the tenant pays pest control) is a different PAYER - ask whether a billing profile per
-agreement is the real ask before building the pointer.
-(11) two Pass 40 findings to fix here: the request logger (server/index.ts :64-80) prints EVERY /api JSON response
-body - Pass 40's SetupIntent client secret already lands in stdout (single-use, tied to one intent), and a
-PaymentIntent client secret would too: exclude `clientSecret` (and any `client_secret`) from the log line; and
-role-profile-bootstrap.ts's comments say a SEEDED_PROFILE_GRANTS grant happens "once" while the INSERT ... ON
-CONFLICT DO NOTHING re-runs on every boot (a grant the office removed from a built-in comes back at the next
-restart) - decide whether to keep (and say so) or guard it with a "granted" marker.
-(12) what the pass does NOT do: email (C6.3), ACH capture, the legacy billing_profiles token column drop, C5.5 /
-C5.9 / C5.10, Smart Schedule, whatever of (5)-(7) and (10) lands in 2b.
+Decisions to put to me, with recommendations (the scope first):
+(1) the charge resolution order for an automatic charge: the agreement's card, then the billing profile's
+    pointer, then the account default, then none - and which invoices an agreement's card applies to
+    (schedule-driven and initial-charge invoices reach their agreement through billing_events.invoiceId; a visit
+    invoice has no agreementId - only when every chargeable line's service shares one agreement?). Should the
+    manual dialog (Pass 41) preselect the agreement's card too?
+(2) autoChargeOnFile: a boolean on billing_profiles (the profile form, the invoice's snapshot)? Does the batch
+    prompt charge only invoices whose profile has it on, or offer every invoice with a card?
+(3) the batch prompt: where (the Batch Invoice dialog's result view, after Generate - "Charge N cards on file,
+    $X"), what it lists, what a decline does to the rest, and whether it charges in the request or through the
+    outbox worker. The nightly billing run has no confirmation moment - does it stay uncharged?
+(4) the outbox worker: outbox_events (shared/schema.ts :1590) has no available_at / locked_at / idempotency key
+    and recordOutboxEvent (server/integrations/outbox/index.ts :11) has no caller; node-cron 4.6 is installed
+    (server/jobs/billing-run.ts :100 is the precedent, with no overlap guard). Is a worker wanted now, or does
+    the batch charge run in the request (N provider calls) - recommend from the batch sizes.
+(5) "Process card": Stripe's Payment Element on a server-created PaymentIntent (on-session), the fields a <div>
+    never a <form>; offer "also save this card on file"? Who may (CHARGE_CARD)? The MOTO exemption for phone
+    orders is a Stripe account feature - pursue it?
+(6) the magic link: who creates it and from where, its lifetime and revocation, what the page shows (the invoice
+    PDF? the balance?), whether a partial amount is allowed, a new APP_BASE_URL env, rate limiting (none exists),
+    and that it is the first page outside the login gate (client/src/App.tsx :60 renders <Login /> for every
+    path without a user).
+(7) partial refunds - wanted now, later, or not at all (the ledger refunds whole payments).
 
-Ground truth today (line numbers from the working tree at the end of Pass 40; they drift, the names do not):
-- Pass 40 built (see "Shipped in Pass 40", roadmap :4737-4836, for every signature): shared/payment-methods.ts
-  (PAYMENT_PROVIDER_ERROR_CODES :41, PAYMENT_METHOD_ERROR_CODES :62, PaymentProviderAccountSummary :91,
-  StoredPaymentMethodSummary :163 - display fields, never a provider id -, SetupIntentSession :172,
-  resolveProfilePaymentMethod :240); shared/schema.ts paymentProviderAccounts :92 (provider, mode, publishable_key,
-  secret_key_encrypted + fingerprint, webhook_secret_encrypted + fingerprint, connected_account_id, status),
-  paymentProviderCustomers :115, paymentMethods :141 (provider_customer_id, provider_payment_method_id, type,
-  brand, last4, exp_month / exp_year, is_default, status active | removed, livemode, the stamps),
-  billingProfiles.defaultPaymentMethodId :222 (FK billing_profiles_default_payment_method_fk);
-  shared/permissions.ts MANAGE_PAYMENT_METHODS :142 (the 31st; the Payments group :256; ROLE_PERMISSIONS :299;
-  SEEDED_PROFILE_GRANTS server/role-profile-bootstrap.ts :12-16 - add the next entry there); shared/audit.ts
-  payment_method :91 and payment_provider_account (the labels "Card on file" / "Payment provider"; neither
-  revertable); server/integrations/payments/types.ts (PaymentProviderError :86, PaymentProvider :98 - charge :112
-  / refund :113 / handleWebhook :114 declared, 501 in both adapters), index.ts (createPaymentProvider :27,
-  fakePaymentProviderAllowed :16), providers/stripe.ts (new Stripe(secretKey, { stripeAccount? }) :83, the 501s
-  :145-153 - the ONLY file importing `stripe` 22.6.2), providers/fake.ts (per-process doubles: cus_fake_n /
-  seti_fake_n succeeded / seti_fake_pending_<cus> / seti_fake_canceled_<cus>; charge / refund / webhook 501 -
-  extend it for the charge), credentials.ts (encrypt :56 / decrypt :65, env PAYMENT_CREDENTIALS_KEY :19);
-  server/payment-methods-bootstrap.ts :44 (after bootstrapBillingProfiles, server/index.ts :138);
-  server/storage.ts PaymentMethodError :1268, summarizeStoredPaymentMethod :444, paymentMethodAuditSnapshot :464,
-  assertBillingProfileRulesTx :4574 (the pointer rule), toPaymentProviderCredentials :4754,
-  requirePaymentProviderTx :4769 (409 NOT_CONFIGURED), getPaymentProviderAccount :4777 / set :4795 / disconnect
-  :4883, ensureProviderCustomer :4913, createSetupIntentForAccount :4953, confirmSetupIntentForAccount :5033,
-  setDefaultPaymentMethod :5114, removePaymentMethod :5134, getCustomerDetailCompat :4214 (billing.paymentMethod);
-  server/routes.ts billingProfileWriteSchema :455 (defaultPaymentMethodId), respondPaymentError :674, the
-  schemas :1503 / :1513, GET / PUT / DELETE /api/payment-provider :1522-1545, GET
-  /api/accounts/:accountId/payment-methods :1546, POST .../setup-intents :1551, POST .../payment-methods :1560,
-  make-default :1572, remove :1583; client/src/components/payment-methods-block.tsx (PaymentMethodsBlock,
-  PaymentMethodSelect, AddCardDialog with loadStripe / Elements / PaymentElement / confirmSetup - Pass 40c),
-  payment-provider-settings-card.tsx (the Payments card), customer-detail.tsx BillingProfileFields :197,
-  LocationBillingSelector :272, EditLocationDialog :1154 with the block :1485, the chip :4478; settings.tsx the
-  card :2601; lib/invalidate-audit-views.ts invalidatePaymentMethodViews.
-- The ledger (pre-existing): shared/payments.ts PAYMENT_METHODS :15 / MANUAL :17 / PAYMENT_STATUSES :31 /
-  paymentHoldsValue :36 / paymentCountsAsPaid :42; shared/schema.ts payments :1171 (no provider id, no card
-  pointer, no idempotency key; customerId not accountId), invoices :1095 (publicId :1113, billingProfileSnapshot
-  :1117), outboxEvents :1517; server/storage.ts recordPayment :13487 (the CARD / ACH refusal :13489 - "Only cash,
-  check and other payments can be recorded until card processing lands"), assertApplicableTx :13578,
-  applyPaymentTx :13619, confirmPayment :13885, voidPayment :13985, refundPayment :14033 (CONFIRMED only, whole
-  payment, nothing to a provider), lockInvoiceTx :13315, sumInvoiceApplicationsTx :13347,
-  recomputeInvoiceRollupTx :13383, getInvoiceDetail :10832 (no accountId, no card), batchGenerateInvoicesForDateRange
-  :11546, batchSendInvoices :11610 (the sentAt stamp; no audit row, no delivery), resolveInvoiceTermsForLocationTx
-  :12165 (the snapshot); server/routes.ts recordPaymentSchema :3667 (method z.enum(MANUAL_PAYMENT_METHODS)), GET
-  /api/invoices/:id :3696 (open), POST /api/payments :3821 (TAKE_PAYMENT_FIELD), void :3875, refund :3887, batch
-  preview / generate / send :3555-3577, GET /api/invoices/:id/document :3976 (under /api, session-gated), POST
-  /api/billing-run :4167; server/index.ts rawBody :36-43, the logger :64-80, the /api gate :105, scheduleBillingRun
-  :140, registerRoutes :141; server/auth.ts trust proxy :67, the cookie :74 (httpOnly, secure in production, 7 days,
-  no sameSite); no route outside /api anywhere; no access_tokens / customerVisible / rate limiting / CSRF.
-- Client: invoice-detail-dialog.tsx gates :177-180 (canRecord TAKE_PAYMENT_FIELD, canApply, canVoid), the
-  snapshot read :312, the actions row `footer-invoice-actions` :608 (Record Payment :624 - "Charge card on file"
-  goes right after it, under the same issued-with-balance guard plus a location, the new permission and a card),
-  RecordPaymentDialog :656; invoice-document-actions.tsx Mark Sent :105 (batch-send :58; "There is no email delivery
-  yet" :67); batch-invoice-dialog.tsx result :85 / generate :125 / Send All :143; record-payment-dialog.tsx
-  MANUAL_PAYMENT_METHODS :177, applyToInvoiceId :114; collect-payment-dialog.tsx :226; payments.tsx
-  paymentStatusClass :80, Confirmed by :377; location-ledger-panel.tsx Refund :625-626; App.tsx :60.
-- DB today (run the SQL, never trust a doc's data claim; the figures below are the Pass 41 inventory's, taken on
-  2026-10-08): payments 38 (CASH 11 / CHECK 21 + 1 VOIDED / OTHER 5, no PENDING, no CARD, no REFUNDED),
-  payment_applications 49 (1 released), credit_memos 1; invoices 80 (OPEN 3 with 90,640 cents due,
-  PARTIALLY_PAID 1 with 4,720, PAID 70, VOID 6) - none of the open ones on the Corporate Card account (its 18
-  snapshotting invoices are 16 PAID / 2 VOID); billing_profiles 2 (Corporate Card: card, last_four '4242', no
-  pointer; Westside Invoice); invoice_on_finalize PROMPT; outbox_events 0; organizations 1 (Heritage,
-  71e445ab-8abc-4df4-ba10-2131d054e30f); 21 audit entity types after Pass 40 (payment_method /
-  payment_provider_account have no rows on the dev DB - the smoke ran on a copy); users 6; role_profile_permissions
-  4 / 14 / 29 / 30 until the owner's restart after the Pass 40 merge (then 4 / 15 / 30 / 31, and the three tables
-  plus the column and the key, printed once; the PAYMENT_CREDENTIALS_KEY warning on every boot until it is set).
-- Docs versus code, found by the inventory and left for you: V1 §1.4 (:371-407) gives payments accountId /
-  serviceRecordId / providerPaymentId and statuses without CONFIRMED - the code has customerId / appointmentId /
-  CONFIRMED and no provider id (fix §1.4 or canon §14 when the columns land); V1 :396 "auto-apply on invoice
-  generation" versus the D4 prompt; V1 §1.8's locations.publicId (invoices only), access_tokens and customerVisible
-  (absent); V1 §1.2's billingContactId / billingEmail / deliveryMethod / paymentTermsDays / autoChargeOnFile /
-  taxExempt (none exist; autoChargeOnFile is this row's); canon §13 (:1378) lists Invoice accountId, the old
-  status words (draft | posted | sent) and subtotal / taxAmount / totalAmount / paidAt - the code has no accountId,
-  DRAFT | OPEN | PARTIALLY_PAID | PAID | VOID, amountCents / taxCents / totalAmountCents / paidDate; roadmap :49
-  cites record-payment-dialog.tsx :96 (now :114); seed.ts :67 "Recurring auto-charge to a saved card." promises
-  this row; role-profile-bootstrap.ts's "once" (item 11). Fix the ones your pass touches; list the rest.
-- Docs to carry: the C6.2 row (mark done or split it into C6.2a / C6.2b with the as-built, decision by decision);
-  canon §14 (the provider id, the card pointer, CAPTURED), §13 if the invoice gains a charge affordance, §17 (any
-  new entity - the inbound events), §4's Card on file (the icon gate); PLAN_BILLING_V1_1.md D5 (what landed);
-  PROJECT_MAP.md (the webhook route outside /api, any new env - APP_BASE_URL -, the new bootstrap columns);
-  DEV_NOTES.md's "Payments (Stripe) locally" (the webhook forwarding - `stripe listen --forward-to` - for a test
-  key); a "Shipped in Pass 41" record; CURRENT_FOCUS's Pass 41 entry and "Next up" (C6.2b or C6.3 unless the
-  owner sequences C5.5 / C5.9 / C5.10 - write the next handoff).
+Ground truth (Pass 41's tree; grep the names):
+- The charge: server/storage.ts chargeInvoiceWithStoredCard :14369 (tx 1 writes the CARD payment PENDING +
+  payment_provider_charges; provider.charge outside any transaction, keyed by the payment's id; tx 2
+  settleCardChargeTx :14307), readInvoiceChargeContextTx :14212 (the card resolution: the profile's card via
+  resolveProfilePaymentMethod, else pickDefaultPaymentMethod - extend THIS for the agreement's card),
+  getInvoiceChargeOptions :14233, refundCardPayment :14566, markCardPaymentRefundedTx :14514,
+  handlePaymentProviderWebhook :14638, resolveLocationCardOnFile :14729, PaymentChargeError :1302,
+  resolveInvoiceTermsForLocationTx :12243 (the invoice's snapshot), batchGenerateInvoicesForDateRange :11624,
+  batchSendInvoices :11688, assertBillingProfileRulesTx :4624 (the profile's card rule - the agreement's pointer
+  wants the same rule).
+- Routes: server/routes.ts POST /api/invoices/:id/charge :3809 (CHARGE_CARD; strict { amountCents,
+  paymentMethodId?, idempotencyKey }), the webhook POST /webhooks/payments/:providerAccountId :1552 (the ONLY
+  route outside /api; a public page needs the same placement, before the SPA catch-all), the icon reads :1470,
+  billingProfileWriteSchema :455, batch-generate :3626; server/index.ts the /api gate :114, redactSecrets :66
+  (any response key containing "secret" is logged as [redacted] - a PaymentIntent client secret is covered).
+- The port: server/integrations/payments/types.ts PaymentProvider :128 (charge is off-session on a STORED card;
+  "Process card" and the pay link need a new method that returns a client secret for an on-session
+  PaymentIntent); providers/stripe.ts charge :178 (automatic_payment_methods { enabled, allow_redirects: "never" },
+  USD); providers/fake.ts charge :118 (the amount's last two digits decide: 05 decline, 55 requires_action, 77
+  pending, 99 the request fails).
+- Schema: shared/schema.ts paymentProviderCharges :1257, paymentProviderEvents :1281, outboxEvents :1590,
+  billingProfiles :210 (no autoChargeOnFile), agreements :477 (no payment-method column),
+  roleProfileSeededGrants :884; shared/permissions.ts CHARGE_CARD :148, VIEW_CARD_ON_FILE :156 (33 permissions;
+  the built-ins hold 5 / 17 / 32 / 33); shared/payment-charges.ts (the codes and shapes).
+- Client: components/charge-card-dialog.tsx (ChargeCardDialog, useInvoiceChargeOptions),
+  invoice-detail-dialog.tsx `button-charge-card` :641, batch-invoice-dialog.tsx (the result view and Send All),
+  card-on-file-indicator.tsx, payment-methods-block.tsx (AddCardDialog - the Payment Element precedent).
+- DB today (run the SQL): payments 41 (no CARD rows until I test), 19 open invoices (7 on accounts with an active
+  card), payment_methods 2 active (my Stripe TEST account, both test mode), 53 public tables until my restart
+  after the Pass 41 merge (then 56: payment_provider_charges, payment_provider_events,
+  role_profile_seeded_grants, plus three columns on payments; role_profile_permissions 5 / 17 / 32 / 33).
+- Docs versus code, left as found: V1 §1.4 lists payments.accountId / serviceRecordId / providerPaymentId (the
+  code has customerId / appointmentId and the provider id in payment_provider_charges); V1 §1.8's
+  locations.publicId, access_tokens and customerVisible (absent); canon §13's Required fields still list
+  accountId and the old status words; server/seed.ts "Recurring auto-charge to a saved card." promises this row.
+  Fix the ones your pass touches; list the rest.
+- What I have NOT confirmed yet when you read this, unless I say otherwise: Pass 41 was never rendered in a
+  browser and its Stripe adapter never ran against Stripe (the smoke test used the fake provider). If my
+  hands-on test found defects they are in OWNER_FEEDBACK.md - review them first.
 
-Build per C6.2 as decided above: the payments columns and their bootstrap, the CAPTURED predicates and the
-hard-coded sites, the 32nd permission granted to the seeded built-ins, `charge` / `refund` / `handleWebhook` in
-providers/stripe.ts (and the fake), `chargeInvoiceWithStoredCard` + `POST /api/invoices/:id/charge`, the
-provider-backed refund, the webhook route outside /api with the inbound event table and the signature check, the
-"Charge card on file" button on the invoice modal, the card icon on the ticket header / dispatch sheet / technician
-details with the last four behind a click and its gate, the audit rows (payment_recorded / payment_captured? -
-decide whether CAPTURED is `payment_confirmed`'s sibling or a new action - / payment_refunded with the provider's
-ids stripped), the docs; and 2b's items only if the owner says both. Not touched: email (C6.3), ACH, the legacy
-column drop, C5.5 / C5.9 / C5.10, Smart Schedule.
+Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
+only (no Bash tool; write .ps1 / .cjs files with the Write tool and run them). Pass 41's kit is in its session's
+scratchpad on this machine - find it by searching for smoke41.ps1 under C:\Users\solar\AppData\Local\Temp\claude:
+boot.ps1 (-Name bootN; DATABASE_URL rewritten to pestflow_verify, PORT=5001, PAYMENT_PROVIDER_FAKE_ALLOWED=1; run
+it with run_in_background and wait for the port - a foreground call piped into anything hangs on the detached
+server's handles), stop.ps1 (walks the 5001 tree to the saved root, refuses the 5000 owner's tree), counts.ps1
+(every public table's count by name - diff two snapshots with Compare-Object), smoke41.ps1 + smoke41-part2.ps1
+(helpers: Login / Api per role with a WebRequestSession, Sql, Hook - the fake webhook's HMAC signature; rewind
+the error response stream before reading it, PowerShell 5.1 has already consumed it), apply-spec.cjs (a
+marker-delimited doc patcher: OLD / NEW / BEFORE / AFTER / LINEPREFIX / FROMTOEOF / APPEND - its BEFORE re-adds
+the anchor, so do not repeat the anchor in NEW), pass41-inventory.md. The copy recipe: docker exec pestflow-db sh
+-c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d postgres -q -c 'CREATE DATABASE
+pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q -v ON_ERROR_STOP=1 -f /tmp/verify.sql";
+DROP DATABASE and rm the file at the end. My own `npm run dev:full` holds port 5000 - never stop it.
 
-Environment: Node 24.21.0 on the first machine, 26.13.1 on the second (the Pass 40b paragraph above - on the second
-machine the Bash recipes below become the PowerShell ones named there), npm run dev:full (restart it before manually testing), DEV_NOTES.md for the DB backup
-/ restore, the copy-database recipe and the PowerShell traps, gh logged in so the session can open the PR. Verify
-on PORT=5001 as the previous passes did: this pass ADDS columns and tables - use the copy-database recipe
-(USE_COPY=1 in boot.sh: pg_dump, CREATE DATABASE pestflow_verify, restore, boot, PGDB=pestflow_verify for the
-smoke, DROP afterwards; rebuild counts.sql from pg_tables on the COPY after boot 1 and diff by name); the previous
-session's scratchpad (C:/Users/Austin/AppData/Local/Temp/claude/c--Dev-PestFlow/<session>/scratchpad - find the kit
-with `grep -l smoke40 */scratchpad/*`, not by mtime; it holds patch.cjs (absolute === FILE paths), boot.sh
-(re-point its S= line; it already exports PAYMENT_CREDENTIALS_KEY and PAYMENT_PROVIDER_FAKE_ALLOWED=1 for the
-copy boot), stop.sh, counts.sql (53 tables), smoke40.mts (its helpers: login / api with Connection: close,
-auditRows, leaksProviderIds, the fixture through create-with-primary-location, the provider connected as `fake`
-through PUT /api/payment-provider, the cleanup chain derived from the DB by the fixture emails, a --cleanup-only
-mode), replace-handoff.cjs (update its intro lines - the fix-replace-handoff.cjs pattern), pass41-inventory.md (the
-full inventory this prompt condenses - read it), the Pass 40 spec files as the format precedent) is the starting
-kit. In a smoke test send `Connection: close` on every fetch, derive the cleanup from the DB by the fixture
-email, and clean a hard-deleted entity's audit rows by the customerId its snapshots carry; never export
-MSYS_NO_PATHCONV=1 in the shell that runs `npx tsx <scratchpad path>` (the path is left untranslated and tsx
-cannot find the file - run docker commands and tsx in separate Bash calls). Stripe: the smoke cannot reach Stripe
-without a key - extend providers/fake.ts with a deterministic charge (succeeded unless the amount ends in 05
-for a decline / 55 for requires_action, say which), refund and a constructEvent double, and drive the webhook
-route with a body the fake signs; the real adapter against a test key the owner supplies is the owner's manual
-test; never commit a key; exercise the charge path (the payment CAPTURED and applied, the invoice rollup, the
-decline FAILED with no application, the idempotent re-post, a foreign invoice, no card on file, no provider), the
-refund through the provider, the webhook (a bad signature 400, a duplicate event ignored, the succeeded event
-settling a PENDING charge), the permissions (403 for the roles without CHARGE_CARD), the audit rows with no provider
-id, the icon's lazy read and its gate as every role. npm run check; double boot (boot 1 prints the new columns /
-tables / grant, boot 2 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke
-test as all four roles; a Vite 200 on every touched client module; state plainly what was not rendered - the
-charge button, the icon and the magic link page cannot be judged without a browser and a key.
+Verify as every pass: npm run check; double boot on the copy (boot 1 prints each new column / table / grant, boot
+2 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all four
+roles through the fake provider (extend providers/fake.ts for whatever the port gains; never commit a key); a
+Vite 200 on every touched client module; state plainly what was not rendered and what never ran against Stripe.
+Docs to carry: the C6.2b row (as built, decision by decision, split again if I say so), a "Shipped in Pass 42"
+record, Part E (my answers under their numbers), canon §4 / §9 (the agreement's card) / §13 / §14 / §17,
+PLAN_BILLING_V1_1.md D5, PROJECT_MAP.md (any new env, any route outside /api), DEV_NOTES.md, OWNER_FEEDBACK.md
+(FB-023's review line and archive when built), CURRENT_FOCUS's Pass 42 entry and "Next up".
 
 Working agreement as always: one pass, one branch, update CURRENT_FOCUS and the roadmap's pass table at the end,
-replace the handoff prompt at the end of CURRENT_FOCUS.md with the one for the next pass (C6.2b or C6.3 unless I
-say otherwise), push, open the PR and stop. I merge.
+replace the handoff prompt at the end of CURRENT_FOCUS.md with the one for the next pass, push, open the PR and
+stop. I merge.
 ```

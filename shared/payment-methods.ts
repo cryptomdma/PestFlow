@@ -53,8 +53,12 @@ export const PAYMENT_PROVIDER_ERROR_CODES = {
   ENCRYPTION_KEY_MISSING: "PAYMENT_CREDENTIALS_KEY_MISSING",
   /** 502: the provider refused or failed the request; the message carries the provider's own text, never a key. */
   REQUEST_FAILED: "PAYMENT_PROVIDER_REQUEST_FAILED",
-  /** 501: a port operation a later pass fills (charge, refund, webhooks - C6.2). */
+  /** 501: a port operation an adapter does not implement. */
   NOT_IMPLEMENTED: "PAYMENT_PROVIDER_NOT_IMPLEMENTED",
+  /** 400: a webhook whose signature does not verify against the account's signing secret (Pass 41). */
+  WEBHOOK_SIGNATURE_INVALID: "PAYMENT_PROVIDER_WEBHOOK_SIGNATURE_INVALID",
+  /** 409: a webhook for an account with no signing secret stored - Settings -> Payments (Pass 41). */
+  WEBHOOK_SECRET_MISSING: "PAYMENT_PROVIDER_WEBHOOK_SECRET_MISSING",
 } as const;
 export type PaymentProviderErrorCode = (typeof PAYMENT_PROVIDER_ERROR_CODES)[keyof typeof PAYMENT_PROVIDER_ERROR_CODES];
 
@@ -88,6 +92,9 @@ export function isStoredPaymentMethodType(value: unknown): value is StoredPaymen
 // ---------------------------------------------------------------------------
 // The provider account as the Settings card reads it - never the secret.
 
+/** The provider events the webhook acts on (Pass 41) - the ones to select when adding the endpoint in the provider's dashboard. */
+export const PAYMENT_WEBHOOK_EVENT_TYPES = ["payment_intent.succeeded", "payment_intent.payment_failed", "charge.refunded"] as const;
+
 export interface PaymentProviderAccountSummary {
   /** An active row with a secret key: cards can be captured. */
   configured: boolean;
@@ -98,6 +105,8 @@ export interface PaymentProviderAccountSummary {
   /** Stripe Connect: the connected account the requests act as; null = the org's own account. */
   connectedAccountId: string | null;
   hasWebhookSecret: boolean;
+  /** Pass 41: the path of this account's webhook endpoint ("/webhooks/payments/<id>") - appended to the site's address and pasted into the provider's dashboard. Null until a provider is connected. Not a secret: the signature is the credential. */
+  webhookPath: string | null;
   status: PaymentProviderAccountStatus | null;
   /** The server has a usable PAYMENT_CREDENTIALS_KEY; false means no key can be saved. */
   encryptionReady: boolean;

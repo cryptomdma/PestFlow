@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { CardOnFileIndicator } from "@/components/card-on-file-indicator";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -537,6 +538,10 @@ export default function TechnicianWork() {
                 <p className="font-medium">{getCustomerLabel(detailVisit.customer, detailVisit.location)}</p>
                 <p className="text-sm text-muted-foreground">{formatTimeRange(detailVisit.appointment)}</p>
                 <p className="mt-1 text-sm text-muted-foreground">{getAddress(detailVisit.location)}</p>
+                {/* Pass 41 (C6.2a): the card on file - the icon for everyone, the card behind a click. */}
+                <div className="mt-1">
+                  <CardOnFileIndicator locationId={detailVisit.location?.id ?? detailVisit.appointment.locationId} idPrefix="tech-detail" />
+                </div>
                 <div className="mt-3 grid gap-2 rounded-md border bg-background p-2 text-xs sm:grid-cols-3">
                   <div>
                     <p className="text-muted-foreground">Time In</p>

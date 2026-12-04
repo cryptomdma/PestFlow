@@ -8,10 +8,11 @@
 // never by editing the amount on the row that was wrong. The status columns
 // below are lifecycle stamps (who/when/why), not edits of what was recorded.
 
-/** CASH | CHECK | OTHER are the Phase 1 manual instruments. CARD and ACH are
- *  named so the column vocabulary is complete, but nothing records them until
- *  charging through the provider lands (PLAN_ROADMAP_V2.md C6.2; the provider
- *  port and the card on file are Pass 40's, C6.1) - the route refuses them. */
+/** CASH | CHECK | OTHER are the manual instruments the office and the field
+ *  record by hand. CARD is written only by the charge through the provider
+ *  (Pass 41, PLAN_ROADMAP_V2.md C6.2a: POST /api/invoices/:id/charge) - the
+ *  Record Payment route still refuses it, since a card payment is a fact the
+ *  provider reports, never one a user types. ACH is named and not captured. */
 export const PAYMENT_METHODS = ["CASH", "CHECK", "OTHER", "CARD", "ACH"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export const MANUAL_PAYMENT_METHODS = ["CASH", "CHECK", "OTHER"] as const;
@@ -22,25 +23,37 @@ export const MANUAL_PAYMENT_METHODS = ["CASH", "CHECK", "OTHER"] as const;
  * CONFIRMED: the office confirmed it cleared / was banked; it now counts.
  * VOIDED: recorded in error; carries no value and can hold no applications.
  * REFUNDED: money returned to the customer; likewise holds no applications.
- * AUTHORIZED / CAPTURED / FAILED are the card states for C6.2 (charging
- * through the provider) and are listed only so the vocabulary is stable when
- * they arrive. Note for that pass: paymentHoldsValue and paymentCountsAsPaid
- * below know PENDING and CONFIRMED only, so a CAPTURED card payment would
- * count for nothing until they learn it (or the charge posts CONFIRMED).
+ * CAPTURED: a card charge the provider approved (Pass 41, C6.2a). The
+ *   provider's word is authoritative, so it counts AT ONCE with no office
+ *   confirmation (PLAN_BILLING_V1.md §1.4) and is reversed only by a refund -
+ *   never voided, never hand-confirmed.
+ * FAILED: a card charge the provider declined, or one the bank would only
+ *   approve with the cardholder present. Kept as the record of the attempt;
+ *   it carries no value and is never applied.
+ * AUTHORIZED is named for an authorize-then-capture flow nothing uses.
+ * A card charge is PENDING only between the row being written and the
+ *   provider answering (or while the provider reports it as processing).
  */
 export const PAYMENT_STATUSES = ["PENDING", "CONFIRMED", "VOIDED", "REFUNDED", "AUTHORIZED", "CAPTURED", "FAILED"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 /** A payment in one of these states has value: it can be applied, and (once
- *  CONFIRMED) it counts toward an invoice's amount paid. */
+ *  CONFIRMED or CAPTURED) it counts toward an invoice's amount paid. */
 export function paymentHoldsValue(status: string): boolean {
-  return status === "PENDING" || status === "CONFIRMED";
+  return status === "PENDING" || status === "CONFIRMED" || status === "CAPTURED";
 }
 
 /** Whether applications of this payment count toward amountPaidCents (D5:
- *  PENDING shows on the invoice but does not mark it paid). */
+ *  PENDING shows on the invoice but does not mark it paid). A CAPTURED card
+ *  charge counts exactly as a CONFIRMED cash or check payment does. */
 export function paymentCountsAsPaid(status: string): boolean {
-  return status === "CONFIRMED";
+  return status === "CONFIRMED" || status === "CAPTURED";
+}
+
+/** CARD and ACH money moves through the payment provider: it is charged and
+ *  refunded there, and the ledger records what the provider reports. */
+export function isProviderBackedPaymentMethod(method: string): boolean {
+  return method === "CARD" || method === "ACH";
 }
 
 export const CREDIT_MEMO_STATUSES = ["ISSUED", "VOIDED"] as const;
@@ -116,6 +129,8 @@ export interface ConfirmAuthority {
 }
 
 export function mayConfirmPayment(payment: { status: string; method: string }, authority: ConfirmAuthority): boolean {
+  // A card charge is settled by the provider, never by a user (Pass 41).
+  if (isProviderBackedPaymentMethod(payment.method)) return false;
   return payment.status === "PENDING" && authority.canConfirm && (payment.method !== "CASH" || authority.canConfirmCash);
 }
 
@@ -188,6 +203,8 @@ export interface PaymentListRow {
   confirmedAt: string | null;
   voidReason: string | null;
   refundReason: string | null;
+  /** Pass 41: why a card charge did not go through (a FAILED row). */
+  failureMessage: string | null;
   customerLabel: string;
   locationName: string;
   /** "street, city" */

@@ -37,6 +37,7 @@ import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { AuditLogEntryCard, type AuditLogEntry } from "@/components/audit-log-entry-card";
 import {
   PAYMENT_PROVIDER_MODES,
+  PAYMENT_WEBHOOK_EVENT_TYPES,
   describePaymentProvider,
   describePaymentProviderMode,
   type PaymentProviderAccountInput,
@@ -132,7 +133,7 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
             </div>
             <p className="text-xs text-muted-foreground">
               {configured
-                ? `Cards on file are captured through ${describePaymentProvider(summary.provider)} in ${describePaymentProviderMode(summary.mode).toLowerCase()}. Charging from an invoice and webhooks are a later pass (C6.2).`
+                ? `Cards on file are captured through ${describePaymentProvider(summary.provider)} in ${describePaymentProviderMode(summary.mode).toLowerCase()}. An invoice is charged to a card on file from the invoice (Charge card on file).`
                 : "Connect Stripe to capture cards on file from the customer screen. PestFlow never sees a card number: the card form is Stripe's own."}
             </p>
             {configured && (
@@ -142,7 +143,18 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
                 <dt className="text-muted-foreground">Connected account</dt>
                 <dd className="font-mono" data-testid="text-payment-provider-connected-account">{summary.connectedAccountId ?? "the organization's own account"}</dd>
                 <dt className="text-muted-foreground">Webhook signing secret</dt>
-                <dd data-testid="text-payment-provider-webhook">{summary.hasWebhookSecret ? "stored" : "not set (needed when webhooks land, C6.2)"}</dd>
+                <dd data-testid="text-payment-provider-webhook">{summary.hasWebhookSecret ? "stored" : "not set - webhook deliveries are refused until it is"}</dd>
+                {summary.webhookPath ? (
+                  <>
+                    <dt className="text-muted-foreground">Webhook endpoint</dt>
+                    <dd data-testid="text-payment-provider-webhook-endpoint">
+                      <span className="font-mono break-all">{`${window.location.origin}${summary.webhookPath}`}</span>
+                      <span className="block text-muted-foreground">
+                        Add this address as an endpoint in the provider's dashboard for the events {PAYMENT_WEBHOOK_EVENT_TYPES.join(", ")}, then paste its signing secret below. It must be an address the provider can reach.
+                      </span>
+                    </dd>
+                  </>
+                ) : null}
               </dl>
             )}
           </div>
@@ -181,7 +193,7 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="payment-provider-webhook-secret">Webhook signing secret (optional)</Label>
-                <Input id="payment-provider-webhook-secret" type="password" value={form.webhookSecret} onChange={(e) => setForm((prev) => ({ ...prev, webhookSecret: e.target.value }))} placeholder={summary?.hasWebhookSecret ? "Stored - paste a new one to rotate it" : "whsec_... (used once webhooks land)"} autoComplete="new-password" data-testid="input-payment-provider-webhook-secret" />
+                <Input id="payment-provider-webhook-secret" type="password" value={form.webhookSecret} onChange={(e) => setForm((prev) => ({ ...prev, webhookSecret: e.target.value }))} placeholder={summary?.hasWebhookSecret ? "Stored - paste a new one to rotate it" : "whsec_..."} autoComplete="new-password" data-testid="input-payment-provider-webhook-secret" />
               </div>
             </div>
             <div className="space-y-1.5">

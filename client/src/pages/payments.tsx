@@ -48,6 +48,9 @@ import { Banknote, CheckCircle2, Clock, HandCoins, Search, X } from "lucide-reac
 const STATUS_OPTIONS: Array<{ value: "all" | PaymentStatus; label: string }> = [
   { value: "PENDING", label: "Pending confirmation" },
   { value: "CONFIRMED", label: "Confirmed" },
+  // Pass 41 (C6.2a): card charges - approved (counted at once) and declined (kept as the record of the attempt).
+  { value: "CAPTURED", label: "Captured (card)" },
+  { value: "FAILED", label: "Failed (card)" },
   { value: "VOIDED", label: "Voided" },
   { value: "REFUNDED", label: "Refunded" },
   { value: "all", label: "All statuses" },
@@ -80,6 +83,9 @@ function toApiFilters(state: FilterState): PaymentListFilters {
 function paymentStatusClass(status: string) {
   switch (status) {
     case "CONFIRMED": return "bg-primary/10 text-primary";
+    // Pass 41: a card charge the provider approved counts like a confirmed payment; a failed one never did.
+    case "CAPTURED": return "bg-primary/10 text-primary";
+    case "FAILED": return "bg-destructive/10 text-destructive";
     case "PENDING": return "bg-chart-3/10 text-chart-3";
     default: return "bg-muted text-muted-foreground";
   }
@@ -369,6 +375,7 @@ function PaymentsList() {
                         {application ? <div className="text-xs text-muted-foreground mt-0.5">{application}</div> : null}
                         {row.status === "VOIDED" && row.voidReason ? <div className="text-xs text-muted-foreground mt-0.5">Voided: {row.voidReason}</div> : null}
                         {row.status === "REFUNDED" && row.refundReason ? <div className="text-xs text-muted-foreground mt-0.5">Refunded: {row.refundReason}</div> : null}
+                        {row.status === "FAILED" && row.failureMessage ? <div className="text-xs text-muted-foreground mt-0.5" data-testid={`text-payment-failure-${row.id}`}>Not charged: {row.failureMessage}</div> : null}
                         {needsCashAuthority(row, authority) ? <div className="text-xs text-muted-foreground mt-0.5">{CASH_CONFIRM_NOTE}</div> : null}
                       </TableCell>
                       <TableCell className="py-2">

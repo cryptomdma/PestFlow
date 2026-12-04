@@ -31,6 +31,8 @@ import {
   paymentProviderAccounts,
   paymentProviderCustomers,
   paymentMethods,
+  paymentProviderCharges,
+  paymentProviderEvents,
   type User, type InsertUser, type UserSummary,
   type Account,
   type Customer, type InsertCustomer,
@@ -81,7 +83,9 @@ import {
   FAKE_PAYMENT_PROVIDER,
   PAYMENT_METHOD_ERROR_CODES,
   PAYMENT_PROVIDER_ERROR_CODES,
+  describeStoredPaymentMethodShort,
   normalizeCardholderName,
+  pickDefaultPaymentMethod,
   normalizePaymentMethodNickname,
   resolveProfilePaymentMethod,
   stripePublishableKeyMode,
@@ -98,7 +102,7 @@ import {
 } from "@shared/payment-methods";
 import { createPaymentProvider, isSupportedPaymentProvider } from "./integrations/payments/index";
 import { credentialsEncryptionReady, decryptCredential, encryptCredential, fingerprintCredential } from "./integrations/payments/credentials";
-import { PaymentProviderError, type PaymentProvider, type PaymentProviderCredentials } from "./integrations/payments/types";
+import { PaymentProviderError, type ChargeResult, type PaymentProvider, type PaymentProviderCredentials } from "./integrations/payments/types";
 import { eq, and, or, inArray, notInArray, sql, gt, gte, lte, lt, asc, desc, ne, isNull, isNotNull, ilike, like, count, sum, max, type SQL } from "drizzle-orm";
 import {
   AUDIT_LOG_DEFAULT_LIMIT,
@@ -328,6 +332,7 @@ import {
   CASH_CONFIRM_AUTHORITY_MESSAGE,
   isCreditMemoReasonCode,
   isManualPaymentMethod,
+  isProviderBackedPaymentMethod,
   PAYMENT_LIST_DEFAULT_LIMIT,
   PAYMENT_LIST_MAX_LIMIT,
   paymentCountsAsPaid,
@@ -345,6 +350,18 @@ import {
   type PaymentListSummary,
   type UnappliedSource,
 } from "@shared/payments";
+import {
+  CHARGE_AUTHENTICATION_REQUIRED_MESSAGE,
+  CHARGE_FAILURE_AUTHENTICATION_REQUIRED,
+  CHARGE_FAILURE_PROVIDER_ERROR,
+  PAYMENT_CHARGE_ERROR_CODES,
+  type ChargeInvoiceInput,
+  type ChargeInvoiceResult,
+  type InvoiceChargeOptions,
+  type LocationCardOnFile,
+  type LocationCardOnFileDetails,
+  type PaymentChargeErrorCode,
+} from "@shared/payment-charges";
 import {
   INVOICE_ON_FINALIZE_SETTING_KEY,
   normalizeInvoiceOnFinalizeMode,
@@ -1278,6 +1295,23 @@ export class PaymentMethodError extends Error {
   }
 }
 
+// Pass 41 (C6.2a): a card charge or refund the rules refuse (the codes in
+// shared/payment-charges.ts). A DECLINE is not one of these - it is an
+// answer, recorded as a FAILED payment; these are the requests that never
+// reach the provider, plus a refund the provider did not complete.
+export class PaymentChargeError extends Error {
+  constructor(readonly status: 400 | 404 | 409 | 502, readonly code: PaymentChargeErrorCode, message: string, readonly details?: Record<string, unknown>) {
+    super(message);
+    this.name = "PaymentChargeError";
+  }
+}
+
+/** The org a payment provider account row belongs to - the webhook route's only unscoped read (the request carries no session). */
+export async function findPaymentProviderAccountOrgId(providerAccountId: string): Promise<string | null> {
+  const [row] = await db.select({ orgId: paymentProviderAccounts.orgId }).from(paymentProviderAccounts).where(eq(paymentProviderAccounts.id, providerAccountId));
+  return row?.orgId ?? null;
+}
+
 // Pass 36 (C5.4): a contact write the primary rule refuses (400 with the code
 // from shared/contacts.ts) - the location's only primary contact made
 // non-primary, or moved to another location.
@@ -1860,6 +1894,15 @@ export interface IStorage {
   setDefaultPaymentMethod(paymentMethodId: string, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
   setPaymentMethodNickname(paymentMethodId: string, nickname: string | null, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
   removePaymentMethod(paymentMethodId: string, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
+  // Pass 41 (C6.2a): charge an invoice to a card on file, the provider's
+  // webhook, and the card behind the "card on file" icon. No answer carries
+  // a provider id.
+  getInvoiceChargeOptions(invoiceId: string): Promise<InvoiceChargeOptions | undefined>;
+  chargeInvoiceWithStoredCard(invoiceId: string, input: ChargeInvoiceInput, actor?: AuditActor | null): Promise<ChargeInvoiceResult>;
+  /** Verify and process one webhook delivery for this org's provider account; a redelivered event answers `duplicate`. */
+  handlePaymentProviderWebhook(providerAccountId: string, rawBody: Buffer, signature: string): Promise<{ outcome: string; duplicate: boolean }>;
+  getLocationCardOnFile(locationId: string): Promise<LocationCardOnFile | undefined>;
+  getLocationCardOnFileDetails(locationId: string): Promise<LocationCardOnFileDetails | undefined>;
 
   getNotesByLocation(locationId: string): Promise<CustomerNote[]>;
   getSharedNotes(customerId: string): Promise<CustomerNote[]>;
@@ -4742,6 +4785,7 @@ export class DatabaseStorage implements IStorage {
       publishableKey: row?.publishableKey ?? null,
       connectedAccountId: row?.connectedAccountId ?? null,
       hasWebhookSecret: !!row?.webhookSecretEncrypted,
+      webhookPath: configured && row ? `/webhooks/payments/${row.id}` : null,
       status: row ? (row.status === "inactive" ? "inactive" : "active") : null,
       encryptionReady: credentialsEncryptionReady(),
       updatedAt: row?.updatedAt ?? null,
@@ -4776,7 +4820,7 @@ export class DatabaseStorage implements IStorage {
   private async requirePaymentProviderTx(reader: DbReader): Promise<{ provider: PaymentProvider; account: PaymentProviderAccount }> {
     const row = await this.readActivePaymentProviderAccountTx(reader);
     if (!row || !row.secretKeyEncrypted) {
-      throw new PaymentProviderError(409, PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED, "No payment provider is connected - connect one under Settings -> Payments before adding a card");
+      throw new PaymentProviderError(409, PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED, "No payment provider is connected - connect one under Settings -> Payments");
     }
     return { provider: createPaymentProvider(this.toPaymentProviderCredentials(row)), account: row };
   }
@@ -10727,7 +10771,7 @@ export class DatabaseStorage implements IStorage {
     const customerCredits = await db.select().from(creditMemos).where(and(eq(creditMemos.orgId, this.orgId), eq(creditMemos.customerId, customerId)));
     const sources = await this.collectUnappliedSourcesTx(db, customerPayments, customerCredits);
     for (const source of sources) {
-      if (source.status !== "CONFIRMED" && source.status !== "ISSUED") {
+      if (!paymentCountsAsPaid(source.status) && source.status !== "ISSUED") {
         continue;
       }
       summaryFor(source.locationId).unappliedBalanceCents += source.unappliedCents;
@@ -13254,7 +13298,8 @@ export class DatabaseStorage implements IStorage {
           summary.pendingCashCents += cents;
           summary.pendingCashCount += n;
         }
-      } else if (row.status === "CONFIRMED") {
+      } else if (paymentCountsAsPaid(row.status)) {
+        // CONFIRMED cash / check and CAPTURED card charges (Pass 41): money that counts.
         summary.confirmedCents += cents;
         summary.confirmedCount += n;
       }
@@ -13298,6 +13343,7 @@ export class DatabaseStorage implements IStorage {
       confirmedAt: payment.confirmedAt ? payment.confirmedAt.toISOString() : null,
       voidReason: payment.voidReason ?? null,
       refundReason: payment.refundReason ?? null,
+      failureMessage: payment.failureMessage ?? null,
       customerLabel: `${customer.firstName ?? ""} ${customer.lastName ?? ""}`.trim() || customer.companyName || location.name,
       locationName: location.name,
       locationAddress: [location.address, location.city].filter(Boolean).join(", "),
@@ -13925,6 +13971,11 @@ export class DatabaseStorage implements IStorage {
       if (payment.status === "CONFIRMED") {
         return payment;
       }
+      // Pass 41: a card charge is settled by the provider's answer (CAPTURED
+      // or FAILED), never by a user's word.
+      if (isProviderBackedPaymentMethod(payment.method)) {
+        throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.PROVIDER_BACKED, "A card payment is settled by the payment provider and cannot be confirmed by hand");
+      }
       if (payment.status !== "PENDING") {
         throw new Error(`A ${payment.status.toLowerCase()} payment cannot be confirmed`);
       }
@@ -14032,6 +14083,19 @@ export class DatabaseStorage implements IStorage {
       if (!paymentHoldsValue(payment.status)) {
         throw new Error(`A ${payment.status.toLowerCase()} payment cannot be voided`);
       }
+      // Pass 41: money a card was charged goes back through a refund, never a
+      // void. The one card row a void may close is an attempt that never
+      // reached the provider (still PENDING with no provider reference - the
+      // server stopped between writing the row and asking for the money).
+      if (isProviderBackedPaymentMethod(payment.method)) {
+        const [charge] = await tx
+          .select()
+          .from(paymentProviderCharges)
+          .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+        if (payment.status !== "PENDING" || charge?.providerPaymentId) {
+          throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.PROVIDER_BACKED, "A card payment is not voided - refund it, and the money goes back to the card");
+        }
+      }
       const appliedCents = (await this.appliedCentsByPaymentTx(tx, [payment.id])).get(payment.id) ?? 0;
       if (appliedCents > 0) {
         throw new Error(`Release the ${formatCents(appliedCents)} applied from this payment before voiding it`);
@@ -14062,12 +14126,21 @@ export class DatabaseStorage implements IStorage {
 
   // Money returned to the customer. Only a CONFIRMED payment can be refunded
   // (a pending one was never ours to return - void it), and only once nothing
-  // is applied from it. Manual instruments only in Phase 1; the refund itself
-  // happens outside the app and this records that it did.
+  // is applied from it. For cash, check and "other" the refund itself happens
+  // outside the app and this records that it did; a CARD payment (Pass 41)
+  // is refunded THROUGH the provider - refundCardPayment below - under the
+  // same two rules (it counted, and nothing is applied from it).
   async refundPayment(id: string, reason: string, actor?: AuditActor | null): Promise<Payment | undefined> {
     const trimmed = reason?.trim();
     if (!trimmed) {
       throw new Error("A reason is required to refund a payment");
+    }
+    const current = await this.getPayment(id);
+    if (!current) {
+      return undefined;
+    }
+    if (isProviderBackedPaymentMethod(current.method)) {
+      return this.refundCardPayment(current.id, trimmed, actor ?? null);
     }
     return db.transaction(async (tx) => {
       const payment = await this.lockPaymentTx(tx, id);
@@ -14110,6 +14183,578 @@ export class DatabaseStorage implements IStorage {
       });
       return refunded;
     });
+  }
+
+  // =========================================================================
+  // Pass 41 (PLAN_ROADMAP_V2.md C6.2a): charging an invoice to a card on
+  // file. PLAN_BILLING_V1.md §1.4: "Card -> Stripe PaymentIntent; approval /
+  // decline is authoritative" and a card needs no office confirmation.
+  //
+  // Shape of a charge: (1) one transaction locks the invoice, checks it and
+  // the card, and writes a CARD payment PENDING with its provider-side row
+  // (payment_provider_charges - the client's idempotency key, later the
+  // provider's payment id); (2) OUTSIDE any transaction the provider is
+  // asked for the money, keyed by the payment's own id so a retried request
+  // is the same charge; (3) a second transaction records the answer -
+  // CAPTURED and applied to the invoice (as much as it can take; the rest
+  // stays on the location's account - owner, 2026-12-03, paid-in-advance
+  // customers), or FAILED with the bank's reason. A charge the bank would
+  // only approve with the cardholder present is cancelled and recorded
+  // FAILED: nothing in PestFlow can complete it, and an open attempt would
+  // hold the invoice. The webhook (handlePaymentProviderWebhook) records the
+  // same answers when they arrive that way, and refunds made at the provider.
+  //
+  // The provider's ids are written to payment_provider_charges only; the
+  // payments row every ledger read and audit snapshot returns whole carries
+  // PestFlow's own card id and the failure text, nothing of the provider's.
+  // =========================================================================
+
+  private async readInvoiceChargeContextTx(
+    reader: DbReader,
+    invoice: Invoice,
+  ): Promise<{ location: Location | null; accountId: string | null; cards: StoredPaymentMethod[]; resolved: StoredPaymentMethod | null }> {
+    if (!invoice.locationId) {
+      return { location: null, accountId: null, cards: [], resolved: null };
+    }
+    const [location] = await reader.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, invoice.locationId)));
+    if (!location?.accountId) {
+      return { location: location ?? null, accountId: null, cards: [], resolved: null };
+    }
+    const cards = await this.listActivePaymentMethodsTx(reader, location.accountId);
+    const profile = await this.resolveBillingProfileForLocationTx(reader, location);
+    // The profile's card, else the account's default. A location with no billing
+    // profile at all still charges its account's default card (the cards belong
+    // to the account; resolveProfilePaymentMethod answers none without a profile).
+    const summaries = cards.map(summarizeStoredPaymentMethod);
+    const resolvedSummary = resolveProfilePaymentMethod(profile ?? null, summaries) ?? pickDefaultPaymentMethod(summaries);
+    return { location, accountId: location.accountId, cards, resolved: cards.find((card) => card.id === resolvedSummary?.id) ?? null };
+  }
+
+  async getInvoiceChargeOptions(invoiceId: string): Promise<InvoiceChargeOptions | undefined> {
+    return db.transaction(async (tx) => {
+      const [invoice] = await tx.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+      if (!invoice) {
+        return undefined;
+      }
+      const context = await this.readInvoiceChargeContextTx(tx, invoice);
+      const sums = await this.sumInvoiceApplicationsTx(tx, invoice.id);
+      const issued = isInvoiceIssued(invoice.status);
+      const capacityCents = issued ? Math.max(invoice.totalAmountCents - sums.allCents, 0) : 0;
+      const providerRow = await this.readActivePaymentProviderAccountTx(tx);
+      const providerConfigured = !!providerRow?.secretKeyEncrypted;
+      let blockedReason: string | null = null;
+      if (!issued) {
+        blockedReason = invoice.status === "DRAFT" ? "A draft invoice is not a receivable; issue it first." : "A voided invoice cannot be charged.";
+      } else if (!context.accountId) {
+        blockedReason = "This invoice has no location with an account, so there is no card on file to charge.";
+      } else if (!providerConfigured) {
+        blockedReason = "No payment provider is connected - connect one under Settings -> Payments.";
+      } else if (!context.cards.length) {
+        blockedReason = "This account has no card on file. Add one from Edit Location.";
+      } else if (capacityCents <= 0) {
+        blockedReason = "Nothing is left to pay on this invoice (pending payments included).";
+      }
+      return {
+        invoiceId: invoice.id,
+        accountId: context.accountId,
+        balanceDueCents: invoice.balanceDueCents,
+        capacityCents,
+        cards: context.cards.map(summarizeStoredPaymentMethod),
+        defaultPaymentMethodId: context.resolved?.id ?? null,
+        providerConfigured,
+        providerMode: providerRow ? (providerRow.mode === "live" ? "live" : "test") : null,
+        blockedReason,
+      };
+    });
+  }
+
+  /** The charge route's answer, read back from the ledger - used for a fresh attempt and for a repeat alike. */
+  private async describeChargeResult(paymentId: string, invoiceId: string, repeated: boolean): Promise<ChargeInvoiceResult> {
+    const [payment] = await db.select().from(payments).where(and(eq(payments.orgId, this.orgId), eq(payments.id, paymentId)));
+    const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+    if (!payment || !invoice) {
+      throw new PaymentChargeError(404, PAYMENT_CHARGE_ERROR_CODES.INVOICE_NOT_FOUND, "Invoice not found");
+    }
+    const applications = await db
+      .select({ invoiceId: paymentApplications.invoiceId, amountCents: paymentApplications.amountCents })
+      .from(paymentApplications)
+      .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.paymentId, payment.id), eq(paymentApplications.released, false)));
+    const appliedHere = applications.filter((row) => row.invoiceId === invoice.id).reduce((sum, row) => sum + row.amountCents, 0);
+    const appliedAll = applications.reduce((sum, row) => sum + row.amountCents, 0);
+    const [card] = payment.paymentMethodId
+      ? await db.select().from(paymentMethods).where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, payment.paymentMethodId)))
+      : [];
+    const holdsValue = paymentHoldsValue(payment.status);
+    return {
+      outcome: payment.status === "CAPTURED" ? "captured" : payment.status === "FAILED" ? "failed" : "pending",
+      repeated,
+      paymentId: payment.id,
+      paymentStatus: payment.status,
+      amountCents: payment.amountCents,
+      appliedCents: appliedHere,
+      unappliedCents: holdsValue ? Math.max(payment.amountCents - appliedAll, 0) : 0,
+      card: card ? summarizeStoredPaymentMethod(card) : null,
+      failureCode: payment.failureCode,
+      failureMessage: payment.failureMessage,
+      invoice: { id: invoice.id, invoiceNumber: invoice.invoiceNumber, status: invoice.status, balanceDueCents: invoice.balanceDueCents, amountPaidCents: invoice.amountPaidCents },
+    };
+  }
+
+  // Record what the provider said about a card charge. Shared by the charge
+  // itself and the webhook, so the two can arrive in either order: whoever
+  // is first settles the payment, the other finds it settled and changes
+  // nothing. Returns whether the payment's status moved.
+  private async settleCardChargeTx(
+    tx: DbTransaction,
+    paymentId: string,
+    outcome: { status: "succeeded" | "failed" | "pending"; externalChargeId: string | null; failureCode?: string | null; failureMessage?: string | null },
+    actor: AuditActor | null,
+  ): Promise<boolean> {
+    const payment = await this.lockPaymentTx(tx, paymentId);
+    if (!payment) {
+      return false;
+    }
+    if (outcome.externalChargeId) {
+      await tx
+        .update(paymentProviderCharges)
+        .set({ providerPaymentId: outcome.externalChargeId, updatedAt: new Date() })
+        .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+    }
+    if (outcome.status === "pending") {
+      return false;
+    }
+    if (outcome.status === "failed") {
+      if (payment.status !== "PENDING") {
+        return false;
+      }
+      const [failed] = await tx
+        .update(payments)
+        .set({ status: "FAILED", failureCode: outcome.failureCode ?? "card_declined", failureMessage: outcome.failureMessage ?? "The card was declined" })
+        .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
+        .returning();
+      await this.recordAuditLogTx(tx, { entityType: "payment", entityId: payment.id, action: "payment_failed", actor, before: payment, after: failed });
+      return true;
+    }
+    // succeeded. A PENDING attempt, or one recorded FAILED because the
+    // provider could not be reached and which the provider now reports paid.
+    if (payment.status !== "PENDING" && !(payment.status === "FAILED" && payment.failureCode === CHARGE_FAILURE_PROVIDER_ERROR)) {
+      return false;
+    }
+    const [captured] = await tx
+      .update(payments)
+      .set({ status: "CAPTURED", failureCode: null, failureMessage: null })
+      .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
+      .returning();
+    await this.recordAuditLogTx(tx, { entityType: "payment", entityId: payment.id, action: "payment_captured", actor, before: payment, after: captured });
+
+    const [charge] = await tx
+      .select()
+      .from(paymentProviderCharges)
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+    if (charge?.invoiceId) {
+      const invoice = await this.lockInvoiceTx(tx, charge.invoiceId);
+      if (invoice && isInvoiceIssued(invoice.status) && invoice.customerId === captured.customerId && (!invoice.locationId || invoice.locationId === captured.locationId)) {
+        const sums = await this.sumInvoiceApplicationsTx(tx, invoice.id);
+        // Whatever the invoice cannot take (an overpayment, or an invoice
+        // paid by other money while the charge was in flight) stays on the
+        // location's account as unapplied money.
+        if (invoice.totalAmountCents - sums.allCents > 0) {
+          await this.applyPaymentTx(tx, captured, invoice, null, actor);
+        }
+      }
+    }
+    return true;
+  }
+
+  async chargeInvoiceWithStoredCard(invoiceId: string, input: ChargeInvoiceInput, actor?: AuditActor | null): Promise<ChargeInvoiceResult> {
+    if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+      throw new PaymentChargeError(400, PAYMENT_CHARGE_ERROR_CODES.AMOUNT_INVALID, "The amount to charge must be greater than zero");
+    }
+    const idempotencyKey = input.idempotencyKey.trim();
+    const findRepeat = async (): Promise<ChargeInvoiceResult | null> => {
+      const [existing] = await db
+        .select()
+        .from(paymentProviderCharges)
+        .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.idempotencyKey, idempotencyKey)));
+      if (!existing) {
+        return null;
+      }
+      const prior = await this.getPayment(existing.paymentId);
+      if (existing.invoiceId !== invoiceId || prior?.amountCents !== input.amountCents || (input.paymentMethodId && prior?.paymentMethodId !== input.paymentMethodId)) {
+        throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.KEY_REUSED, "This request key was already used for a different charge");
+      }
+      return this.describeChargeResult(existing.paymentId, invoiceId, true);
+    };
+    const repeat = await findRepeat();
+    if (repeat) {
+      return repeat;
+    }
+
+    const { provider } = await this.requirePaymentProviderTx(db);
+    const livemode = provider.mode === "live";
+
+    let prepared: { invoice: Invoice; card: StoredPaymentMethod; payment: Payment };
+    try {
+      prepared = await db.transaction(async (tx) => {
+        const invoice = await this.lockInvoiceTx(tx, invoiceId);
+        if (!invoice) {
+          throw new PaymentChargeError(404, PAYMENT_CHARGE_ERROR_CODES.INVOICE_NOT_FOUND, "Invoice not found");
+        }
+        if (!isInvoiceIssued(invoice.status)) {
+          throw new PaymentChargeError(
+            409,
+            PAYMENT_CHARGE_ERROR_CODES.INVOICE_NOT_CHARGEABLE,
+            invoice.status === "DRAFT" ? "A draft invoice is not a receivable; issue it before charging a card for it" : "A voided invoice cannot be charged",
+          );
+        }
+        const context = await this.readInvoiceChargeContextTx(tx, invoice);
+        if (!context.location || !context.accountId) {
+          throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.NO_ACCOUNT, `Invoice ${invoice.invoiceNumber} has no location with an account, so there is no card on file to charge`);
+        }
+        let card: StoredPaymentMethod | null;
+        if (input.paymentMethodId) {
+          card = context.cards.find((row) => row.id === input.paymentMethodId) ?? null;
+          if (!card) {
+            throw new PaymentChargeError(400, PAYMENT_CHARGE_ERROR_CODES.CARD_UNKNOWN, "That card is not an active card on file of this invoice's account");
+          }
+        } else {
+          card = context.resolved;
+          if (!card) {
+            throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.NO_CARD, "This account has no card on file to charge");
+          }
+        }
+        if (card.provider !== provider.name || card.livemode !== livemode) {
+          throw new PaymentChargeError(
+            409,
+            PAYMENT_CHARGE_ERROR_CODES.CARD_MODE_MISMATCH,
+            `This card was saved in ${card.livemode ? "live" : "test"} mode under ${card.provider}; the connected provider is ${provider.name} in ${provider.mode} mode`,
+          );
+        }
+        const sums = await this.sumInvoiceApplicationsTx(tx, invoice.id);
+        if (invoice.totalAmountCents - sums.allCents <= 0) {
+          throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.INVOICE_NO_BALANCE, `Invoice ${invoice.invoiceNumber} has nothing left to pay (pending payments included)`);
+        }
+
+        const [payment] = await tx
+          .insert(payments)
+          .values({
+            orgId: this.orgId,
+            customerId: invoice.customerId,
+            locationId: context.location.id,
+            method: "CARD",
+            amountCents: input.amountCents,
+            // PENDING only until the provider answers, a moment later.
+            status: "PENDING",
+            // The card as the office reads it ("Visa •••• 4242") - what a check number is to a check.
+            referenceNumber: describeStoredPaymentMethodShort(summarizeStoredPaymentMethod(card)),
+            memo: `Card charge for invoice ${invoice.invoiceNumber}`,
+            receivedAt: new Date(),
+            collectedByUserId: actor?.userId ?? null,
+            collectedByLabel: actor?.actorLabel ?? null,
+            paymentMethodId: card.id,
+          })
+          .returning();
+        await tx.insert(paymentProviderCharges).values({ orgId: this.orgId, paymentId: payment.id, invoiceId: invoice.id, provider: provider.name, livemode, idempotencyKey });
+        await this.recordAuditLogTx(tx, { entityType: "payment", entityId: payment.id, action: "payment_recorded", actor, after: payment });
+        return { invoice, card, payment };
+      });
+    } catch (error) {
+      // Two requests with the same key raced: the unique index refused the
+      // second, which answers the first's result.
+      if ((error as { code?: string } | null)?.code === "23505") {
+        const raced = await findRepeat();
+        if (raced) return raced;
+      }
+      throw error;
+    }
+
+    let result: ChargeResult;
+    try {
+      result = await provider.charge(
+        { externalCustomerId: prepared.card.providerCustomerId },
+        {
+          amountCents: prepared.payment.amountCents,
+          externalPaymentMethodId: prepared.card.providerPaymentMethodId,
+          idempotencyKey: prepared.payment.id,
+          description: `Invoice ${prepared.invoice.invoiceNumber}`,
+          metadata: { pestflowOrgId: this.orgId, pestflowInvoiceId: prepared.invoice.id, pestflowPaymentId: prepared.payment.id },
+        },
+      );
+    } catch (error) {
+      // The request itself failed (the provider unreachable, or refusing the
+      // call). Recorded FAILED; should the provider later report the charge
+      // paid after all, the webhook captures it (settleCardChargeTx).
+      result = {
+        externalChargeId: null,
+        amountCents: prepared.payment.amountCents,
+        status: "failed",
+        failureCode: CHARGE_FAILURE_PROVIDER_ERROR,
+        failureMessage: error instanceof Error ? error.message : "The payment provider could not be reached",
+      };
+    }
+    let outcome: { status: "succeeded" | "failed" | "pending"; externalChargeId: string | null; failureCode?: string | null; failureMessage?: string | null };
+    if (result.status === "requires_action") {
+      if (result.externalChargeId) {
+        await provider.cancelCharge(result.externalChargeId).catch(() => undefined);
+      }
+      outcome = { status: "failed", externalChargeId: result.externalChargeId, failureCode: CHARGE_FAILURE_AUTHENTICATION_REQUIRED, failureMessage: CHARGE_AUTHENTICATION_REQUIRED_MESSAGE };
+    } else {
+      outcome = { status: result.status, externalChargeId: result.externalChargeId, failureCode: result.failureCode ?? null, failureMessage: result.failureMessage ?? null };
+    }
+    await db.transaction(async (tx) => {
+      await this.settleCardChargeTx(tx, prepared.payment.id, outcome, actor ?? null);
+    });
+    return this.describeChargeResult(prepared.payment.id, invoiceId, false);
+  }
+
+  // A card payment marked REFUNDED, with whatever is still applied from it
+  // released first in the same transaction (each release its own audit row
+  // on the invoice, as a hand release writes). Used after the provider
+  // accepted an office refund, and for a refund the provider reports.
+  private async markCardPaymentRefundedTx(
+    tx: DbTransaction,
+    payment: Payment,
+    input: { reason: string; actor: AuditActor | null; providerRefundId?: string | null },
+  ): Promise<Payment> {
+    const live = await tx
+      .select()
+      .from(paymentApplications)
+      .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.paymentId, payment.id), eq(paymentApplications.released, false)));
+    for (const application of live) {
+      const invoice = await this.lockInvoiceTx(tx, application.invoiceId);
+      if (!invoice) continue;
+      const [released] = await tx
+        .update(paymentApplications)
+        .set({
+          released: true,
+          releasedByUserId: input.actor?.userId ?? null,
+          releasedByLabel: input.actor?.actorLabel ?? null,
+          releasedAt: new Date(),
+          releaseReason: input.reason,
+        })
+        .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.id, application.id)))
+        .returning();
+      const updated = await this.recomputeInvoiceRollupTx(tx, invoice);
+      await this.recordAuditLogTx(tx, { entityType: "invoice", entityId: invoice.id, action: "payment_released", actor: input.actor, before: invoice, after: { ...updated, application: released } });
+    }
+    const [refunded] = await tx
+      .update(payments)
+      .set({
+        status: "REFUNDED",
+        refundedByUserId: input.actor?.userId ?? null,
+        refundedByLabel: input.actor?.actorLabel ?? null,
+        refundedAt: new Date(),
+        refundReason: input.reason,
+      })
+      .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
+      .returning();
+    if (input.providerRefundId) {
+      await tx
+        .update(paymentProviderCharges)
+        .set({ providerRefundId: input.providerRefundId, updatedAt: new Date() })
+        .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+    }
+    await this.recordAuditLogTx(tx, { entityType: "payment", entityId: payment.id, action: "payment_refunded", actor: input.actor, before: payment, after: refunded });
+    return refunded;
+  }
+
+  // The office's refund of a card payment: the whole payment goes back to
+  // the card through the provider. The ledger's two rules stand - the money
+  // must have counted (CAPTURED), and nothing may still be applied from it
+  // (release first, so where it sat is on the record). The provider is asked
+  // between two transactions, keyed so a repeated click is one refund.
+  private async refundCardPayment(id: string, reason: string, actor: AuditActor | null): Promise<Payment | undefined> {
+    const checked = await db.transaction(async (tx) => {
+      const payment = await this.lockPaymentTx(tx, id);
+      if (!payment) {
+        return undefined;
+      }
+      if (payment.status === "REFUNDED") {
+        return { payment, charge: null };
+      }
+      if (payment.status !== "CAPTURED") {
+        throw new Error(
+          payment.status === "FAILED"
+            ? "This card charge failed, so there is nothing to refund"
+            : payment.status === "PENDING"
+              ? "This card charge has not settled yet; it can be refunded once it has"
+              : `A ${payment.status.toLowerCase()} payment cannot be refunded`,
+        );
+      }
+      const appliedCents = (await this.appliedCentsByPaymentTx(tx, [payment.id])).get(payment.id) ?? 0;
+      if (appliedCents > 0) {
+        throw new Error(`Release the ${formatCents(appliedCents)} applied from this payment before refunding it`);
+      }
+      const [charge] = await tx
+        .select()
+        .from(paymentProviderCharges)
+        .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+      if (!charge?.providerPaymentId) {
+        throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.REFUND_UNAVAILABLE, "This card payment has no provider reference, so it cannot be refunded from here");
+      }
+      return { payment, charge };
+    });
+    if (!checked) {
+      return undefined;
+    }
+    if (!checked.charge) {
+      return checked.payment;
+    }
+    const { provider } = await this.requirePaymentProviderTx(db);
+    if (provider.name !== checked.charge.provider || (provider.mode === "live") !== checked.charge.livemode) {
+      throw new PaymentChargeError(
+        409,
+        PAYMENT_CHARGE_ERROR_CODES.REFUND_UNAVAILABLE,
+        `This payment was charged through ${checked.charge.provider} in ${checked.charge.livemode ? "live" : "test"} mode; the connected provider is ${provider.name} in ${provider.mode} mode`,
+      );
+    }
+    const refund = await provider.refund(checked.charge.providerPaymentId!, checked.payment.amountCents, `refund-${checked.payment.id}`);
+    if (refund.status === "failed") {
+      throw new PaymentChargeError(502, PAYMENT_CHARGE_ERROR_CODES.REFUND_FAILED, `The provider did not complete the refund${refund.failureMessage ? `: ${refund.failureMessage}` : ""}`);
+    }
+    return db.transaction(async (tx) => {
+      const payment = await this.lockPaymentTx(tx, id);
+      if (!payment) {
+        return undefined;
+      }
+      if (payment.status === "REFUNDED") {
+        // The provider's webhook recorded it first; keep its row and add the refund reference.
+        await tx
+          .update(paymentProviderCharges)
+          .set({ providerRefundId: refund.externalRefundId, updatedAt: new Date() })
+          .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+        return payment;
+      }
+      return this.markCardPaymentRefundedTx(tx, payment, { reason, actor, providerRefundId: refund.externalRefundId });
+    });
+  }
+
+  // One webhook delivery. The route found the org from the provider-account
+  // id in the URL (the request has no session); here the signature is
+  // verified against THAT account's signing secret before anything is read
+  // from the body, the event is recorded once (unique on the provider's
+  // event id - a redelivery changes nothing), and the ledger change it
+  // causes commits in the same transaction, signed "System".
+  async handlePaymentProviderWebhook(providerAccountId: string, rawBody: Buffer, signature: string): Promise<{ outcome: string; duplicate: boolean }> {
+    const [row] = await db
+      .select()
+      .from(paymentProviderAccounts)
+      .where(and(eq(paymentProviderAccounts.orgId, this.orgId), eq(paymentProviderAccounts.id, providerAccountId)));
+    if (!row || row.status !== "active" || !row.secretKeyEncrypted) {
+      throw new PaymentProviderError(409, PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED, "This payment provider account is not connected");
+    }
+    const provider = createPaymentProvider(this.toPaymentProviderCredentials(row));
+    const event = await provider.handleWebhook(rawBody, signature);
+    if (!event.eventId) {
+      throw new PaymentProviderError(400, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SIGNATURE_INVALID, "The webhook event carries no id");
+    }
+
+    return db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(paymentProviderEvents)
+        .values({ orgId: this.orgId, provider: provider.name, eventId: event.eventId, eventType: event.eventType, livemode: event.livemode, outcome: "received" })
+        .onConflictDoNothing()
+        .returning();
+      if (!inserted.length) {
+        return { outcome: "duplicate", duplicate: true };
+      }
+      const finish = async (outcome: string, note: string | null, paymentId: string | null = null) => {
+        await tx.update(paymentProviderEvents).set({ outcome, note, paymentId }).where(eq(paymentProviderEvents.id, inserted[0].id));
+        return { outcome, duplicate: false };
+      };
+      if (event.kind === "other") {
+        return finish("ignored", `Event type ${event.eventType} is not handled`);
+      }
+      if (event.metadata.pestflowOrgId && event.metadata.pestflowOrgId !== this.orgId) {
+        return finish("ignored", "The event names another organization");
+      }
+
+      let [charge] = event.externalChargeId
+        ? await tx
+            .select()
+            .from(paymentProviderCharges)
+            .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.provider, provider.name), eq(paymentProviderCharges.providerPaymentId, event.externalChargeId)))
+        : [];
+      if (!charge && event.metadata.pestflowPaymentId) {
+        // The provider's answer can arrive before the charge's own
+        // transaction has stored the provider's id; the metadata the charge
+        // was created with names the payment.
+        [charge] = await tx
+          .select()
+          .from(paymentProviderCharges)
+          .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.provider, provider.name), eq(paymentProviderCharges.paymentId, event.metadata.pestflowPaymentId)));
+      }
+      if (!charge) {
+        return finish("unmatched", "No PestFlow card payment carries this provider payment");
+      }
+
+      if (event.kind === "charge_succeeded") {
+        const moved = await this.settleCardChargeTx(tx, charge.paymentId, { status: "succeeded", externalChargeId: event.externalChargeId }, SYSTEM_AUDIT_ACTOR);
+        return finish(moved ? "settled" : "ignored", moved ? null : "The payment was already settled", charge.paymentId);
+      }
+      if (event.kind === "charge_failed") {
+        const moved = await this.settleCardChargeTx(
+          tx,
+          charge.paymentId,
+          { status: "failed", externalChargeId: event.externalChargeId, failureCode: event.failureCode, failureMessage: event.failureMessage },
+          SYSTEM_AUDIT_ACTOR,
+        );
+        return finish(moved ? "failed" : "ignored", moved ? null : "The payment was already settled", charge.paymentId);
+      }
+      // charge_refunded
+      const payment = await this.lockPaymentTx(tx, charge.paymentId);
+      if (!payment) {
+        return finish("unmatched", "The payment row is gone");
+      }
+      if (payment.status === "REFUNDED") {
+        return finish("ignored", "The payment was already refunded", payment.id);
+      }
+      if (payment.status !== "CAPTURED") {
+        return finish("ignored", `A ${payment.status.toLowerCase()} payment cannot be refunded`, payment.id);
+      }
+      if (!event.fullyRefunded) {
+        // PestFlow refunds whole payments (PLAN_ROADMAP_V2.md C6.2a, the
+        // owner's decision 9b): a partial refund made at the provider is
+        // recorded here and not applied.
+        return finish("ignored", `A partial refund of ${formatCents(event.refundedCents ?? 0)} was made at the provider and is NOT applied - PestFlow refunds whole payments`, payment.id);
+      }
+      await this.markCardPaymentRefundedTx(tx, payment, { reason: "Refunded at the payment provider", actor: SYSTEM_AUDIT_ACTOR });
+      return finish("refunded", null, payment.id);
+    });
+  }
+
+  // The card a location's invoices would charge: its resolved billing
+  // profile's card, else the account's default (resolveProfilePaymentMethod).
+  // undefined = no such location; null = no card resolves.
+  private async resolveLocationCardOnFile(locationId: string): Promise<StoredPaymentMethodSummary | null | undefined> {
+    const [location] = await db.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, locationId)));
+    if (!location) {
+      return undefined;
+    }
+    if (!location.accountId) {
+      return null;
+    }
+    const cards = (await this.listActivePaymentMethodsTx(db, location.accountId)).map(summarizeStoredPaymentMethod);
+    const profile = await this.resolveBillingProfileForLocationTx(db, location);
+    return resolveProfilePaymentMethod(profile ?? null, cards) ?? pickDefaultPaymentMethod(cards);
+  }
+
+  /** The icon: whether a card resolves and its brand - open to every role, nothing that identifies the card. */
+  async getLocationCardOnFile(locationId: string): Promise<LocationCardOnFile | undefined> {
+    const card = await this.resolveLocationCardOnFile(locationId);
+    if (card === undefined) {
+      return undefined;
+    }
+    return { locationId, hasCard: !!card, type: card?.type ?? null, brand: card?.brand ?? null };
+  }
+
+  /** The card behind the icon - the route gates it with VIEW_CARD_ON_FILE. */
+  async getLocationCardOnFileDetails(locationId: string): Promise<LocationCardOnFileDetails | undefined> {
+    const card = await this.resolveLocationCardOnFile(locationId);
+    if (card === undefined) {
+      return undefined;
+    }
+    return { locationId, card: card ?? null };
   }
 
   async issueCreditMemo(input: IssueCreditMemoInput): Promise<IssueCreditMemoResult> {

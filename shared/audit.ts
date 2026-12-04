@@ -227,6 +227,8 @@ export type AuditAction =
   | "payment_released"
   | "payment_refunded"
   | "payment_voided"
+  | "payment_captured"
+  | "payment_failed"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -290,6 +292,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   payment_released: "Payment released",
   payment_refunded: "Payment refunded",
   payment_voided: "Payment voided",
+  payment_captured: "Card charged",
+  payment_failed: "Card charge failed",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",
