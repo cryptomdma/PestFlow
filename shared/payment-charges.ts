@@ -14,6 +14,7 @@
 // No provider id appears in any shape here: the provider's payment and
 // refund ids live in payment_provider_charges and never leave storage.
 
+import type { ChargeCardSource } from "./auto-charge";
 import type { PaymentMethodDisplay } from "./payment-methods";
 
 /** The charge's refusals (server/storage.ts PaymentChargeError), answered as { code, message } under the status. */
@@ -93,8 +94,12 @@ export interface InvoiceChargeOptions {
   capacityCents: number;
   /** The account's active cards, oldest first. */
   cards: PaymentMethodDisplay[];
-  /** The card preselected: the location's billing profile's card, else the account default. */
+  /** The card preselected: the invoice's agreement's card (Pass 42, shared/auto-charge.ts), else the location's billing profile's card, else the account default. */
   defaultPaymentMethodId: string | null;
+  /** Where the preselected card came from; null when none resolved. */
+  defaultCardSource: ChargeCardSource | null;
+  /** The agreement whose card is preselected (defaultCardSource "agreement"). */
+  agreementName: string | null;
   providerConfigured: boolean;
   providerMode: "test" | "live" | null;
   /** Why the charge cannot run, in words; null when it can. */

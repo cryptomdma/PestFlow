@@ -320,7 +320,10 @@ list, for every role; behind the card icon on the ticket in C6.2).
 confirmation."** Needs Phase 6 (cards) and C5.2 (a billing profile the location actually selects,
 with `autoChargeOnFile`). **Owner:** agreed. C5.2 shipped as Pass 34 (2026-10-05): a location now
 selects its profile (the account default or its own override) and every invoice carries it; what Phase
-6 still needs is the card on file itself and the `autoChargeOnFile` flag.
+6 still needs is the card on file itself and the `autoChargeOnFile` flag. **Built in Pass 42 (C6.2b,
+2026-12-07):** the flag on the billing profile (frozen into each invoice at issue), an agreement's own card
+as a second instruction, and the confirmation - "Charge cards on file" after a batch and on the Invoices
+screen; nothing is charged without it.
 
 **B20. Aging "current/30/60/90/90+".** V1 §1.4: derived, never stored. **Owner:** "Current" should mean
 0-30 days; better semantics welcome. Resolution for C2.4: age by **invoice date** (`issuedAt`, days
@@ -445,7 +448,10 @@ zones from C4.1b, and only the last exists by then.
 | C6.1b (**Pass 40b**) — **done** (Pass 40's branch and PR #112, 2026-12-02; see the "Pass 40b addendum" under "Shipped in Pass 40") | **The owner's first hands-on test of the card on file** (`OWNER_FEEDBACK.md` FB-024 to FB-027, and the FB-023 answer): the Add card dialog on Stripe's one-line Card Element with Link disabled, sized to the window, a refusal as a banner and a toast, and no longer a `<form>` inside Edit Location's form; an optional card **nickname** (`payment_methods.nickname`, `PATCH /api/payment-methods/:id`); the billing profile label filled from the billing type (editable); the customer screen's billing chip cut to the label and the card's brand + last four | Client, plus one nullable column, one route and one storage method. **FB-023, the owner's answer (2026-12-02):** the per-agreement CARD pointer is the ask (C6.2b's item) - the cardholder-name field and whether the tenant needs their own Bill To are still open |
 | C6.1c (**Pass 40c**) — **done** (the same branch and PR #112, 2026-12-03; see the "Pass 40c addendum" under "Shipped in Pass 40") | **The owner's second look** (`OWNER_FEEDBACK.md` FB-028): the Add card dialog back on Stripe's Payment Element (the one-line Card Element of C6.1b was unintuitive and not working for the owner), Link and the wallets asked off, plus a required **Cardholder name** field sent to Stripe as the billing name and stored on the card (`payment_methods.cardholder_name`) | Client, plus one nullable column and one optional field on the port. Answers FB-023's cardholder-name question; the tenant's own Bill To is still open |
 | C6.2a (**Pass 41**) — **done** (`feature/phase-6-charge-from-invoice`, 2026-12-03; see "Shipped in Pass 41" at the end of Part D) | **Charge from the invoice** - the first half of the C6.2 row, split on the owner's decision 0 (Part E, 2026-12-03). As built, decision by decision: **(1) the payment row** - a card payment is a `payments` row of method `CARD` naming the card (`payment_method_id`) and, when it did not go through, why (`failure_code` / `failure_message`); the provider's payment and refund ids are NOT on that row (it is returned whole by every ledger read and snapshotted whole into the audit log) but in a new `payment_provider_charges` row beside it, with the invoice charged and the client's idempotency key. **(2) CAPTURED counts at once** - `paymentHoldsValue` = PENDING \| CONFIRMED \| CAPTURED, `paymentCountsAsPaid` = CONFIRMED \| CAPTURED (`shared/payments.ts`), every hard-coded CONFIRMED site moved onto them (the location balances, the Payments tiles, aging, statements, the ledger panel); a card payment is never hand-confirmed (409) and never voided (409 `PAYMENT_CHARGE_PROVIDER_BACKED`; the one exception is an attempt still PENDING that never reached the provider); History reads "Card charged" (`payment_captured`) / "Card charge failed" (`payment_failed`). **(3) who** - the 32nd permission `CHARGE_CARD` ("Charge card on file"; support / manager / admin). **(4) the dialog** - "Charge card on file" after Record Payment on the invoice modal ONLY, on an issued invoice with a balance whose account has a card: the billing profile's card (else the account default) preselected, a picker only when the account has more than one, the amount defaulted to the balance and editable BOTH ways - less is a partial payment, more is allowed (owner: paid-in-advance customers) and what the invoice cannot take stays unapplied on the location's account. `GET /api/invoices/:id/charge-options` + `POST /api/invoices/:id/charge { amountCents, paymentMethodId?, idempotencyKey }` → `{ outcome: captured \| failed \| pending, ... }`. **(5) "Process card"** (a card keyed in for one payment) - NOT built, moved to C6.2b. **(6) declines** - a FAILED payment row kept as the record of the attempt (holds nothing, never applied), the bank's reason in the dialog, a "Failed (card)" filter on the Payments screen. **(7) 3-D Secure on a saved card** - treated as not charged: the attempt is cancelled at the provider and recorded FAILED `authentication_required` (never left PENDING); MOTO not pursued. **(8) refunds** - the existing Refund (REFUND_PAYMENT, reason required, release first) sends a CARD payment back through the provider, the whole payment; cash / check stay record-only; partial refunds are a later item. **(9) the webhook** - `POST /webhooks/payments/:providerAccountId` outside `/api`, the signature verified against that account's stored signing secret, each delivery recorded once in `payment_provider_events`; `payment_intent.succeeded` / `payment_intent.payment_failed` settle a charge after the fact, a FULL `charge.refunded` made in the provider's dashboard releases the payment's applications and marks it REFUNDED signed "System", a partial one is recorded and NOT applied; Settings → Payments prints the endpoint address and the events. **(10) FB-023** - the owner's answer: the card pointer only, no billing profile per agreement; built in C6.2b. **(11) the card icon** - on the ticket header, the dispatch sheet and the technician's Appointment Details: brand or "No card on file" for everyone, the card behind a click and the 33rd permission `VIEW_CARD_ON_FILE`, granted to all four built-ins (technician included); the customer screen's chip and Cards on file stay open. **(12) grants once** - a later-added permission is granted to a seeded built-in profile ONE time (`role_profile_seeded_grants`), so a permission the office removes stays removed. Also: the response log no longer prints a provider client secret. Nothing is hidden or forced in code about payment methods; no receipt email or statement descriptor is set. | Process CC; CC icon | C6.1, C2.1a |
-| C6.2b | **The rest of the C6.2 row** (next; the owner may sequence C5.5 / C5.9 / C5.10 first): **"Process card"** on the invoice (a card keyed in for one payment - Stripe's Payment Element on a server-created PaymentIntent, NO wallets option, "also save this card?" and the MOTO exemption are questions for the owner then); **batch auto-charge** with the confirmation prompt (billing profile `autoChargeOnFile`, the Batch Invoice dialog's result view) and the **outbox worker** it needs (`outbox_events` has no available_at / locked_at and `recordOutboxEvent` no caller); the **per-agreement card** (FB-023, the owner's answer of 2026-12-03: `agreements.paymentMethodId`, one of the agreement location's account's cards, charged ahead of the profile's card - the pointer only, no billing profile per agreement); the **"pay this invoice" magic link** (`access_tokens`, V1 §1.8 - a customer-facing auth boundary, a pass of its own if the row is split again). Left by Pass 41 for this row or later: **partial refunds** (the ledger refunds whole payments; a partial refund made in the Stripe dashboard is recorded in `payment_provider_events` and not applied), charging from surfaces other than the invoice modal (the finalize prompt, the ledger panel, the technician's screens - the owner chose the modal only), the nightly billing run charging (it has no confirmation moment), disputes / chargebacks (no webhook event is handled for them), tap to pay in the field (the "Note for field payments"). | auto-process in batch; magic link; FB-023 | C6.2a, C2.3 |
+| C6.2b (**Pass 42**) — **done** (`feature/phase-6-agreement-card-auto-charge`, 2026-12-07; see "Shipped in Pass 42" at the end of Part D) | **The per-agreement card, auto-charge and the outbox worker** - the second part of the C6.2 row, split again on the owner's decision 0 (Part E, 2026-12-07). As built, decision by decision: **(1a) the order** - an invoice's card is the agreement's, then the billing profile's, then the account default, then none; one resolver (`readInvoiceChargeContextTx`) for the manual dialog and the automatic charge alike. **(1b) which invoices are an agreement's** - when every line with an amount traces to ONE agreement: a schedule-driven or up-front initial-charge invoice through its billing event, a visit invoice through each line's service (a down payment riding the visit counts through its event); a mixed visit, non-agreement work and a fee / adjustment invoice use the profile's card (`shared/auto-charge.ts` `resolveInvoiceAgreementId`, pure). **(1c)** the Charge card dialog (Pass 41) preselects by the same rule and says when the card is the agreement's. **(1d) the pointer** - `agreements.payment_method_id` (FB-023; the pointer only, Bill To unchanged), a "Card for this agreement" select on the agreement form ("Use the billing profile's card" = null) and a Card line on the agreement card; an ACTIVE card of the agreement location's account or 400 `AGREEMENT_PAYMENT_METHOD_UNKNOWN`; cleared (and audited) when the card is removed; never put back by a History revert; never from a template; no new permission. **(2a) `billing_profiles.auto_charge_on_file`** - default off, no backfill, a checkbox on the profile form, frozen into the invoice's `billingProfileSnapshot` at issue. **(2b)** an agreement that names a card IS the auto-charge instruction for its invoices - read live, so its already-open invoices become eligible when the card is named. **(2c)** the prompt offers only invoices with auto-charge on (2a or 2b), a resolved card of the connected provider and mode, and something left to pay; one with a charge already queued or in flight is held back. **(2d)** templates do not carry the flag. **(3a / 3b) the prompt** - `BatchChargeDialog`, from the Batch Invoice result view ("Charge N cards on file - $X", that batch's invoices) and from "Charge cards on file" on the Invoices screen (every open auto-charge invoice - how the nightly billing run's invoices get charged; the run itself charges nothing). **(3c)** the list: invoice, customer / location, the card and where it came from, the amount = what the invoice can still take (never more, not editable), a checkbox per row. **(3d)** a decline never stops the rest; the invoice stays open with its FAILED payment row and is listed next time marked "Declined <date>", unchecked. **(3e)** `CHARGE_CARD`, no new permission. **(4a) the outbox worker** - `server/jobs/outbox-worker.ts`: the confirmation (`POST /api/invoices/batch-charge`, invoice ids only - the server re-resolves each card and amount) enqueues one `charge_invoice` event per invoice in one transaction and answers at once; the worker drains them in-process (claimed by `FOR UPDATE SKIP LOCKED`, one at a time) through Pass 41's own charge; the dialog polls `GET /api/invoices/batch-charge/:batchKey`. `outbox_events` gains `available_at` / `locked_at` / `idempotency_key` (unique per org) / `batch_key` / `result`. **(4b) retries** - a decline, a 3-D Secure demand and every rule refusal are final answers (the event is SENT with its result); only a job that THROWS is retried (30 s, 2 min, 4.5 min, 8 min; FAILED at 5 attempts); a retry cannot charge twice (the charge's request key is the event's id). **(4c)** the nightly billing run's missing overlap guard is left. Not built here, each its own row below: "Process card" (C6.2c), the magic link (C6.2d), partial refunds (C6.2e). | auto-process in batch; FB-023 | C6.2a, C2.3 |
+| C6.2c | **"Process card"** on the invoice modal (next): a card keyed in for one payment - Stripe's Payment Element on a server-created ON-SESSION PaymentIntent (a new port method that returns a client secret; the fields a `<div>`, never a `<form>`; NO `wallets` option and no `payment_method_types` - the owner controls methods in the Stripe dashboard). The owner's early answers (Part E, 2026-12-07, decision 5 - re-confirm at the start of the pass): offer "also save this card on file", unchecked by default; `CHARGE_CARD`; the MOTO exemption (mail order / telephone order - a Stripe account feature that lets a card the office keys in for a customer on the phone skip the bank's 3-D Secure prompt) not pursued yet. | Process CC (keyed) | C6.2a |
+| C6.2d | **The "pay this invoice" magic link** (`access_tokens`, V1 §1.8) - the first page outside the login gate, a pass of its own. The owner's early answers (Part E, 2026-12-07, decision 6 - re-confirm at the start of the pass): created by support and above from the invoice modal ("Copy pay link"); 30 days or until the invoice is paid, revocable there; the page shows the company, the invoice number, the balance and the PDF; the full balance only; a new required `APP_BASE_URL` env; rate limiting on the public routes; the token stored hashed. | magic link | C6.2a, C6.2c (the on-session PaymentIntent) |
+| C6.2e | **Partial refunds** (owner, decision 7: later, a small pass of its own after C6.2d). Today the ledger refunds whole payments and a partial refund made in the Stripe dashboard is recorded in `payment_provider_events` and not applied. Also still unowned from Pass 41: charging from surfaces other than the invoice modal and the two batch doors, disputes / chargebacks, tap to pay in the field (the "Note for field payments"). | — | C6.2a |
 | C6.3 | **Email delivery**: an email port (Resend / SES) + outbox; "Send to customer" in the modal sends the PDF to the billing contact; batch send emails; statements and service reports by email. | Send to customer (email) | C2.1a, C2.5, C3.5 |
 
 ### Phase 7 — Compensation engine (V1's "Phase 2.5")
@@ -5032,6 +5038,118 @@ endpoint per provider account row, reachable only at a public address (`stripe l
 died between writing the row and asking the provider stays PENDING until a webhook settles it or the office voids it (the void is
 allowed only while no provider reference is stored); disputes are not handled; the permission registry is per process (Phase 9).
 
+**Shipped in Pass 42** (`feature/phase-6-agreement-card-auto-charge`, 2026-12-07) — the C6.2b row as built: the
+per-agreement card (FB-023), `autoChargeOnFile`, the batch charge prompt and the outbox worker. The owner's
+decisions are in Part E ("Owner's decisions of 2026-12-07"). Signatures:
+
+```ts
+// shared/auto-charge.ts (new)
+type ChargeCardSource = "agreement" | "profile" | "account_default"
+AGREEMENT_PAYMENT_METHOD_UNKNOWN            // the 400 code of an agreement write naming a card that is not an active card of its account
+CHARGE_INVOICE_EVENT_TYPE = "charge_invoice"; BATCH_CHARGE_MAX_INVOICES = 500
+resolveInvoiceAgreementId(lines: { serviceId, agreementId }[], eventAgreementIds: string[]): string | null   // decision 1b, pure
+interface AutoChargeCandidate { invoiceId; invoiceNumber; customerId; customerName; locationId; locationName; amountCents; card: PaymentMethodDisplay;
+                                cardSource; agreementName; lastDecline: { at, message } | null }
+interface AutoChargeCandidates { providerConfigured; providerMode; blockedReason; candidates; inFlight; totalCents }
+interface BatchChargeInput { batchKey /* uuid */; invoiceIds }                 // no amount, no card - the server resolves both
+interface BatchChargeEnqueueResult { batchKey; queued; skipped: { invoiceId, invoiceNumber, reason }[] }
+type BatchChargeItemState = "queued" | "processing" | "captured" | "failed" | "pending" | "skipped" | "error"
+interface BatchChargeProgress { batchKey; total; done; captured; failed; capturedCents; finished; items: BatchChargeItem[] }
+interface ChargeInvoiceJobPayload { invoiceId; invoiceNumber; customerName; paymentMethodId; cardLabel; amountCents; actorUserId; actorLabel }
+interface ChargeInvoiceJobResult { state; message; paymentId; amountCents }
+
+// shared/payment-charges.ts: InvoiceChargeOptions += defaultCardSource: ChargeCardSource | null, agreementName: string | null
+// shared/invoice-detail.ts: BillingProfileSnapshotView.autoChargeOnFile (false on a snapshot written before the pass)
+// shared/schema.ts: billingProfiles.autoChargeOnFile (auto_charge_on_file boolean NOT NULL DEFAULT false);
+//   agreements.paymentMethodId (payment_method_id varchar, FK agreements_payment_method_id_payment_methods_id_fk);
+//   outboxEvents += availableAt (NOT NULL DEFAULT now()), lockedAt, idempotencyKey (unique with org_id), batchKey, result (jsonb)
+
+// server/storage.ts
+readInvoiceChargeContextTx(reader, invoice)   // += source, agreement, autoCharge: the agreement's card (when the invoice is one agreement's and
+                                              //    the card is an active card of the account), else the profile's, else the account default;
+                                              //    autoCharge = an agreement card resolved, or the invoice's snapshot says autoChargeOnFile
+resolveInvoiceAgreementTx(reader, invoice)    // private: the lines with an amount + their services' agreements + the invoice's billing events
+assertAgreementPaymentMethodTx(reader, locationId, paymentMethodId)   // private; throws AgreementPaymentMethodError (status 400, the code)
+createAgreement / updateAgreement             // check the pointer (on update only when it MOVES); normalize "" -> null; never from the template
+agreementAuditSnapshotTx                      // += paymentMethod: the card as the office reads it ("Tenant · Visa •••• 4242 · exp 11/28")
+removePaymentMethod                           // also clears every agreement pointing at the card, one audit `update` per agreement
+REVERT_ENTITY_STRIPPED_FIELDS.agreement       // += paymentMethodId, paymentMethod
+resolveInvoiceTermsForLocationTx              // the snapshot += autoChargeOnFile
+getAutoChargeCandidates(): Promise<AutoChargeCandidates>
+enqueueBatchCharge(input: BatchChargeInput, actor?): Promise<BatchChargeEnqueueResult>
+//   one transaction: a batch key already used answers its own count and enqueues nothing; else collectAutoChargeTx(the named ids) and one
+//   recordOutboxEvent per eligible invoice (idempotencyKey "<batchKey>:<invoiceId>", batchKey); 409 PAYMENT_PROVIDER_NOT_CONFIGURED with no provider
+getBatchChargeProgress(batchKey): Promise<BatchChargeProgress | undefined>
+runChargeInvoiceJob(eventId, payload): Promise<ChargeInvoiceJobResult>
+//   a payment already written under "outbox:<eventId>" answers that payment; else getInvoiceChargeOptions (a blocked invoice = skipped) and
+//   chargeInvoiceWithStoredCard(invoiceId, { amountCents: min(confirmed, what the invoice can take now), paymentMethodId, idempotencyKey: "outbox:<eventId>" },
+//   the confirming user); a PaymentChargeError / PaymentProviderError = skipped with its message; anything else is thrown (the worker retries)
+// exported: class AgreementPaymentMethodError.
+
+// server/integrations/outbox/index.ts: recordOutboxEvent(tx, { orgId, port, eventType, payload, idempotencyKey?, batchKey? })  - its first caller
+// server/jobs/outbox-worker.ts (new)
+OUTBOX_MAX_ATTEMPTS = 5
+drainOutbox(): Promise<number>      // claim (UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED): PENDING and due, or PROCESSING with a lock older
+                                    //   than 10 minutes; attempts + 1) -> the handler for "<port>:<eventType>" -> SENT + result, or on a throw PENDING with
+                                    //   available_at = now + attempts^2 x 30 s, FAILED at the limit; no handler = FAILED; one drain at a time per process
+kickOutboxWorker()                  // a drain now (the confirmation route calls it)
+startOutboxWorker()                 // the 5-second poller, started in server/index.ts after scheduleBillingRun(); silent unless an event fails for good
+
+// server/routes.ts (all CHARGE_CARD, registered before /api/invoices/:id)
+GET  /api/invoices/auto-charge-candidates      -> AutoChargeCandidates
+POST /api/invoices/batch-charge                strict { batchKey: uuid, invoiceIds: string[1..500] } -> BatchChargeEnqueueResult
+GET  /api/invoices/batch-charge/:batchKey      -> BatchChargeProgress | 404
+// agreementBaseSchema += paymentMethodId (nullable); POST / PATCH /api/agreements answer 400 { code: AGREEMENT_PAYMENT_METHOD_UNKNOWN, message };
+// billingProfileWriteSchema takes autoChargeOnFile (a boolean, from the table's insert schema).
+
+// bootstraps (each column printed once)
+// agreement-bootstrap.ts: ADD COLUMN agreements.payment_method_id (the column only - bootstraps that run before the payment-methods one
+//   select every agreements column); payment-methods-bootstrap.ts: its foreign key, by pg_constraint, an orphan printed and the key skipped;
+// billing-profile-bootstrap.ts: ADD COLUMN billing_profiles.auto_charge_on_file; outbox-bootstrap.ts: the five outbox columns and two indexes.
+
+// client
+// components/batch-charge-dialog.tsx (new): BatchChargeDialog({ open, onOpenChange, invoiceIds?, onOpenInvoice? }), useAutoChargeCandidates(enabled) -
+//   a <div>, never a <form>; test ids dialog-batch-charge, checkbox-batch-charge-<id>, button-batch-charge-confirm, text-batch-charge-progress,
+//   batch-charge-state-<id>, text-batch-charge-declined-<id>.
+// components/batch-invoice-dialog.tsx: button-batch-charge-cards in the result view; pages/invoices.tsx: button-charge-cards-on-file (CHARGE_CARD);
+// components/charge-card-dialog.tsx: "(this agreement's card)" and text-charge-agreement-card;
+// pages/customer-detail.tsx: select-agreement-card on the agreement form, text-agreement-card-<id> on the agreement card,
+//   checkbox-<prefix>-auto-charge in BillingProfileFields; AgreementsTab / AgreementForm take accountId.
+```
+
+Verified on PORT=5001 against a COPY of the dev DB (`pestflow_verify`, dropped afterwards) with `PAYMENT_PROVIDER_FAKE_ALLOWED=1`:
+`npm run check` clean; boot 1 printed the seven columns and the foreign key, boot 2 only the serving line with every count unchanged
+by name across the 56 tables; 102 smoke assertions (`smoke42.ps1` 90, `rule42.mts` 12; `sched42.mts` issues a schedule-driven invoice
+through `generateScheduleDrivenInvoice` as the nightly run does): the gates as every role (403 for a technician before the body is
+read), the body refusals (a client amount is 400), the profile flag (a non-boolean 400, stored, audited, no backfill), an invoice issued
+before the flag not offered and one issued after snapshotting it, the agreement pointer (another account's card, an unknown id and a
+removed card 400 with the code; an unchanged save writes no audit row), the agreement's card preselected in charge-options for a
+schedule-driven invoice and NOT for a fee invoice at the same location, an already-open invoice of the agreement becoming eligible, the
+candidates and their total, the confirmation (two queued, two reported with reasons, both captured, PAID, collected by the confirming
+user, audited), a repeated batch key, a paid invoice, a decline and a 3-D Secure demand beside a capture in one batch (SENT after ONE
+attempt, the invoices open, listed again with the decline), a queued charge held back, the worker's caps (never more than the invoice
+can take, never more than confirmed), a stale PROCESSING lock reclaimed and charged once, a card of another account, an event with no
+handler, a throwing job retried with a delay and FAILED at the limit, the card's removal clearing the pointer, the flag turned off, no
+provider (the read says why; the POST is 409), no provider id in any answer or audit row, Vite 200 on five client modules and four
+shared ones. The first boot found one defect, fixed before the second: `agreements.payment_method_id` was added by the payment-methods
+bootstrap, after `backfillExpectedServiceCounts` had already selected every agreements column (a logged error on that one boot) - the
+column moved to the agreement bootstrap, the key stayed. **Not rendered in a browser:** the batch charge dialog and its two buttons, the
+agreement form's card select, the agreement card's Card line, the profile's auto-charge checkbox, the charge dialog's agreement note.
+**Never run against Stripe:** nothing new touches the port - a batch charge is Pass 41's `charge` called by the worker - but the worker
+path itself ran only through the fake provider.
+
+Known limits, on purpose: the profile's instruction is frozen at issue while the agreement's card is read live (naming a card makes
+the agreement's already-open invoices eligible; removing it makes them ineligible again); two different confirmations racing for one
+invoice can both queue it - the second job finds nothing left to pay and reads "Not charged"; a job whose process died between
+writing the payment and asking the provider answers "not settled yet" on its retry (Pass 41's limit: a webhook settles it or the
+office voids it); the worker is one in-process poller per server process (safe across processes by the row lock, not a separate
+service); `outbox_events` rows are kept, never purged; the confirmation itself writes no audit row (each charge writes its own); the
+candidates read resolves each open invoice in turn (a few queries per invoice - fine in the hundreds); 500 invoices per confirmation;
+the nightly billing run still has no overlap guard and charges nothing by itself. Docs versus code, left as found: `server/seed.ts`
+:67 describes the "Card on File" billing profile template as "Recurring auto-charge to a saved card." (the template does not set the
+flag - decision 2d); canon §13's Required fields still list `accountId` and the old status words; V1 §1.4 / §1.8 as the Pass 41
+handoff listed them.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -5132,3 +5250,31 @@ now"):
 Standing rules restated by the owner the same day: build exactly what is asked and put any extra product decision, hidden
 option or vendor-setting override to him as a numbered question first; payment methods are controlled in the Stripe dashboard,
 never hidden or forced in code; technicians will need tap to pay in the field later.
+
+**Owner's decisions of 2026-12-07** (the start of Pass 42, C6.2b - asked on 2026-12-04 as numbered decisions with a recommendation
+each, before any code; his answer: "All as recommended, though I'm not sure what MOTO is" - MOTO was explained in the session: mail
+order / telephone order, a Stripe account feature that lets a card the office keys in for a customer on the phone skip the bank's
+3-D Secure prompt; it matters only to "Process card"):
+
+| # | Decision | Answer |
+|---|---|---|
+| 0 | Scope: split the row again - Pass 42 = C6.2b (the per-agreement card, `autoChargeOnFile`, the batch charge prompt, the outbox worker); C6.2c "Process card"; C6.2d the magic link | **Split; build C6.2b** (branch renamed `feature/phase-6-agreement-card-auto-charge`) |
+| 1a | The card an automatic charge uses: the agreement's, then the billing profile's, then the account default, then none | **Yes** |
+| 1b | The agreement's card applies to schedule-driven and initial-charge invoices (through the billing event) and to a visit invoice only when every line with an amount traces to the same agreement; mixed visits, non-agreement work and fee / adjustment invoices use the profile's card | **Yes** |
+| 1c | The manual Charge card dialog (Pass 41) preselects the agreement's card by the same rule, the picker still free | **Yes** |
+| 1d | A "Card for this agreement" select on the agreement form ("Use the billing profile's card" = none), shown on the agreement card; the profile's card rules (an active card of the account or a 400, cleared when the card is removed); no new permission | **Yes** |
+| 2a | `autoChargeOnFile`: a boolean on the billing profile, default off, a checkbox on the profile form, frozen into the invoice's snapshot at issue; no backfill | **Yes** |
+| 2b | An agreement that names its own card is itself the auto-charge instruction for that agreement's invoices - no second checkbox | **Yes** |
+| 2c | The prompt offers only invoices with auto-charge on (2a or 2b), a resolved card and a balance - not every invoice with a card | **Yes** |
+| 2d | Billing profile templates carrying the flag as a default | **Not now** |
+| 3a | The prompt opens from the Batch Invoice result view after Generate ("Charge N cards on file - $X") | **Yes** |
+| 3b | The nightly billing run stays uncharged (no confirmation moment); the same prompt also opens from "Charge cards on file" on the Invoices screen for every open auto-charge invoice | **Yes** |
+| 3c | The list: invoice, customer / location, the card (and when it is the agreement's), the amount = the balance exactly, never more, not editable; a checkbox per row, all checked | **Yes** (as built the amount is what the invoice can still take - the balance less any pending payment already applied) |
+| 3d | A decline does not stop the rest; the invoice stays open with its FAILED row and is listed next time as "declined <date>", unchecked | **Yes** |
+| 3e | Who: `CHARGE_CARD`, no new permission | **Yes** |
+| 4a | Build the outbox worker now; the confirmation enqueues one job per invoice and returns, the dialog polls progress | **Yes** |
+| 4b | A decline or a 3-D Secure demand is final and never retried; only a job that failed before an answer is retried (up to 5 times, with a growing delay); a retry can never charge twice | **Yes** |
+| 4c | An overlap guard on the nightly billing run | **Leave it** |
+| 5 | "Process card" (asked early; its own pass, C6.2c): the Payment Element on a server-created on-session PaymentIntent; "also save this card on file" offered, unchecked; `CHARGE_CARD`; MOTO not pursued yet | **As recommended** - re-confirm at the start of that pass (the owner had not met the term MOTO) |
+| 6 | The magic link (asked early; its own pass, C6.2d): support and above create it from the invoice modal; 30 days or until paid, revocable; the page shows the company, invoice number, balance and PDF; full balance only; a required `APP_BASE_URL`; rate limiting on the public routes; the token hashed | **As recommended** - re-confirm at the start of that pass |
+| 7 | Partial refunds | **Later**, a small pass of their own after C6.2d (C6.2e) |

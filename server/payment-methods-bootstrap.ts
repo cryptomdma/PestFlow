@@ -211,6 +211,27 @@ export async function bootstrapPaymentMethods(): Promise<void> {
   }
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_events_provider_event_uidx ON payment_provider_events (provider, event_id)`);
 
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; FB-023): the foreign key of the
+  // agreement's own card. The COLUMN is added by agreement-bootstrap.ts (it
+  // owns the table, and bootstraps that run before this one select every
+  // agreements column); the key waits for payment_methods, created above -
+  // "any key on the column" by the catalog, under the name db:push derives,
+  // an orphan printed and the key skipped (Pass 39's guard).
+  if ((await columnExists("agreements", "payment_method_id")) && !(await foreignKeyExists("agreements", "payment_method_id"))) {
+    const orphans = await db.execute(sql`
+      SELECT count(*)::int AS n FROM agreements a
+      WHERE a.payment_method_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payment_methods pm WHERE pm.id = a.payment_method_id)
+    `);
+    const n = Number((orphans.rows[0] as { n: number } | undefined)?.n ?? 0);
+    if (n > 0) {
+      console.warn(`[payment-methods-bootstrap] NOT adding agreements_payment_method_id_payment_methods_id_fk: ${n} agreements row(s) name a payment_methods row that does not exist - fix them by hand and restart`);
+    } else {
+      await db.execute(sql`ALTER TABLE agreements ADD CONSTRAINT agreements_payment_method_id_payment_methods_id_fk FOREIGN KEY (payment_method_id) REFERENCES payment_methods (id)`);
+      console.log("[payment-methods-bootstrap] added foreign key agreements_payment_method_id_payment_methods_id_fk (agreements.payment_method_id -> payment_methods.id)");
+    }
+  }
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS agreements_payment_method_id_idx ON agreements (payment_method_id)`);
+
   const keyProblem = describeCredentialsKeyProblem();
   if (keyProblem) {
     console.warn(`[payment-methods-bootstrap] ${PAYMENT_CREDENTIALS_KEY_ENV} is ${keyProblem}: Settings -> Payments cannot store a provider key until it is set in .env (PROJECT_MAP.md) and the server restarted`);

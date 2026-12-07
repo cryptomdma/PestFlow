@@ -5,12 +5,15 @@ export type OutboxPort = "payments" | "accounting" | "crm" | "inventory";
 
 // Call inside the same db.transaction() as the domain change it's recording
 // a side effect for, so the event can never be written without the change
-// that caused it (or vice versa). A worker to drain PENDING rows isn't
-// built yet - see PLAN_BILLING_V1.md §0.4 - so nothing enqueued here is
-// processed until that worker exists.
+// that caused it (or vice versa). The worker that drains PENDING rows is
+// server/jobs/outbox-worker.ts (Pass 42, PLAN_ROADMAP_V2.md C6.2b); an event
+// whose port + eventType has no handler registered there is marked FAILED.
+//   idempotencyKey  the producer's key - unique per org, so the same key can
+//                   never enqueue twice (a second insert throws 23505)
+//   batchKey        groups the events one request enqueued
 export async function recordOutboxEvent(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  input: { orgId: string; port: OutboxPort; eventType: string; payload: unknown },
+  input: { orgId: string; port: OutboxPort; eventType: string; payload: unknown; idempotencyKey?: string | null; batchKey?: string | null },
 ): Promise<OutboxEvent> {
   const [event] = await tx
     .insert(outboxEvents)
@@ -19,6 +22,8 @@ export async function recordOutboxEvent(
       port: input.port,
       eventType: input.eventType,
       payload: input.payload,
+      idempotencyKey: input.idempotencyKey ?? null,
+      batchKey: input.batchKey ?? null,
     })
     .returning();
 

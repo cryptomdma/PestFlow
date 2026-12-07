@@ -17,6 +17,7 @@ import { bootstrapOrganizations } from "./org-bootstrap";
 import { bootstrapTenancy } from "./tenancy-bootstrap";
 import { bootstrapMoney } from "./money-bootstrap";
 import { bootstrapOutbox } from "./outbox-bootstrap";
+import { startOutboxWorker } from "./jobs/outbox-worker";
 import { bootstrapBillingProfiles } from "./billing-profile-bootstrap";
 import { bootstrapPaymentMethods } from "./payment-methods-bootstrap";
 import { backfillExpectedServiceCounts } from "./production-value-backfill";
@@ -147,6 +148,9 @@ app.use((req, res, next) => {
   await bootstrapPaymentMethods().catch((e) => console.error("Payment methods bootstrap error:", e));
   await bootstrapCanonicalNotes().catch((e) => console.error("Note bootstrap error:", e));
   scheduleBillingRun();
+  // Pass 42 (C6.2b): the outbox worker - drains outbox_events (the batch card
+  // charge's jobs) every few seconds; silent unless an event fails for good.
+  startOutboxWorker();
   await registerRoutes(httpServer, app);
 
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {

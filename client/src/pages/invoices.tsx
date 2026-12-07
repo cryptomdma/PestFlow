@@ -22,6 +22,7 @@ import { can, PERMISSIONS } from "@shared/permissions";
 import { InvoiceDetailDialog } from "@/components/invoice-detail-dialog";
 import { InvoiceStatusBadge, InvoiceStatusIcon, isInvoiceOverdue } from "@/components/invoice-status-badge";
 import { BatchInvoiceDialog } from "@/components/batch-invoice-dialog";
+import { BatchChargeDialog } from "@/components/batch-charge-dialog";
 import { DraftInvoiceForVisitDialog } from "@/components/draft-invoice-for-visit-dialog";
 import {
   Search,
@@ -32,6 +33,7 @@ import {
   Clock,
   AlertCircle,
   ReceiptText,
+  CreditCard,
 } from "lucide-react";
 import type { Customer, Invoice, Location, ServiceRecord, ServiceType } from "@shared/schema";
 
@@ -119,7 +121,9 @@ export default function Invoices() {
   const canInvoice = can(user?.role ?? "", PERMISSIONS.GENERATE_INVOICE);
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
+  const canChargeCard = can(user?.role ?? "", PERMISSIONS.CHARGE_CARD);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [chargeOpen, setChargeOpen] = useState(false);
   const [draftOpen, setDraftOpen] = useState(false);
   const searchString = useSearch();
   const [, navigate] = useLocation();
@@ -155,14 +159,26 @@ export default function Invoices() {
   // of the Open figure until the payments behind it are confirmed.
   const totalPendingAppliedCents = filtered.filter((i) => isInvoiceIssued(i.status)).reduce((s, i) => s + i.pendingAppliedCents, 0);
 
-  const actions = canInvoice ? (
+  // Pass 42 (C6.2b; B19): "Charge cards on file" - the confirmation prompt for
+  // every open invoice with auto-charge on, which is how the nightly billing
+  // run's invoices (issued with no confirmation moment) get charged.
+  const actions = canInvoice || canChargeCard ? (
     <div className="flex items-center gap-2 flex-wrap">
-      <Button variant="outline" onClick={() => setDraftOpen(true)} data-testid="button-draft-invoice-for-visit">
-        <FilePlus className="h-4 w-4 mr-2" /> Draft invoice for a visit
-      </Button>
-      <Button onClick={() => setBatchOpen(true)} data-testid="button-batch-invoice">
-        <FileStack className="h-4 w-4 mr-2" /> Batch Invoice
-      </Button>
+      {canChargeCard ? (
+        <Button variant="outline" onClick={() => setChargeOpen(true)} data-testid="button-charge-cards-on-file">
+          <CreditCard className="h-4 w-4 mr-2" /> Charge cards on file
+        </Button>
+      ) : null}
+      {canInvoice ? (
+        <>
+          <Button variant="outline" onClick={() => setDraftOpen(true)} data-testid="button-draft-invoice-for-visit">
+            <FilePlus className="h-4 w-4 mr-2" /> Draft invoice for a visit
+          </Button>
+          <Button onClick={() => setBatchOpen(true)} data-testid="button-batch-invoice">
+            <FileStack className="h-4 w-4 mr-2" /> Batch Invoice
+          </Button>
+        </>
+      ) : null}
     </div>
   ) : null;
 
@@ -322,6 +338,7 @@ export default function Invoices() {
       {/* Both stay mounted under the invoice modal: a result row or a new
           draft opens the modal on top, and the batch's result list survives. */}
       <BatchInvoiceDialog open={batchOpen} onOpenChange={setBatchOpen} onOpenInvoice={openInvoice} />
+      {canChargeCard ? <BatchChargeDialog open={chargeOpen} onOpenChange={setChargeOpen} onOpenInvoice={openInvoice} /> : null}
       <DraftInvoiceForVisitDialog open={draftOpen} onOpenChange={setDraftOpen} onCreated={(invoice) => openInvoice(invoice.id)} />
     </div>
   );

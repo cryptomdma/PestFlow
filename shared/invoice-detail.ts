@@ -159,6 +159,8 @@ export interface BillingProfileSnapshotView {
   billingAddress: string | null;
   billTo: InvoiceBillToSnapshot | null;
   serviceLocation: InvoiceServiceLocationSnapshot | null;
+  /** Pass 42 (C6.2b): the profile's auto-charge instruction as it stood at issue; false on a snapshot written before it (or with no profile). */
+  autoChargeOnFile: boolean;
 }
 
 export function readBillingProfileSnapshot(value: unknown): BillingProfileSnapshotView | null {
@@ -172,6 +174,7 @@ export function readBillingProfileSnapshot(value: unknown): BillingProfileSnapsh
     billingAddress: asString(value.billingAddress),
     billTo: readBillTo(value.billTo),
     serviceLocation: readServiceLocation(value.serviceLocation),
+    autoChargeOnFile: value.autoChargeOnFile === true,
   };
 }
 

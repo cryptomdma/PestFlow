@@ -32,6 +32,7 @@ import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews, invalidateBillingProfileViews } from "@/lib/invalidate-audit-views";
 import { PaymentMethodSelect, PaymentMethodsBlock, useAccountPaymentMethods } from "@/components/payment-methods-block";
 import { describeStoredPaymentMethod, describeStoredPaymentMethodShort, type StoredPaymentMethodSummary } from "@shared/payment-methods";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   BILLING_TYPES,
   INVOICE_TERMS,
@@ -135,9 +136,11 @@ interface BillingProfileFormState {
   billingName: string;
   billingAddress: string;
   defaultPaymentMethodId: string;
+  /** Pass 42 (C6.2b; B19): the standing instruction to charge this profile's card for its invoices - offered by the batch charge prompt, never charged without that confirmation. */
+  autoChargeOnFile: boolean;
 }
 
-const EMPTY_BILLING_PROFILE_FORM: BillingProfileFormState = { label: "", billingType: "invoice_terms", invoiceTerms: "", billingName: "", billingAddress: "", defaultPaymentMethodId: "" };
+const EMPTY_BILLING_PROFILE_FORM: BillingProfileFormState = { label: "", billingType: "invoice_terms", invoiceTerms: "", billingName: "", billingAddress: "", defaultPaymentMethodId: "", autoChargeOnFile: false };
 
 function billingProfileFormFrom(profile: BillingProfile | null | undefined): BillingProfileFormState {
   if (!profile) return EMPTY_BILLING_PROFILE_FORM;
@@ -148,6 +151,7 @@ function billingProfileFormFrom(profile: BillingProfile | null | undefined): Bil
     billingName: profile.billingName ?? "",
     billingAddress: profile.billingAddress ?? "",
     defaultPaymentMethodId: profile.defaultPaymentMethodId ?? "",
+    autoChargeOnFile: profile.autoChargeOnFile === true,
   };
 }
 
@@ -161,6 +165,7 @@ function billingProfileFormFromTemplate(template: BillingProfileTemplate | null 
     billingName: "",
     billingAddress: "",
     defaultPaymentMethodId: "",
+    autoChargeOnFile: false,
   };
 }
 
@@ -188,6 +193,7 @@ function billingProfilePayload(form: BillingProfileFormState) {
     billingName: form.billingName.trim() || null,
     billingAddress: form.billingAddress.trim() || null,
     defaultPaymentMethodId: form.defaultPaymentMethodId || null,
+    autoChargeOnFile: form.autoChargeOnFile,
   };
 }
 
@@ -198,7 +204,8 @@ function billingProfileFormChanged(form: BillingProfileFormState, profile: Billi
     || (next.invoiceTerms ?? null) !== (profile.invoiceTerms ?? null)
     || (next.billingName ?? null) !== (profile.billingName ?? null)
     || (next.billingAddress ?? null) !== (profile.billingAddress ?? null)
-    || (next.defaultPaymentMethodId ?? null) !== (profile.defaultPaymentMethodId ?? null);
+    || (next.defaultPaymentMethodId ?? null) !== (profile.defaultPaymentMethodId ?? null)
+    || next.autoChargeOnFile !== (profile.autoChargeOnFile === true);
 }
 
 /** The account's active default among its profiles: isDefault first, else the first account-level row (the resolver's order). */
@@ -268,6 +275,22 @@ function BillingProfileFields({
       {paymentMethods && paymentMethods.some((method) => method.status === "active") && (
         <PaymentMethodSelect value={form.defaultPaymentMethodId} onChange={(next) => onChange({ ...form, defaultPaymentMethodId: next })} methods={paymentMethods} idPrefix={idPrefix} />
       )}
+      {/* Pass 42 (C6.2b; B19): the profile's auto-charge instruction. It only makes this profile's invoices eligible for "Charge cards on file" - nothing is charged without that confirmation. */}
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id={`${idPrefix}-auto-charge`}
+          data-testid={`checkbox-${idPrefix}-auto-charge`}
+          className="mt-0.5"
+          checked={form.autoChargeOnFile}
+          onCheckedChange={(checked) => onChange({ ...form, autoChargeOnFile: checked === true })}
+        />
+        <Label htmlFor={`${idPrefix}-auto-charge`} className="space-y-0.5 font-normal">
+          <span className="block font-medium text-foreground">Auto-charge the card on file</span>
+          <span className="block text-xs text-muted-foreground">
+            Invoices issued from now on are listed under "Charge cards on file" (the Invoices screen and after a batch) and charged when the office confirms the list. Invoices already issued are not affected.
+          </span>
+        </Label>
+      </div>
       {form.billingType === "card" && !paymentMethods && (
         <p className="text-xs text-muted-foreground" data-testid={`text-${idPrefix}-capture-note`}>
           Cards on file belong to the account and are added from Edit Location once the location exists.
@@ -615,6 +638,8 @@ function buildAgreementFormState(agreement?: Agreement | null, template?: Agreem
     // Pass 12: sale credit. Never from the template; the form fills the
     // session user in on a new agreement (see AgreementForm).
     soldByUserId: agreement?.soldByUserId ?? "",
+    // Pass 42 (FB-023): the agreement's own card; "" = the billing profile's card. Never from the template.
+    paymentMethodId: agreement?.paymentMethodId ?? "",
     price: agreement?.priceCents != null
       ? centsToDollarString(agreement.priceCents)
       : template?.defaultPriceCents != null
@@ -1961,6 +1986,7 @@ function LocationNotesPanel({
 function AgreementForm({
   customerId,
   locationId,
+  accountId,
   agreement,
   appointments,
   onClose,
@@ -1968,6 +1994,8 @@ function AgreementForm({
 }: {
   customerId: string;
   locationId: string;
+  /** Pass 42 (FB-023): the location's account, whose cards on file the agreement may name. */
+  accountId: string;
   agreement?: Agreement | null;
   appointments?: Appointment[];
   onClose: () => void;
@@ -1995,6 +2023,9 @@ function AgreementForm({
   const { user: sessionUser } = useAuth();
   const canAssignSaleCredit = can(sessionUser?.role ?? "", PERMISSIONS.ASSIGN_SALE_CREDIT);
   const { data: users } = useQuery<UserSummary[]>({ queryKey: ["/api/users"] });
+  // Pass 42 (FB-023): the account's active cards for "Card for this agreement".
+  const { data: accountPaymentMethods } = useAccountPaymentMethods(accountId || null);
+  const activeAccountCards = useMemo(() => (accountPaymentMethods ?? []).filter((method) => method.status === "active"), [accountPaymentMethods]);
   const selectableBillingPlans = useMemo(
     () => (billingPlans ?? []).filter((plan) => plan.isActive || plan.id === currentAgreement?.billingPlanId),
     [billingPlans, currentAgreement?.billingPlanId],
@@ -2072,6 +2103,7 @@ function AgreementForm({
         contractSignedAt: prev.contractSignedAt,
         notes: prev.notes,
         soldByUserId: prev.soldByUserId,
+        paymentMethodId: prev.paymentMethodId,
       };
     });
   };
@@ -2123,6 +2155,8 @@ function AgreementForm({
     nextServiceDate: data.nextServiceDate,
     billingPlanId: data.billingPlanId,
     soldByUserId: data.soldByUserId || null,
+    // A card removed since the form opened is not sent (the server cleared the pointer with the removal).
+    paymentMethodId: data.paymentMethodId && activeAccountCards.some((method) => method.id === data.paymentMethodId) ? data.paymentMethodId : null,
     priceCents: dollarsToCents(data.price),
     ...initialChargeFieldsFrom(data.initialCharge),
     recurrenceUnit: data.recurrenceUnit,
@@ -2412,6 +2446,28 @@ function AgreementForm({
             </p>
           )
         )}
+      </div>
+      {/* Pass 42 (C6.2b; FB-023): the agreement's own card - the pointer only. Bill To still comes from the location's billing profile. */}
+      <div className="space-y-1.5">
+        <Label htmlFor="agreement-card">Card for this agreement</Label>
+        <Select
+          value={form.paymentMethodId && activeAccountCards.some((method) => method.id === form.paymentMethodId) ? form.paymentMethodId : "PROFILE"}
+          onValueChange={(value) => setForm((prev) => ({ ...prev, paymentMethodId: value === "PROFILE" ? "" : value }))}
+          disabled={!activeAccountCards.length}
+        >
+          <SelectTrigger id="agreement-card" data-testid="select-agreement-card"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="PROFILE">Use the billing profile's card</SelectItem>
+            {activeAccountCards.map((method) => (
+              <SelectItem key={method.id} value={method.id}>{describeStoredPaymentMethod(method)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground" data-testid="text-agreement-card-hint">
+          {activeAccountCards.length
+            ? "Pick a card to charge this agreement's invoices to it, ahead of the billing profile's card. Its invoices are then listed under \"Charge cards on file\" and charged when the office confirms the list. Invoices stay addressed to the location's Bill To."
+            : "This account has no card on file. Add one from Edit Location to charge this agreement to its own card."}
+        </p>
       </div>
       <div className="space-y-1">
         <h3 className="text-sm font-semibold">Sale</h3>
@@ -2781,12 +2837,17 @@ function CancelAgreementDialog({
 function AgreementsTab({
   customerId,
   locationId,
+  accountId,
   appointments,
 }: {
   customerId: string;
   locationId: string;
+  /** Pass 42 (FB-023): the location's account - the agreement's card is one of its cards on file. */
+  accountId: string;
   appointments?: Appointment[];
 }) {
+  const { data: accountPaymentMethods } = useAccountPaymentMethods(accountId || null);
+  const cardById = useMemo(() => new Map((accountPaymentMethods ?? []).map((method) => [method.id, method])), [accountPaymentMethods]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingAgreement, setEditingAgreement] = useState<Agreement | null>(null);
   const [cancellingAgreement, setCancellingAgreement] = useState<Agreement | null>(null);
@@ -2875,7 +2936,7 @@ function AgreementsTab({
             <DialogHeader>
               <DialogTitle>{editingAgreement ? "Edit Agreement" : "Create Agreement"}</DialogTitle>
             </DialogHeader>
-            <AgreementForm customerId={customerId} locationId={locationId} agreement={editingAgreement} appointments={appointments} onClose={() => closeDialog(false)} onCreated={setInitialChargeDue} />
+            <AgreementForm customerId={customerId} locationId={locationId} accountId={accountId} agreement={editingAgreement} appointments={appointments} onClose={() => closeDialog(false)} onCreated={setInitialChargeDue} />
           </DialogContent>
         </Dialog>
         <CancelAgreementDialog
@@ -2991,6 +3052,13 @@ function AgreementsTab({
                           : "Not recorded"}
                       </p>
                     </div>
+                    {/* Pass 42 (FB-023): the agreement's own card, shown only when one is named. */}
+                    {agreement.paymentMethodId && cardById.get(agreement.paymentMethodId) && (
+                      <div>
+                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Card</p>
+                        <p className="mt-1" data-testid={`text-agreement-card-${agreement.id}`}>{describeStoredPaymentMethod(cardById.get(agreement.paymentMethodId))}</p>
+                      </div>
+                    )}
                   </div>
                   {agreement.status === "CANCELLED" ? (
                     <div className="rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground">
@@ -4797,7 +4865,7 @@ export default function CustomerDetail() {
           </TabsContent>
 
           <TabsContent value="agreements" className="mt-4 space-y-3">
-            <AgreementsTab customerId={customerId} locationId={activeLocationId} appointments={locationAppts} />
+            <AgreementsTab customerId={customerId} locationId={activeLocationId} accountId={activeLocation?.accountId ?? compat?.account?.id ?? ""} appointments={locationAppts} />
           </TabsContent>
 
           <TabsContent value="services" className="mt-4 space-y-3">

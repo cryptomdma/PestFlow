@@ -83,6 +83,7 @@ import {
   FAKE_PAYMENT_PROVIDER,
   PAYMENT_METHOD_ERROR_CODES,
   PAYMENT_PROVIDER_ERROR_CODES,
+  describeStoredPaymentMethod,
   describeStoredPaymentMethodShort,
   normalizeCardholderName,
   pickDefaultPaymentMethod,
@@ -362,6 +363,24 @@ import {
   type LocationCardOnFileDetails,
   type PaymentChargeErrorCode,
 } from "@shared/payment-charges";
+import {
+  AGREEMENT_PAYMENT_METHOD_UNKNOWN,
+  CHARGE_INVOICE_EVENT_TYPE,
+  resolveInvoiceAgreementId,
+  type AutoChargeCandidate,
+  type AutoChargeCandidates,
+  type BatchChargeEnqueueResult,
+  type BatchChargeInput,
+  type BatchChargeItem,
+  type BatchChargeItemState,
+  type BatchChargeProgress,
+  type ChargeCardSource,
+  type ChargeInvoiceJobPayload,
+  type ChargeInvoiceJobResult,
+} from "@shared/auto-charge";
+import { outboxEvents } from "@shared/schema";
+import { readBillingProfileSnapshot } from "@shared/invoice-detail";
+import { recordOutboxEvent } from "./integrations/outbox/index";
 import {
   INVOICE_ON_FINALIZE_SETTING_KEY,
   normalizeInvoiceOnFinalizeMode,
@@ -653,7 +672,10 @@ const REVERT_ENTITY_STRIPPED_FIELDS: Record<RevertableAuditEntityType, string[]>
   billing_profile: ["accountId", "cardOnFileToken", "achToken", "lastFour", "defaultPaymentMethodId"],
   billing_profile_template: [],
   agreement_template: [],
-  agreement: ["customerId", "locationId", "soldBy", "billingPlanSnapshot", "nextBillingDate", "contractUploadedAt", "expectedServiceCount"],
+  // Pass 42 (C6.2b): the agreement's card pointer is managed by the form and
+  // cleared inside a card's removal, never by a History replay (the profile
+  // pointer's rule); paymentMethod is the snapshot's label for it.
+  agreement: ["customerId", "locationId", "soldBy", "billingPlanSnapshot", "nextBillingDate", "contractUploadedAt", "expectedServiceCount", "paymentMethodId", "paymentMethod"],
 };
 // jsonb turned these Dates into ISO strings; the write path (and the route's
 // zod) wants Dates back.
@@ -1306,6 +1328,18 @@ export class PaymentChargeError extends Error {
   }
 }
 
+// Pass 42 (C6.2b; FB-023): an agreement write naming a card that is not an
+// ACTIVE card of the agreement location's account. The route answers 400
+// { code, message }.
+export class AgreementPaymentMethodError extends Error {
+  readonly status = 400;
+  readonly code = AGREEMENT_PAYMENT_METHOD_UNKNOWN;
+  constructor(message: string) {
+    super(message);
+    this.name = "AgreementPaymentMethodError";
+  }
+}
+
 /** The org a payment provider account row belongs to - the webhook route's only unscoped read (the request carries no session). */
 export async function findPaymentProviderAccountOrgId(providerAccountId: string): Promise<string | null> {
   const [row] = await db.select({ orgId: paymentProviderAccounts.orgId }).from(paymentProviderAccounts).where(eq(paymentProviderAccounts.id, providerAccountId));
@@ -1899,6 +1933,12 @@ export interface IStorage {
   // a provider id.
   getInvoiceChargeOptions(invoiceId: string): Promise<InvoiceChargeOptions | undefined>;
   chargeInvoiceWithStoredCard(invoiceId: string, input: ChargeInvoiceInput, actor?: AuditActor | null): Promise<ChargeInvoiceResult>;
+  // Pass 42 (C6.2b): the batch card charge - the candidates, the confirmation
+  // that enqueues the jobs, its progress, and the worker's handler.
+  getAutoChargeCandidates(): Promise<AutoChargeCandidates>;
+  enqueueBatchCharge(input: BatchChargeInput, actor?: AuditActor | null): Promise<BatchChargeEnqueueResult>;
+  getBatchChargeProgress(batchKey: string): Promise<BatchChargeProgress | undefined>;
+  runChargeInvoiceJob(eventId: string, payload: ChargeInvoiceJobPayload): Promise<ChargeInvoiceJobResult>;
   /** Verify and process one webhook delivery for this org's provider account; a redelivered event answers `duplicate`. */
   handlePaymentProviderWebhook(providerAccountId: string, rawBody: Buffer, signature: string): Promise<{ outcome: string; duplicate: boolean }>;
   getLocationCardOnFile(locationId: string): Promise<LocationCardOnFile | undefined>;
@@ -2532,7 +2572,33 @@ export class DatabaseStorage implements IStorage {
   // (Pass 12's { soldByUserId, soldBy } shape, now inside the one row an
   // agreement write produces).
   private async agreementAuditSnapshotTx(reader: Pick<typeof db, "select">, agreement: Agreement) {
-    return { ...agreement, soldBy: await this.describeUserTx(reader, agreement.soldByUserId) };
+    // Pass 42: the agreement's card named as the office reads it, beside the
+    // id (display fields only - never a provider id).
+    let paymentMethod: string | null = null;
+    if (agreement.paymentMethodId) {
+      const [card] = await reader.select().from(paymentMethods).where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, agreement.paymentMethodId)));
+      paymentMethod = card ? describeStoredPaymentMethod(summarizeStoredPaymentMethod(card)) : null;
+    }
+    return { ...agreement, soldBy: await this.describeUserTx(reader, agreement.soldByUserId), paymentMethod };
+  }
+
+  // Pass 42 (C6.2b; FB-023): the agreement's card pointer names an ACTIVE
+  // card of the agreement location's account - the billing profile pointer's
+  // rule (assertBillingProfileRulesTx), refused before the foreign key could
+  // make an unknown id a 500 and before an agreement could charge a card its
+  // customer never gave.
+  private async assertAgreementPaymentMethodTx(reader: DbReader, locationId: string, paymentMethodId: string | null | undefined): Promise<void> {
+    if (!paymentMethodId) {
+      return;
+    }
+    const [location] = await reader.select({ accountId: locations.accountId }).from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, locationId)));
+    const [method] = await reader
+      .select({ accountId: paymentMethods.accountId, status: paymentMethods.status })
+      .from(paymentMethods)
+      .where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, paymentMethodId)));
+    if (!location?.accountId || !method || method.accountId !== location.accountId || method.status !== "active") {
+      throw new AgreementPaymentMethodError("The card is not an active card on file for this agreement's account");
+    }
   }
 
   // Every audit row for one entity, newest first. `createdAt` defaults to
@@ -2959,6 +3025,7 @@ export class DatabaseStorage implements IStorage {
       cancellationOverrideByLabel: data.cancellationOverrideByLabel?.trim() || null,
       cancellationOverrideAt: data.cancellationOverrideAt ?? null,
       soldByUserId: data.soldByUserId || null,
+      paymentMethodId: data.paymentMethodId || null,
       createdByUserId: actor?.userId || data.createdByUserId || null,
       updatedByUserId: actor?.userId || data.updatedByUserId || null,
     };
@@ -2979,6 +3046,7 @@ export class DatabaseStorage implements IStorage {
     if (data.billingPlanId !== undefined) payload.billingPlanId = requireBillingPlanId(data.billingPlanId);
     if (data.billingPlanSnapshot !== undefined) payload.billingPlanSnapshot = data.billingPlanSnapshot ?? null;
     if (data.soldByUserId !== undefined) payload.soldByUserId = data.soldByUserId || null;
+    if (data.paymentMethodId !== undefined) payload.paymentMethodId = data.paymentMethodId || null;
     if (data.initialAppointmentId !== undefined) payload.initialAppointmentId = data.initialAppointmentId || null;
     if (data.startDateSource !== undefined) payload.startDateSource = data.startDateSource || "MANUAL";
     if (data.agreementType !== undefined) payload.agreementType = data.agreementType?.trim() || null;
@@ -3652,6 +3720,8 @@ export class DatabaseStorage implements IStorage {
       // a caller naming someone else (or null, "not recorded") has already
       // passed the route's ASSIGN_SALE_CREDIT gate. Never from the template.
       soldByUserId: agreementData.soldByUserId !== undefined ? agreementData.soldByUserId || null : input.actor?.userId || null,
+      // Pass 42 (FB-023): the agreement's own card - never from the template.
+      paymentMethodId: agreementData.paymentMethodId || null,
       createdByUserId: input.actor?.userId || null,
       updatedByUserId: input.actor?.userId || null,
     };
@@ -5238,6 +5308,18 @@ export class DatabaseStorage implements IStorage {
         .where(and(eq(billingProfiles.orgId, this.orgId), eq(billingProfiles.defaultPaymentMethodId, row.id)));
       for (const profile of pointingProfiles) {
         await this.setBillingProfilePaymentMethodTx(tx, profile.id, row.accountId, null, actor);
+      }
+      // Pass 42 (FB-023): an agreement pointing at the card falls back to the
+      // billing profile's card - each agreement's own audit row says so.
+      const pointingAgreements = await tx.select().from(agreements).where(and(eq(agreements.orgId, this.orgId), eq(agreements.paymentMethodId, row.id)));
+      for (const before of pointingAgreements) {
+        const beforeSnapshot = await this.agreementAuditSnapshotTx(tx, before);
+        const [after] = await tx
+          .update(agreements)
+          .set({ paymentMethodId: null, updatedAt: now })
+          .where(and(eq(agreements.orgId, this.orgId), eq(agreements.id, before.id)))
+          .returning();
+        await this.auditChangeTx(tx, "agreement", before.id, beforeSnapshot, await this.agreementAuditSnapshotTx(tx, after), actor);
       }
 
       if (row.isDefault) {
@@ -7368,6 +7450,7 @@ export class DatabaseStorage implements IStorage {
       const payload = this.normalizeAgreementInsert(data, actor);
       await this.assertOrgUserTx(tx, payload.soldByUserId, "Sold-by user");
       await this.assertActiveAgreementTypeTx(tx, payload.agreementType);
+      await this.assertAgreementPaymentMethodTx(tx, payload.locationId, payload.paymentMethodId);
       const [createdAgreement] = await tx.insert(agreements).values({ ...payload, orgId: this.orgId }).returning();
 
       let finalAgreement = createdAgreement;
@@ -7410,6 +7493,11 @@ export class DatabaseStorage implements IStorage {
       }
       if (payload.agreementType !== undefined && payload.agreementType !== existingAgreement.agreementType) {
         await this.assertActiveAgreementTypeTx(tx, payload.agreementType);
+      }
+      // Pass 42: checked only when the pointer MOVES - the form sends the
+      // whole row, and a card removed since clears the pointer itself.
+      if (payload.paymentMethodId && payload.paymentMethodId !== existingAgreement.paymentMethodId) {
+        await this.assertAgreementPaymentMethodTx(tx, existingAgreement.locationId, payload.paymentMethodId);
       }
       const [updatedAgreement] = await tx.update(agreements).set({ ...payload, updatedAt: new Date() }).where(and(eq(agreements.orgId, this.orgId), eq(agreements.id, id))).returning();
       if (!updatedAgreement) {
@@ -12264,6 +12352,9 @@ export class DatabaseStorage implements IStorage {
         invoiceTerms: resolvedProfile?.invoiceTerms ?? null,
         billingName: resolvedProfile?.billingName ?? null,
         billingAddress: resolvedProfile?.billingAddress ?? null,
+        // Pass 42 (C6.2b): the profile's auto-charge instruction, frozen with
+        // the terms - what the batch charge prompt reads for this invoice.
+        autoChargeOnFile: resolvedProfile?.autoChargeOnFile === true,
         billTo: parties.billTo,
         serviceLocation: parties.serviceLocation,
         snapshottedAt: new Date().toISOString(),
@@ -14212,22 +14303,78 @@ export class DatabaseStorage implements IStorage {
   private async readInvoiceChargeContextTx(
     reader: DbReader,
     invoice: Invoice,
-  ): Promise<{ location: Location | null; accountId: string | null; cards: StoredPaymentMethod[]; resolved: StoredPaymentMethod | null }> {
+  ): Promise<{
+    location: Location | null;
+    accountId: string | null;
+    cards: StoredPaymentMethod[];
+    resolved: StoredPaymentMethod | null;
+    /** Where `resolved` came from (Pass 42); null when no card resolved. */
+    source: ChargeCardSource | null;
+    /** The agreement whose card `resolved` is (source "agreement"). */
+    agreement: Agreement | null;
+    /** Pass 42: the invoice is eligible for the batch charge prompt - its agreement names a card, or its profile had auto-charge on at issue. */
+    autoCharge: boolean;
+  }> {
+    const none = { cards: [] as StoredPaymentMethod[], resolved: null, source: null, agreement: null, autoCharge: false };
     if (!invoice.locationId) {
-      return { location: null, accountId: null, cards: [], resolved: null };
+      return { location: null, accountId: null, ...none };
     }
     const [location] = await reader.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, invoice.locationId)));
     if (!location?.accountId) {
-      return { location: location ?? null, accountId: null, cards: [], resolved: null };
+      return { location: location ?? null, accountId: null, ...none };
     }
     const cards = await this.listActivePaymentMethodsTx(reader, location.accountId);
+    // Pass 42 (C6.2b; FB-023), the owner's order: the agreement's card first -
+    // when the whole invoice is that one agreement's (resolveInvoiceAgreementTx)
+    // and the card it names is still an active card of this account. Naming a
+    // card on the agreement is itself the auto-charge instruction.
+    const agreement = await this.resolveInvoiceAgreementTx(reader, invoice);
+    const agreementCard = agreement?.paymentMethodId ? cards.find((card) => card.id === agreement.paymentMethodId) ?? null : null;
+    if (agreement && agreementCard) {
+      return { location, accountId: location.accountId, cards, resolved: agreementCard, source: "agreement", agreement, autoCharge: true };
+    }
     const profile = await this.resolveBillingProfileForLocationTx(reader, location);
-    // The profile's card, else the account's default. A location with no billing
+    // Then the profile's card, else the account's default. A location with no billing
     // profile at all still charges its account's default card (the cards belong
     // to the account; resolveProfilePaymentMethod answers none without a profile).
     const summaries = cards.map(summarizeStoredPaymentMethod);
     const resolvedSummary = resolveProfilePaymentMethod(profile ?? null, summaries) ?? pickDefaultPaymentMethod(summaries);
-    return { location, accountId: location.accountId, cards, resolved: cards.find((card) => card.id === resolvedSummary?.id) ?? null };
+    const resolved = cards.find((card) => card.id === resolvedSummary?.id) ?? null;
+    const source: ChargeCardSource | null = !resolved ? null : profile?.defaultPaymentMethodId === resolved.id ? "profile" : "account_default";
+    // The profile's instruction as it stood when the invoice was issued.
+    const autoCharge = readBillingProfileSnapshot(invoice.billingProfileSnapshot)?.autoChargeOnFile === true;
+    return { location, accountId: location.accountId, cards, resolved, source, agreement: null, autoCharge };
+  }
+
+  // Pass 42, decision 1b: the ONE agreement an invoice belongs to, or null.
+  // The rule is shared/auto-charge.ts resolveInvoiceAgreementId - every line
+  // with an amount traces to the same agreement, through its service or
+  // through the invoice's billing event (the nightly run's charge, an initial
+  // charge issued up front, a down payment riding a visit).
+  private async resolveInvoiceAgreementTx(reader: DbReader, invoice: Invoice): Promise<Agreement | null> {
+    const lines = await reader
+      .select({ serviceId: invoiceLineItems.serviceId, amountCents: invoiceLineItems.amountCents })
+      .from(invoiceLineItems)
+      .where(and(eq(invoiceLineItems.orgId, this.orgId), eq(invoiceLineItems.invoiceId, invoice.id)));
+    const chargeable = lines.filter((line) => line.amountCents !== 0);
+    const serviceIds = Array.from(new Set(chargeable.map((line) => line.serviceId).filter((id): id is string => !!id)));
+    const serviceRows = serviceIds.length
+      ? await reader.select({ id: services.id, agreementId: services.agreementId }).from(services).where(and(eq(services.orgId, this.orgId), inArray(services.id, serviceIds)))
+      : [];
+    const agreementByService = new Map(serviceRows.map((row) => [row.id, row.agreementId ?? null]));
+    const events = await reader
+      .select({ agreementId: billingEvents.agreementId })
+      .from(billingEvents)
+      .where(and(eq(billingEvents.orgId, this.orgId), eq(billingEvents.invoiceId, invoice.id)));
+    const agreementId = resolveInvoiceAgreementId(
+      chargeable.map((line) => ({ serviceId: line.serviceId, agreementId: line.serviceId ? agreementByService.get(line.serviceId) ?? null : null })),
+      events.map((event) => event.agreementId),
+    );
+    if (!agreementId) {
+      return null;
+    }
+    const [agreement] = await reader.select().from(agreements).where(and(eq(agreements.orgId, this.orgId), eq(agreements.id, agreementId)));
+    return agreement ?? null;
   }
 
   async getInvoiceChargeOptions(invoiceId: string): Promise<InvoiceChargeOptions | undefined> {
@@ -14261,6 +14408,8 @@ export class DatabaseStorage implements IStorage {
         capacityCents,
         cards: context.cards.map(summarizeStoredPaymentMethod),
         defaultPaymentMethodId: context.resolved?.id ?? null,
+        defaultCardSource: context.source,
+        agreementName: context.agreement?.agreementName ?? null,
         providerConfigured,
         providerMode: providerRow ? (providerRow.mode === "live" ? "live" : "test") : null,
         blockedReason,
@@ -14755,6 +14904,306 @@ export class DatabaseStorage implements IStorage {
       return undefined;
     }
     return { locationId, card: card ?? null };
+  }
+
+  // =========================================================================
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; B19 "auto-process with a
+  // confirmation"): the batch card charge. Nothing here charges by itself -
+  // the office confirms a list (the Batch Invoice result view, or "Charge
+  // cards on file" on the Invoices screen), the confirmation enqueues one
+  // outbox job per invoice in one transaction, and the outbox worker
+  // (server/jobs/outbox-worker.ts) runs each through the SAME charge the
+  // invoice modal uses (chargeInvoiceWithStoredCard), so every rule, audit
+  // row and provider key is Pass 41's. Which invoices and which card are
+  // shared/auto-charge.ts and readInvoiceChargeContextTx above.
+  // =========================================================================
+
+  // Every invoice the prompt may offer, with the reason for each one it may
+  // not. `invoiceIds` null = every issued invoice with a balance (the read);
+  // a list = exactly those (the confirmation, which re-resolves on the server
+  // and trusts no amount or card from the client).
+  private async collectAutoChargeTx(
+    reader: DbTransaction,
+    invoiceIds: string[] | null,
+    connected: { provider: string; livemode: boolean },
+  ): Promise<{ offered: AutoChargeCandidate[]; skipped: Array<{ invoiceId: string; invoiceNumber: string | null; reason: string }>; inFlight: number }> {
+    const offered: AutoChargeCandidate[] = [];
+    const skipped: Array<{ invoiceId: string; invoiceNumber: string | null; reason: string }> = [];
+    let inFlight = 0;
+    if (invoiceIds && !invoiceIds.length) {
+      return { offered, skipped, inFlight };
+    }
+    const rows = await reader
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.orgId, this.orgId),
+          invoiceIds ? inArray(invoices.id, invoiceIds) : and(gt(invoices.balanceDueCents, 0), notInArray(invoices.status, ["DRAFT", "VOID"])),
+        ),
+      )
+      .orderBy(invoices.invoiceNumber);
+    if (!rows.length) {
+      return { offered, skipped, inFlight };
+    }
+
+    // A charge already queued or being worked for the invoice.
+    const liveJobs = await reader
+      .select({ payload: outboxEvents.payload })
+      .from(outboxEvents)
+      .where(
+        and(
+          eq(outboxEvents.orgId, this.orgId),
+          eq(outboxEvents.port, "payments"),
+          eq(outboxEvents.eventType, CHARGE_INVOICE_EVENT_TYPE),
+          inArray(outboxEvents.status, ["PENDING", "PROCESSING"]),
+        ),
+      );
+    const queuedInvoiceIds = new Set(liveJobs.map((job) => (job.payload as { invoiceId?: string } | null)?.invoiceId).filter((id): id is string => !!id));
+
+    // The latest card attempt per invoice: PENDING = in flight, FAILED = the
+    // decline the list shows (and leaves unchecked).
+    const attempts = await reader
+      .select({ invoiceId: paymentProviderCharges.invoiceId, status: payments.status, createdAt: payments.createdAt, failureMessage: payments.failureMessage })
+      .from(paymentProviderCharges)
+      .innerJoin(payments, eq(payments.id, paymentProviderCharges.paymentId))
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), inArray(paymentProviderCharges.invoiceId, rows.map((row) => row.id))))
+      .orderBy(desc(payments.createdAt));
+    const latestAttempt = new Map<string, (typeof attempts)[number]>();
+    for (const attempt of attempts) {
+      if (attempt.invoiceId && !latestAttempt.has(attempt.invoiceId)) {
+        latestAttempt.set(attempt.invoiceId, attempt);
+      }
+    }
+
+    const customerIds = Array.from(new Set(rows.map((row) => row.customerId)));
+    const customerRows = await reader.select().from(customers).where(and(eq(customers.orgId, this.orgId), inArray(customers.id, customerIds)));
+    const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
+
+    for (const invoice of rows) {
+      const skip = (reason: string) => skipped.push({ invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, reason });
+      if (!isInvoiceIssued(invoice.status)) {
+        skip(invoice.status === "DRAFT" ? "A draft invoice is not a receivable" : "A voided invoice cannot be charged");
+        continue;
+      }
+      const context = await this.readInvoiceChargeContextTx(reader, invoice);
+      if (!context.accountId) {
+        skip("The invoice has no location with an account");
+        continue;
+      }
+      if (!context.autoCharge) {
+        skip("Auto-charge is not on for this invoice (its billing profile at issue, or an agreement card)");
+        continue;
+      }
+      if (!context.resolved || !context.source) {
+        skip("The account has no card on file");
+        continue;
+      }
+      if (context.resolved.provider !== connected.provider || context.resolved.livemode !== connected.livemode) {
+        skip(`The card was saved in ${context.resolved.livemode ? "live" : "test"} mode under ${context.resolved.provider}, not the provider connected now`);
+        continue;
+      }
+      const sums = await this.sumInvoiceApplicationsTx(reader, invoice.id);
+      const capacityCents = invoice.totalAmountCents - sums.allCents;
+      if (capacityCents <= 0) {
+        skip("Nothing is left to pay on this invoice (pending payments included)");
+        continue;
+      }
+      const attempt = latestAttempt.get(invoice.id);
+      if (queuedInvoiceIds.has(invoice.id) || attempt?.status === "PENDING") {
+        inFlight += 1;
+        skip("A card charge for this invoice is already queued or in flight");
+        continue;
+      }
+      offered.push({
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerId: invoice.customerId,
+        customerName: this.customerDisplayName(customerById.get(invoice.customerId)),
+        locationId: context.location?.id ?? null,
+        locationName: context.location?.name ?? null,
+        amountCents: capacityCents,
+        card: summarizeStoredPaymentMethod(context.resolved),
+        cardSource: context.source,
+        agreementName: context.agreement?.agreementName ?? null,
+        lastDecline: attempt?.status === "FAILED" ? { at: attempt.createdAt, message: attempt.failureMessage } : null,
+      });
+    }
+    return { offered, skipped, inFlight };
+  }
+
+  /** What the prompt lists: every open invoice with auto-charge on, a card and something left to pay. */
+  async getAutoChargeCandidates(): Promise<AutoChargeCandidates> {
+    const providerRow = await this.readActivePaymentProviderAccountTx(db);
+    const providerConfigured = !!providerRow?.secretKeyEncrypted;
+    const providerMode = providerRow ? (providerRow.mode === "live" ? "live" : "test") : null;
+    if (!providerRow || !providerConfigured) {
+      return {
+        providerConfigured: false,
+        providerMode,
+        blockedReason: "No payment provider is connected - connect one under Settings -> Payments.",
+        candidates: [],
+        inFlight: 0,
+        totalCents: 0,
+      };
+    }
+    const { offered, inFlight } = await db.transaction((tx) => this.collectAutoChargeTx(tx, null, { provider: providerRow.provider, livemode: providerRow.mode === "live" }));
+    return {
+      providerConfigured,
+      providerMode,
+      blockedReason: null,
+      candidates: offered,
+      inFlight,
+      totalCents: offered.reduce((sum, candidate) => sum + candidate.amountCents, 0),
+    };
+  }
+
+  // The confirmation. One outbox job per eligible invoice, all in one
+  // transaction; the amount and the card are what THIS resolves, never the
+  // body's. A repeated submit of the same batch key enqueues nothing more
+  // (and each job's key is unique per org besides). Two different
+  // confirmations racing for one invoice can both enqueue it - the second
+  // job then finds nothing left to pay and is recorded "not charged".
+  async enqueueBatchCharge(input: BatchChargeInput, actor?: AuditActor | null): Promise<BatchChargeEnqueueResult> {
+    const invoiceIds = Array.from(new Set(input.invoiceIds));
+    const { provider } = await this.requirePaymentProviderTx(db);
+    return db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: outboxEvents.id })
+        .from(outboxEvents)
+        .where(and(eq(outboxEvents.orgId, this.orgId), eq(outboxEvents.batchKey, input.batchKey)));
+      if (existing.length) {
+        return { batchKey: input.batchKey, queued: existing.length, skipped: [] };
+      }
+      const { offered, skipped } = await this.collectAutoChargeTx(tx, invoiceIds, { provider: provider.name, livemode: provider.mode === "live" });
+      const seen = new Set<string>([...offered.map((candidate) => candidate.invoiceId), ...skipped.map((row) => row.invoiceId)]);
+      for (const invoiceId of invoiceIds) {
+        if (!seen.has(invoiceId)) {
+          skipped.push({ invoiceId, invoiceNumber: null, reason: "Invoice not found" });
+        }
+      }
+      for (const candidate of offered) {
+        const payload: ChargeInvoiceJobPayload = {
+          invoiceId: candidate.invoiceId,
+          invoiceNumber: candidate.invoiceNumber,
+          customerName: candidate.customerName,
+          paymentMethodId: candidate.card.id,
+          cardLabel: describeStoredPaymentMethod(candidate.card),
+          amountCents: candidate.amountCents,
+          actorUserId: actor?.userId ?? null,
+          actorLabel: actor?.actorLabel ?? null,
+        };
+        await recordOutboxEvent(tx, {
+          orgId: this.orgId,
+          port: "payments",
+          eventType: CHARGE_INVOICE_EVENT_TYPE,
+          payload,
+          idempotencyKey: `${input.batchKey}:${candidate.invoiceId}`,
+          batchKey: input.batchKey,
+        });
+      }
+      return { batchKey: input.batchKey, queued: offered.length, skipped };
+    });
+  }
+
+  /** Where one confirmation's charges stand - polled by the dialog. Undefined when the key names no batch of this org. */
+  async getBatchChargeProgress(batchKey: string): Promise<BatchChargeProgress | undefined> {
+    const rows = await db
+      .select()
+      .from(outboxEvents)
+      .where(and(eq(outboxEvents.orgId, this.orgId), eq(outboxEvents.batchKey, batchKey), eq(outboxEvents.eventType, CHARGE_INVOICE_EVENT_TYPE)));
+    if (!rows.length) {
+      return undefined;
+    }
+    const items: BatchChargeItem[] = rows.map((row) => {
+      const payload = row.payload as ChargeInvoiceJobPayload;
+      const result = (row.result ?? null) as ChargeInvoiceJobResult | null;
+      let state: BatchChargeItemState;
+      let message: string | null = null;
+      if (row.status === "PENDING") {
+        state = "queued";
+        message = row.attempts > 0 && row.lastError ? `Retrying after an error: ${row.lastError}` : null;
+      } else if (row.status === "PROCESSING") {
+        state = "processing";
+      } else if (row.status === "FAILED") {
+        state = "error";
+        message = row.lastError ?? "The charge could not be run";
+      } else {
+        state = result?.state ?? "skipped";
+        message = result?.message ?? null;
+      }
+      return {
+        invoiceId: payload.invoiceId,
+        invoiceNumber: payload.invoiceNumber,
+        customerName: payload.customerName,
+        amountCents: result?.amountCents ?? payload.amountCents,
+        cardLabel: payload.cardLabel,
+        state,
+        message,
+        paymentId: result?.paymentId ?? null,
+      };
+    });
+    items.sort((a, b) => a.invoiceNumber.localeCompare(b.invoiceNumber));
+    const settled = items.filter((item) => item.state !== "queued" && item.state !== "processing");
+    const captured = items.filter((item) => item.state === "captured");
+    return {
+      batchKey,
+      total: items.length,
+      done: settled.length,
+      captured: captured.length,
+      failed: items.filter((item) => item.state === "failed").length,
+      capturedCents: captured.reduce((sum, item) => sum + item.amountCents, 0),
+      finished: settled.length === items.length,
+      items,
+    };
+  }
+
+  // The outbox worker's handler for one charge_invoice job. Answers what
+  // happened (stored as the event's result); THROWS only for something worth
+  // retrying (the database, an unexpected fault) - a decline, a 3-D Secure
+  // demand and every rule refusal are final answers and never retried. A
+  // retry can never charge twice: the charge's request key is the job's id,
+  // so a job that already wrote its payment answers that payment.
+  async runChargeInvoiceJob(eventId: string, payload: ChargeInvoiceJobPayload): Promise<ChargeInvoiceJobResult> {
+    const describe = (result: ChargeInvoiceResult): ChargeInvoiceJobResult => ({
+      state: result.outcome,
+      message: result.outcome === "failed" ? result.failureMessage ?? "The card was declined" : result.outcome === "pending" ? "The provider has not settled this charge yet; see the Payments screen" : null,
+      paymentId: result.paymentId,
+      amountCents: result.amountCents,
+    });
+    const skippedResult = (message: string): ChargeInvoiceJobResult => ({ state: "skipped", message, paymentId: null, amountCents: payload.amountCents });
+    const idempotencyKey = `outbox:${eventId}`;
+    const [prior] = await db
+      .select()
+      .from(paymentProviderCharges)
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.idempotencyKey, idempotencyKey)));
+    if (prior) {
+      return describe(await this.describeChargeResult(prior.paymentId, payload.invoiceId, true));
+    }
+    const options = await this.getInvoiceChargeOptions(payload.invoiceId);
+    if (!options) {
+      return skippedResult("Invoice not found");
+    }
+    if (options.blockedReason) {
+      return skippedResult(options.blockedReason);
+    }
+    // Never more than the office confirmed, never more than the invoice can
+    // take now (money may have arrived since the confirmation).
+    const amountCents = Math.min(payload.amountCents, options.capacityCents);
+    try {
+      return describe(
+        await this.chargeInvoiceWithStoredCard(
+          payload.invoiceId,
+          { amountCents, paymentMethodId: payload.paymentMethodId, idempotencyKey },
+          { userId: payload.actorUserId, actorLabel: payload.actorLabel },
+        ),
+      );
+    } catch (error) {
+      if (error instanceof PaymentChargeError || error instanceof PaymentProviderError) {
+        return skippedResult(error.message);
+      }
+      throw error;
+    }
   }
 
   async issueCreditMemo(input: IssueCreditMemoInput): Promise<IssueCreditMemoResult> {

@@ -51,7 +51,7 @@ empty database as above; to check an existing one, compare
 - The agent's scratchpad is per machine and per session: a kit a handoff names (`smoke40.mts`,
   `pass41-inventory.md`) exists only where that session ran.
 
-## Payments (Stripe) locally - Pass 40 (C6.1) and Pass 41 (C6.2a)
+## Payments (Stripe) locally - Pass 40 (C6.1), Pass 41 (C6.2a) and Pass 42 (C6.2b)
 - Add `PAYMENT_CREDENTIALS_KEY` to `.env` (64 hex characters; `PROJECT_MAP.md` has the one-liner) and restart,
   or Settings → Payments cannot store a key and every boot warns.
 - Connect a Stripe **test** account on Settings → Payments: mode Test, the `pk_test_...` publishable key and
@@ -85,6 +85,17 @@ empty database as above; to check an existing one, compare
   cardholder, ..77 stays pending (a webhook settles it), ..99 fails the request, anything else succeeds;
   its webhook signature is the hex HMAC-SHA256 of the raw body under the stored signing secret, sent as
   `x-pestflow-signature` (the Pass 41 smoke test in the session's scratchpad drives all of it).
+- **Auto-charge (Pass 42).** Two ways to make an invoice eligible: tick "Auto-charge the card on file" on a
+  billing profile (Edit Location) - it reaches invoices issued AFTER that, never the ones already open - or pick
+  a "Card for this agreement" on the agreement form, which reaches the agreement's open invoices at once. Then
+  "Charge cards on file" on the Invoices screen (or the button in the Batch Invoice result view) lists them;
+  Confirm queues the charges and the dialog shows each one being answered. The charges run in the server
+  process (`server/jobs/outbox-worker.ts`, a 5-second poller) - restart the server and a queued charge is picked
+  up again; nothing is charged twice. To see a decline in a batch, use Stripe's 4000 0000 0000 0341 as the card
+  on file; with the fake provider an invoice total ending ..05 declines.
+- The outbox, by hand: `SELECT status, attempts, last_error, result FROM outbox_events ORDER BY created_at DESC`.
+  SENT = handled (the result says captured / failed / skipped), PENDING with `attempts` > 0 = waiting to be
+  retried after an error, FAILED = gave up after 5 attempts or no handler.
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

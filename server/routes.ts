@@ -28,6 +28,9 @@ import {
   AGREEMENT_UNITS,
   SCHEDULING_MODES,
 } from "@shared/agreement-types";
+import { BATCH_CHARGE_MAX_INVOICES } from "@shared/auto-charge";
+import { AgreementPaymentMethodError } from "./storage";
+import { kickOutboxWorker } from "./jobs/outbox-worker";
 import { ZodError, z } from "zod";
 import type { Request } from "express";
 import { requirePermission } from "./auth";
@@ -877,6 +880,10 @@ export async function registerRoutes(
     // "not recorded" and only a manager+ may set it to anything but themselves.
     billingPlanId: z.string().min(1, "a Billing Plan is required"),
     soldByUserId: z.string().min(1).nullable().optional(),
+    // Pass 42 (C6.2b; FB-023): the agreement's own card - an ACTIVE card of
+    // its location's account (storage refuses any other, 400
+    // AGREEMENT_PAYMENT_METHOD_UNKNOWN); null = the billing profile's card.
+    paymentMethodId: z.string().trim().min(1).nullable().optional(),
     initialChargeType: initialChargeTypeSchema,
     initialChargeAmountMode: initialChargeAmountModeSchema,
     initialChargeCents: initialChargeIntSchema,
@@ -2636,6 +2643,7 @@ export async function registerRoutes(
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondAgreementTypeError(res, e)) return;
+      if (e instanceof AgreementPaymentMethodError) return res.status(e.status).json({ code: e.code, message: e.message });
       res.status(400).json({ message: e.message });
     }
   });
@@ -2659,6 +2667,7 @@ export async function registerRoutes(
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondAgreementTypeError(res, e)) return;
+      if (e instanceof AgreementPaymentMethodError) return res.status(e.status).json({ code: e.code, message: e.message });
       res.status(400).json({ message: e.message });
     }
   });
@@ -3643,6 +3652,44 @@ export async function registerRoutes(
       if (e instanceof ZodError) return handleZodError(res, e);
       res.status(400).json({ message: e.message });
     }
+  });
+
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; B19): the batch card charge, all three
+  // CHARGE_CARD. The read lists every open invoice with auto-charge on (its
+  // billing profile at issue, or an agreement that names a card), a card and
+  // something left to pay. The POST is the office's confirmation: it names
+  // invoices only - the server re-resolves each one's card and amount -
+  // enqueues one outbox job per eligible invoice and answers at once; the
+  // worker charges them. The second GET is that confirmation's progress,
+  // polled by the dialog. Registered before /api/invoices/:id.
+  const batchChargeSchema = z
+    .object({
+      batchKey: z.string().uuid(),
+      invoiceIds: z.array(z.string().trim().min(1)).min(1).max(BATCH_CHARGE_MAX_INVOICES),
+    })
+    .strict();
+
+  app.get("/api/invoices/auto-charge-candidates", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    res.json(await req.storage.getAutoChargeCandidates());
+  });
+
+  app.post("/api/invoices/batch-charge", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    try {
+      const validated = batchChargeSchema.parse(req.body ?? {});
+      const data = await req.storage.enqueueBatchCharge(validated, getAuditActor(req));
+      if (data.queued > 0) kickOutboxWorker();
+      res.json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/invoices/batch-charge/:batchKey", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    const data = await req.storage.getBatchChargeProgress(req.params.batchKey);
+    if (!data) return res.status(404).json({ message: "Batch charge not found" });
+    res.json(data);
   });
 
   // Deliberately narrow: this used to accept insertInvoiceSchema.partial(),

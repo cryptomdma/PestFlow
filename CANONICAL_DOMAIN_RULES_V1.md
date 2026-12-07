@@ -267,6 +267,11 @@ Billing information used by a location or inherited from the account context.
   ACCOUNT's active cards (see "Card on file" below); null = the account's default card; refused 400
   `BILLING_PROFILE_PAYMENT_METHOD_UNKNOWN` for another account's card, a removed one or an unknown id;
   cleared inside a card's removal; never put back by a History revert)
+* autoChargeOnFile (Pass 42, C6.2b; B19) - the office's standing instruction to charge this profile's card
+  for its invoices; default off. It is frozen into each invoice's `billingProfileSnapshot` when the invoice is
+  issued, and it only makes that invoice ELIGIBLE for the batch charge prompt ("Charge cards on file") - nothing
+  is charged without the office confirming the list. Turning it on does not reach invoices already issued;
+  turning it off does not withdraw them. The org's profile templates do not carry it.
 * cardOnFileToken, achToken, lastFour - LEGACY and UNREAD since Pass 40: the card on file lives in its
   own entity below (an account holds several; this row is whole-row-snapshotted into the audit log
   and returned by two open reads). No screen or route reads or writes them; a later hygiene pass drops
@@ -334,8 +339,22 @@ with no pointer resolves to - `resolveProfilePaymentMethod` in `shared/payment-m
   nickname, cardholder) is behind a click and `VIEW_CARD_ON_FILE`, which every built-in profile holds by
   default, the technician included (owner, 2026-12-03); the office removes it from a profile in Settings.
   The customer screen's billing chip and Edit Location's Cards on file list stay open to every role (B18).
-* Still later (C6.2b): batch auto-charge (`autoChargeOnFile`), a card keyed in for one payment ("Process
-  card"), the per-agreement card (FB-023), the "pay this invoice" link; ACH is named and not captured.
+* **Which card (Pass 42, PLAN_ROADMAP_V2.md C6.2b; FB-023).** One order everywhere a card is resolved for an
+  invoice - the Charge card dialog's preselection and the automatic charge alike: the **agreement's** card
+  (§9) when the whole invoice is that one agreement's, then the location's billing profile's card, then the
+  account's default, then none. "The whole invoice" means every line with an amount traces to the same
+  agreement - a schedule-driven or up-front initial-charge invoice through its billing event, a visit invoice
+  through each line's service; a mixed visit, non-agreement work and a fee / adjustment invoice use the
+  profile's card (`shared/auto-charge.ts`).
+* **Auto-charge with a confirmation (Pass 42; B19).** An invoice is eligible when its billing profile said
+  `autoChargeOnFile` at issue, or when its agreement names a card (that IS the instruction - read live, so an
+  agreement's already-open invoices become eligible when the card is named). The office confirms a list -
+  after a batch on the Invoices screen, or "Charge cards on file" there for every open eligible invoice, which
+  is how the nightly billing run's invoices are charged (the run itself charges nothing). Each confirmed
+  invoice is charged for what it can still take, never more, as its own Payment (§14); a decline leaves it
+  open and never stops the rest. `CHARGE_CARD`.
+* Still later: a card keyed in for one payment ("Process card", C6.2c), the "pay this invoice" link (C6.2d),
+  partial refunds (C6.2e); ACH is named and not captured.
 
 ---
 
@@ -795,6 +814,15 @@ Pass 12; the compensation entry in `CURRENT_FOCUS.md`), and it is the payee a
   (an agreement has no billing-profile column: the profile is resolved per invoice from the location, §4 - a
   `billingProfileId` was listed here until Pass 39)
 * soldByUserId nullable — who sold the agreement (see "Sale attribution" above)
+* paymentMethodId nullable — the card THIS agreement's invoices are charged to (Pass 42, C6.2b; owner feedback
+  FB-023: a property manager pays for termites, the tenant pays for pest control on their own card). A
+  **pointer only**: one of the ACTIVE cards on file of the agreement location's account (§4; another account's
+  card, a removed one or an unknown id is refused 400 `AGREEMENT_PAYMENT_METHOD_UNKNOWN`), used ahead of the
+  billing profile's card for an invoice that is wholly this agreement's. It names no payer: the invoice's Bill
+  To still comes from the location's billing profile, and there is no billing profile per agreement. Naming a
+  card is itself the auto-charge instruction for the agreement's invoices (§4). Null = the billing profile's
+  card. Cleared, with an audit row, when the card is removed; never put back by a History revert; never set by
+  a template.
 * startDate
 * endDate nullable
 * nextServiceDate nullable
@@ -1530,6 +1558,11 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   applied from it). A charge may be for less than the invoice's balance or for more: what the invoice
   cannot take stays on the Location's account as unapplied money (owner, 2026-12-03 - paid-in-advance
   customers), as an overpayment by check does.
+* A card is charged **automatically only with a confirmation** (Pass 42, C6.2b; B19). The instruction is
+  standing - the billing profile's `autoChargeOnFile` as the invoice froze it at issue, or an agreement that
+  names its own card (§4, §9) - but the act is the office's: it confirms a list, and each invoice on it becomes
+  one card Payment for what the invoice can still take. Nothing in the nightly billing run or in invoice
+  generation charges a card.
 * Cash, check and "other" post `PENDING`; a check confirms on clearance, cash only by a user with
   cash-handling authority. A pending payment may be applied and shows on the invoice; it **counts**
   only once confirmed.
@@ -1616,6 +1649,8 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
 * serviceRecordId nullable — the fallback anchor for appointment-less work
 * billingProfileSnapshot nullable — the resolved billing profile frozen at issue (jsonb, Pass 11c); the invoice
   carries no profile id column (a `billingProfileId` was listed here until Pass 39)
+  Since Pass 42 (C6.2b) the snapshot also freezes the profile's `autoChargeOnFile` (false on a snapshot written
+  before it, or with no profile) - what makes the invoice eligible for the batch charge prompt.
 * invoiceNumber
 * status (`draft` | `posted` | `sent` | `partially_paid` | `paid` | `void`)
 * subtotal
@@ -1690,6 +1725,17 @@ on the provider's event id) in the same transaction as the ledger change it caus
 charge that settles or fails after the fact, and a **full** refund made at the provider (the payment's
 applications are released and it is marked `REFUNDED`); a partial refund made there is recorded and NOT
 applied - PestFlow refunds whole payments.
+
+**The batch charge (Pass 42, C6.2b).** The office's confirmation (`POST /api/invoices/batch-charge`,
+`CHARGE_CARD`) names invoices only; the server resolves each one's card and amount again, writes one
+`outbox_events` row per eligible invoice (port `payments`, event `charge_invoice`) in one transaction and
+answers at once. The outbox worker (`server/jobs/outbox-worker.ts`) then runs each through the same charge
+the invoice modal uses, so the Payment, its rules and its audit rows are identical: method `CARD`,
+`collectedBy` the user who confirmed, never more than the office confirmed and never more than the invoice
+can take when the job runs. A decline, a 3-D Secure demand and a rule refusal are **final answers** - the
+event is `SENT` with its result and is never retried; only a job that throws before an answer is retried,
+with a growing delay, up to five attempts. A retry cannot charge twice: the charge's request key is the
+event's id, so a job that already wrote its Payment answers that Payment.
 
 An Invoice's money comes to it only through **payment_applications** and **credit_applications**
 (paymentId or creditMemoId, invoiceId, amountCents, appliedBy / appliedAt, released + releasedBy /
@@ -1880,7 +1926,11 @@ never a key; org-wide, listed on the Settings Payments card) write theirs; neith
 charged") or `payment_failed` ("Card charge failed") when the provider answers, on the `payment` entity like
 every other payment row, with `payment_applied` on the invoice it lands on and `payment_refunded` when it goes
 back to the card; the rows a webhook causes are signed "System"; none carries a provider id (the Payment row has
-none). The webhook deliveries themselves (`payment_provider_events`) are a provider log, not audit rows. There is no
+none). The webhook deliveries themselves (`payment_provider_events`) are a provider log, not audit rows. Since
+Pass 42 (C6.2b) an agreement's snapshot names its card beside the id (`paymentMethod`, the card as the office
+reads it - never a provider id), so naming, changing or clearing the agreement's card is an ordinary `update` on
+the agreement, the one a card's removal causes included; a batch charge writes each Payment's own rows, signed by
+the user who confirmed the list, and the outbox rows (`outbox_events`) are a job log, not audit rows. There is no
 `account` entity: the account's facts are logged on the
 location whose primary flag moved or on the customer. `service_records`' content edits are D9's
 `ticket_edited`; a price change is Pass 8's `price_overridden`.

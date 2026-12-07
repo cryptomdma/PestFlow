@@ -222,6 +222,11 @@ export const billingProfiles = pgTable("billing_profiles", {
   invoiceTerms: text("invoice_terms"),
   lastFour: text("last_four"),
   defaultPaymentMethodId: varchar("default_payment_method_id"),
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b, B19): the office's standing instruction
+  // to charge this profile's card for its invoices. Frozen into each invoice's
+  // billingProfileSnapshot at issue; it only makes an invoice ELIGIBLE for the
+  // batch charge prompt - nothing is charged without that confirmation.
+  autoChargeOnFile: boolean("auto_charge_on_file").notNull().default(false),
   isDefault: boolean("is_default").notNull().default(false),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -590,13 +595,23 @@ export const agreements = pgTable("agreements", {
   // rows sold before this pass - "not recorded", never guessed from
   // createdByUserId. Template propagation never touches it.
   soldByUserId: varchar("sold_by_user_id").references(() => users.id),
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; OWNER_FEEDBACK FB-023): the card THIS
+  // agreement's invoices are charged to - one of the ACTIVE cards of the
+  // agreement location's account (400 AGREEMENT_PAYMENT_METHOD_UNKNOWN
+  // otherwise), ahead of the billing profile's card. A pointer only: the
+  // invoice's Bill To still comes from the location's billing profile. Naming
+  // a card is itself the auto-charge instruction for the agreement's invoices
+  // (shared/auto-charge.ts). Null = the billing profile's card. Cleared when
+  // the card is removed; never put back by a History revert; never from a
+  // template.
+  paymentMethodId: varchar("payment_method_id").references(() => paymentMethods.id),
   createdByUserId: varchar("created_by_user_id"),
   updatedByUserId: varchar("updated_by_user_id"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
-export const agreementTemplates = pgTable("agreement_templates", {
+export const agreementTemplates =pgTable("agreement_templates", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
   name: text("name").notNull(),
@@ -1584,21 +1599,38 @@ export const auditLogs = pgTable("audit_logs", {
 
 // Transactional outbox for the four integration ports (server/integrations/**).
 // A domain change and its outbox_events row are written in the same DB
-// transaction; a worker (not built yet - see PLAN_BILLING_V1.md §0.4) drains
-// PENDING rows with retries. This is what makes "invoice synced to
-// QuickBooks" reliable instead of best-effort.
+// transaction; the worker (server/jobs/outbox-worker.ts, Pass 42 - C6.2b)
+// drains PENDING rows with retries. This is what makes "invoice synced to
+// QuickBooks" reliable instead of best-effort. Its first producer is the
+// batch card charge (port 'payments', event 'charge_invoice').
+//   status          PENDING (waiting, not before availableAt) | PROCESSING
+//                   (claimed, lockedAt) | SENT (handled - `result` says how) |
+//                   FAILED (gave up after the attempts limit; lastError)
+//   idempotencyKey  the producer's key: the same key enqueues once per org
+//   batchKey        groups the events one confirmation enqueued (the progress read)
+//   result          what the handler answered (PestFlow's own ids and words only)
 export const outboxEvents = pgTable("outbox_events", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
   port: text("port").notNull(), // 'payments' | 'accounting' | 'crm' | 'inventory'
-  eventType: text("event_type").notNull(), // e.g. 'push_invoice', 'emit_consumption'
+  eventType: text("event_type").notNull(), // e.g. 'charge_invoice', 'push_invoice', 'emit_consumption'
   payload: jsonb("payload").notNull(),
   status: text("status").notNull().default("PENDING"), // PENDING | PROCESSING | SENT | FAILED
   attempts: integer("attempts").notNull().default(0),
   lastError: text("last_error"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   processedAt: timestamp("processed_at"),
-});
+  availableAt: timestamp("available_at").defaultNow().notNull(),
+  lockedAt: timestamp("locked_at"),
+  idempotencyKey: text("idempotency_key"),
+  batchKey: text("batch_key"),
+  result: jsonb("result"),
+}, (table) => ({
+  statusIdx: index("outbox_events_status_idx").on(table.status),
+  orgIdx: index("outbox_events_org_id_idx").on(table.orgId),
+  idempotency: uniqueIndex("outbox_events_idempotency_uidx").on(table.orgId, table.idempotencyKey),
+  batchIdx: index("outbox_events_batch_key_idx").on(table.orgId, table.batchKey),
+}));
 
 export const insertCustomerSchema = createInsertSchema(customers).omit({ orgId: true, id: true, createdAt: true });
 export const insertAccountSchema = createInsertSchema(accounts).omit({ orgId: true, id: true, createdAt: true, updatedAt: true });
