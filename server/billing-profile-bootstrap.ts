@@ -79,6 +79,13 @@ export async function bootstrapBillingProfiles(): Promise<void> {
   await db.execute(sql`ALTER TABLE billing_profiles ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active'`);
   await db.execute(sql`ALTER TABLE billing_profiles ADD COLUMN IF NOT EXISTS created_at timestamp NOT NULL DEFAULT now()`);
   await db.execute(sql`ALTER TABLE billing_profiles ADD COLUMN IF NOT EXISTS updated_at timestamp NOT NULL DEFAULT now()`);
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; B19): the profile's standing
+  // instruction to charge its card - default off, no backfill (the office
+  // turns it on per profile). Printed once.
+  if (!(await columnExists("billing_profiles", "auto_charge_on_file"))) {
+    await db.execute(sql`ALTER TABLE billing_profiles ADD COLUMN IF NOT EXISTS auto_charge_on_file boolean NOT NULL DEFAULT false`);
+    console.log("[billing-profile-bootstrap] added column billing_profiles.auto_charge_on_file");
+  }
   await db.execute(sql`ALTER TABLE billing_profiles ALTER COLUMN is_default SET NOT NULL`);
   await db.execute(sql`ALTER TABLE billing_profiles ALTER COLUMN is_default SET DEFAULT false`);
 

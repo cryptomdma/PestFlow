@@ -151,7 +151,7 @@ export function ChargeCardDialog({
                   <SelectTrigger id="charge-card-select" data-testid="select-charge-card"><SelectValue placeholder="Choose a card" /></SelectTrigger>
                   <SelectContent>
                     {cards.map((card) => (
-                      <SelectItem key={card.id} value={card.id}>{describeStoredPaymentMethod(card)}{card.id === options.defaultPaymentMethodId ? " (this location's card)" : ""}</SelectItem>
+                      <SelectItem key={card.id} value={card.id}>{describeStoredPaymentMethod(card)}{card.id === options.defaultPaymentMethodId ? (options.defaultCardSource === "agreement" ? " (this agreement's card)" : " (this location's card)") : ""}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -161,6 +161,12 @@ export function ChargeCardDialog({
                   {selectedCard ? describeStoredPaymentMethod(selectedCard) : "No card on file"}
                 </p>
               )}
+              {/* Pass 42 (FB-023): the invoice belongs to one agreement that names its own card - preselected ahead of the profile's. */}
+              {options.defaultCardSource === "agreement" && cardId === options.defaultPaymentMethodId ? (
+                <p className="text-xs text-muted-foreground" data-testid="text-charge-agreement-card">
+                  The card named on the agreement{options.agreementName ? ` "${options.agreementName}"` : ""}.
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="charge-card-amount">Amount ($) *</Label>

@@ -174,6 +174,15 @@ export async function bootstrapAgreements(): Promise<void> {
   // the rows sold before this pass stay "not recorded" rather than guessed
   // from created_by_user_id. users exists by now (auth-bootstrap runs first).
   await db.execute(sql`ALTER TABLE agreements ADD COLUMN IF NOT EXISTS sold_by_user_id varchar REFERENCES users(id)`);
+  // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; FB-023): the agreement's own card - a
+  // pointer at one of its account's cards on file, nullable, no backfill.
+  // The column lands here, before the bootstraps that select every agreements
+  // column; its foreign key is added by payment-methods-bootstrap.ts, once
+  // payment_methods exists. Printed once.
+  if (!(await columnExists("agreements", "payment_method_id"))) {
+    await db.execute(sql`ALTER TABLE agreements ADD COLUMN IF NOT EXISTS payment_method_id varchar`);
+    console.log("[agreement-bootstrap] added column agreements.payment_method_id");
+  }
   await db.execute(sql`CREATE INDEX IF NOT EXISTS agreements_sold_by_user_id_idx ON agreements (sold_by_user_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS agreements_status_idx ON agreements (status)`);
   await db.execute(sql`ALTER TABLE agreements ADD COLUMN IF NOT EXISTS agreement_template_id varchar`);

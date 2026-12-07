@@ -21,7 +21,8 @@ import {
   batchChargeKey,
 } from "@shared/batch-invoice";
 import type { Customer, Location, ServiceType, Technician } from "@shared/schema";
-import { FileStack, Send } from "lucide-react";
+import { CreditCard, FileStack, Send } from "lucide-react";
+import { BatchChargeDialog, useAutoChargeCandidates } from "@/components/batch-charge-dialog";
 
 // Batch Invoice (PLAN_ROADMAP_V2.md C2.3, Pass 13), on the Invoices screen -
 // it is an invoicing action, and it sat on the Service Ticket Review queue
@@ -76,6 +77,10 @@ export function BatchInvoiceDialog({
   const { toast } = useToast();
   const { user } = useAuth();
   const canSendInvoice = can(user?.role ?? "", PERMISSIONS.SEND_INVOICE);
+  // Pass 42 (C6.2b; B19): after Generate, "Charge N cards on file - $X" for
+  // the invoices of THIS batch with auto-charge on - the confirmation prompt.
+  const canChargeCard = can(user?.role ?? "", PERMISSIONS.CHARGE_CARD);
+  const [chargeOpen, setChargeOpen] = useState(false);
 
   // The last 30 days of postings by default - a batch cadence, not a rule;
   // both dates are editable.
@@ -170,6 +175,14 @@ export function BatchInvoiceDialog({
     const location = ticket.locationId ? locationById.get(ticket.locationId) : undefined;
     return [customerLabel(customer, location), locationLabel(location)].filter(Boolean).join(" - ");
   };
+
+  const batchInvoiceIds = useMemo(() => (result?.invoiced ?? []).map((item) => item.invoiceId), [result]);
+  const { data: chargeCandidates } = useAutoChargeCandidates(open && canChargeCard && batchInvoiceIds.length > 0);
+  const batchChargeable = useMemo(() => {
+    const wanted = new Set(batchInvoiceIds);
+    return (chargeCandidates?.candidates ?? []).filter((candidate) => wanted.has(candidate.invoiceId));
+  }, [chargeCandidates, batchInvoiceIds]);
+  const batchChargeableCents = batchChargeable.reduce((sum, candidate) => sum + candidate.amountCents, 0);
 
   const technicianFilterLabel = technicianId === "ALL" ? null : technicianById.get(technicianId)?.displayName ?? "the selected technician";
 
@@ -352,6 +365,11 @@ export function BatchInvoiceDialog({
             ) : null}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => close(false)} disabled={sendMutation.isPending}>Close</Button>
+              {canChargeCard && batchChargeable.length > 0 && !chargeCandidates?.blockedReason ? (
+                <Button type="button" variant="outline" onClick={() => setChargeOpen(true)} data-testid="button-batch-charge-cards">
+                  <CreditCard className="mr-1 h-4 w-4" /> Charge {pluralize(batchChargeable.length, "card")} on file - {formatCents(batchChargeableCents)}
+                </Button>
+              ) : null}
               {canSendInvoice && result.invoiced.length > 0 ? (
                 <Button
                   type="button"
@@ -365,6 +383,9 @@ export function BatchInvoiceDialog({
             </div>
           </div>
         )}
+        {canChargeCard && result ? (
+          <BatchChargeDialog open={chargeOpen} onOpenChange={setChargeOpen} invoiceIds={batchInvoiceIds} onOpenInvoice={onOpenInvoice} />
+        ) : null}
       </DialogContent>
     </Dialog>
   );

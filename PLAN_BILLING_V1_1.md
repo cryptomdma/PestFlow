@@ -234,8 +234,12 @@ SetupIntent - PestFlow never sees a card number). **Landed in Pass 41 (C6.2a, 20
 file" on the invoice modal - a CARD payment the provider settles (CAPTURED counts at once with no office
 confirmation, FAILED is kept as the record of a decline), for less or more than the balance (the excess stays
 unapplied at the location), refunds through the provider under REFUND_PAYMENT, the provider's webhook, and the
-card icon on the ticket / dispatch sheet / technician's appointment details. Still C6.2b's: batch auto-charge, a
-keyed-in card ("Process card"), the per-agreement card, the magic link; ACH stays refused. The Record Payment
+card icon on the ticket / dispatch sheet / technician's appointment details. **Landed in Pass 42 (C6.2b,
+2026-12-07):** the per-agreement card (`agreements.paymentMethodId`, the pointer only - FB-023), the billing
+profile's `autoChargeOnFile` (frozen into the invoice at issue), "Charge cards on file" - the confirmation that
+charges every eligible invoice, after a batch and on the Invoices screen - and the outbox worker that runs the
+charges (a decline is final, never retried). Still to come: a keyed-in card ("Process card", C6.2c), the magic
+link (C6.2d), partial refunds (C6.2e); ACH stays refused. The Record Payment
 route below still takes the manual methods only - a card payment is never typed in.
 Phase 1 builds the ledger with manual instruments:
 
