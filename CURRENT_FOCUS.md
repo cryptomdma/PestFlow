@@ -2133,7 +2133,7 @@ browser** (the dialog and its button - a script cannot mount the Payment Element
 Stripe** (the two new adapter methods, the browser's confirm, a real decline, a real 3-D Secure prompt, a real
 saved card, the webhook safety net with Stripe's own event) - the owner's test with his test key, `DEV_NOTES.md`
 "Process card (Pass 43)". Before that test, in the Stripe dashboard: turn off bank debits, buy-now-pay-later,
-Cash App Pay and Amazon Pay (decision 3b). Not built: the magic link (C6.2d - which now also carries the
+Cash App Pay and Amazon Pay (decision 3b; "bank debits" is ACH, which the owner wants built properly - roadmap C6.4, unscheduled). Not built: the magic link (C6.2d - which now also carries the
 per-form Payment Method Configuration id, decision 3c), partial refunds (C6.2e), paying an invoice with a
 keyed card in one click (the owner's choice). **Restart `npm run dev:full` after the merge** - the pass adds
 two routes; nothing is added to or dropped from the database, so a server still on the old code keeps working
@@ -2412,14 +2412,14 @@ on 2026-12-07 (the second dev machine); run the SQL.
 ```
 Start Pass 44 — the "pay this invoice" magic link (C6.2d)
 (PLAN_ROADMAP_V2.md Phase 6 table, row C6.2d - grep `| C6.2d |`, :453; C6.2c :452 is the row Pass 43 built,
-C6.2e :454 partial refunds, C6.3 :455 email): the FIRST page outside the login gate - a link the office copies
+C6.2e :454 partial refunds, C6.3 :455 email, C6.4 :456 ACH - unscheduled, mine to sequence): the FIRST page outside the login gate - a link the office copies
 from the invoice modal, a public page that shows the invoice and takes a card for it through Pass 43's
 on-session PaymentIntent, and (my decision 3c of Pass 43) a Payment Method Configuration id per form on
 Settings -> Payments. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process
 applies at the start and end of the session). CURRENT_FOCUS.md's Pass 43 entry and "Next up", "Shipped in
-Pass 43" (roadmap, grep "**Shipped in Pass 43**", :5153 - every signature; "Shipped in Pass 41" :4933 is the
-charge and the webhook) and Part E's "Owner's decisions of 2026-12-07 for Pass 43" (:5388, the end of the
-roadmap; decision 6 of the Pass 42 table above it, :5360, is my early answer on the link) are the ones that
+Pass 43" (roadmap, grep "**Shipped in Pass 43**", :5154 - every signature; "Shipped in Pass 41" :4934 is the
+charge and the webhook) and Part E's "Owner's decisions of 2026-12-07 for Pass 43" (:5389, the end of the
+roadmap; decision 6 of the Pass 42 table above it, :5361, is my early answer on the link) are the ones that
 matter. C5.5 (org timezone, :438), C5.9 (the password / invite flow, the client Technician sweep, FB022's home
 address, :440) and C5.10 (the workflow gates, a list to decide route by route, :441) are still unscheduled -
 say so and let me pick.
@@ -2434,7 +2434,7 @@ Rules that matter most to me (unchanged):
 - I control payment methods in the Stripe dashboard. Do not hide or force one in code (no `wallets` option, no
   payment_method_types) on the pay-link page, "Process card" or anything a technician uses. The Payment Method
   Configuration id is the dashboard's own switch - that is why it is on this row. Technicians will need tap to
-  pay in the field later (roadmap "Note for field payments", :4923) - a card-present flow, not this row.
+  pay in the field later (roadmap "Note for field payments", :4924) - a card-present flow, not this row.
 - Keep the pass to the magic link. Partial refunds (C6.2e) and email delivery (C6.3) are their own passes - the
   link is COPIED by the office, never emailed by PestFlow, until C6.3.
 
