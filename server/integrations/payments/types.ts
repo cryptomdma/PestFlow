@@ -112,6 +112,42 @@ export interface WebhookEvent {
   metadata: Record<string, string>;
 }
 
+/** An on-session payment intent the browser's card form confirms (Pass 43, C6.2c - "Process card"). */
+export interface PaymentIntentRef {
+  paymentIntentId: string;
+  /** Handed to the client's card form; tied to this intent. */
+  clientSecret: string;
+  livemode: boolean;
+}
+
+/**
+ * The intent as the provider holds it now. `succeeded` = the money moved;
+ * `processing` = the provider is still settling it (a bank debit);
+ * `requires_action` = the bank's 3-D Secure prompt is still open;
+ * `requires_payment_method` = not attempted yet, or the last attempt was
+ * declined (then failureCode / failureMessage say why); `canceled` = closed.
+ */
+export type PaymentIntentStatus = "succeeded" | "processing" | "requires_action" | "requires_payment_method" | "requires_confirmation" | "canceled" | "unknown";
+
+export interface PaymentIntentResult {
+  paymentIntentId: string;
+  status: PaymentIntentStatus;
+  livemode: boolean;
+  /** What the intent asked for; once succeeded, what was received. */
+  amountCents: number;
+  externalCustomerId: string | null;
+  /** The provider's own name for the kind of instrument used ("card", "us_bank_account", "link" ...); null before one was attached. */
+  methodType: string | null;
+  /** The instrument's display fields when it is a card or a bank account; null otherwise. */
+  paymentMethod: PaymentMethodRef | null;
+  /** The instrument was kept on the provider customer for later off-session charges ("also save this card"). */
+  savedForFutureUse: boolean;
+  /** The last attempt's refusal, when there was one. */
+  failureCode: string | null;
+  failureMessage: string | null;
+  metadata: Record<string, string>;
+}
+
 /** A provider-side refusal or a configuration gap, answered by the route as { code, message } under `status`. The message never carries a key. */
 export class PaymentProviderError extends Error {
   constructor(
@@ -145,6 +181,18 @@ export interface PaymentProvider {
     customer: PaymentCustomerRef,
     input: { amountCents: number; externalPaymentMethodId: string; idempotencyKey: string; description?: string | null; metadata?: Record<string, string> },
   ): Promise<ChargeResult>;
+  // Pass 43 (C6.2c, "Process card"): a card keyed in for one payment. The
+  // intent is created ON-SESSION and unconfirmed - the browser's card form
+  // confirms it with the provider - and read back afterwards; nothing about
+  // the outcome is taken from the browser. No payment method is named or
+  // excluded: which methods the form offers is the provider dashboard's
+  // (owner, 2026-12-03), except that methods needing a redirect to another
+  // site are not allowed on it (owner, 2026-12-07, decision 3d).
+  createPaymentIntent(
+    customer: PaymentCustomerRef,
+    input: { amountCents: number; saveForFutureUse: boolean; idempotencyKey: string; description?: string | null; metadata?: Record<string, string> },
+  ): Promise<PaymentIntentRef>;
+  retrievePaymentIntent(paymentIntentId: string): Promise<PaymentIntentResult>;
   /** Cancel a charge that did not complete (requires_action). Best effort: a charge the provider no longer holds open is not an error. */
   cancelCharge(externalChargeId: string): Promise<void>;
   refund(externalChargeId: string, amountCents: number, idempotencyKey: string): Promise<RefundResult>;

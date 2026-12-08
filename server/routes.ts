@@ -50,7 +50,8 @@ import { SERVICE_WORK_KINDS } from "@shared/service-kind";
 import { isUtcDay, statementFileName } from "@shared/statements";
 import { APPOINTMENT_DISPOSITION_MODES, DISPOSITION_OPPORTUNITY_CHOICES } from "@shared/appointment-disposition";
 import { COMPOSITION_ORIGINS } from "@shared/appointment-composition";
-import { can, describePermissionHolders, PERMISSIONS, type UserRole } from "@shared/permissions";
+import { can, describePermission, describePermissionHolders, PERMISSIONS, type UserRole } from "@shared/permissions";
+import { PROCESS_CARD_ERROR_CODES } from "@shared/process-card";
 import { ROLE_PROFILE_DESCRIPTION_MAX_LENGTH, ROLE_PROFILE_ERROR_CODES, ROLE_PROFILE_KEY_MAX_LENGTH, ROLE_PROFILE_NAME_MAX_LENGTH } from "@shared/role-profiles";
 import { INVOICE_ON_FINALIZE_MODES, normalizeInvoiceOnFinalizeMode } from "@shared/invoice-on-finalize";
 import { normalizeAttachServiceReport } from "@shared/service-report";
@@ -3857,6 +3858,59 @@ export async function registerRoutes(
     try {
       const validated = chargeInvoiceSchema.parse(req.body ?? {});
       res.json(await req.storage.chargeInvoiceWithStoredCard(req.params.id, validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 43 (PLAN_ROADMAP_V2.md C6.2c): "Process card" - a card keyed in for
+  // one payment, from the Balance card of the location's Invoices tab. The
+  // first route creates the provider's on-session intent when the office
+  // clicks Charge (nothing is written to PestFlow); the browser confirms it
+  // with the provider's own form; the second reads the intent BACK from the
+  // provider and records the payment, unapplied on the location's account.
+  // Both are CHARGE_CARD; "also save this card on file" needs
+  // MANAGE_PAYMENT_METHODS too (the owner's decision 5d). Strict bodies: an
+  // invoice, a card id or anything else is a 400, and the complete body
+  // carries nothing about the money.
+  const processCardIntentSchema = z
+    .object({
+      amountCents: z.number().int().positive(),
+      saveCard: z.boolean().optional(),
+      designatedAgreementId: z.string().trim().min(1).nullable().optional(),
+    })
+    .strict();
+  const processCardCompleteSchema = z
+    .object({
+      paymentIntentId: z.string().trim().min(3).max(255),
+      nickname: z.string().max(PAYMENT_METHOD_NICKNAME_MAX).nullable().optional(),
+      cardholderName: z.string().max(PAYMENT_METHOD_CARDHOLDER_NAME_MAX).nullable().optional(),
+    })
+    .strict();
+
+  app.post("/api/locations/:locationId/card-payments/intent", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    try {
+      const validated = processCardIntentSchema.parse(req.body ?? {});
+      if (validated.saveCard && !can(req.user!.role, PERMISSIONS.MANAGE_PAYMENT_METHODS)) {
+        return res.status(403).json({
+          code: PROCESS_CARD_ERROR_CODES.SAVE_FORBIDDEN,
+          message: `Saving a card on file needs the "${describePermission(PERMISSIONS.MANAGE_PAYMENT_METHODS)}" permission (${describePermissionHolders(PERMISSIONS.MANAGE_PAYMENT_METHODS)})`,
+        });
+      }
+      res.status(201).json(await req.storage.createProcessCardIntent(req.params.locationId, validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/locations/:locationId/card-payments/complete", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    try {
+      const validated = processCardCompleteSchema.parse(req.body ?? {});
+      res.json(await req.storage.completeProcessCardPayment(req.params.locationId, validated, getAuditActor(req)));
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondPaymentError(res, e)) return;

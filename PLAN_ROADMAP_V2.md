@@ -449,9 +449,9 @@ zones from C4.1b, and only the last exists by then.
 | C6.1c (**Pass 40c**) — **done** (the same branch and PR #112, 2026-12-03; see the "Pass 40c addendum" under "Shipped in Pass 40") | **The owner's second look** (`OWNER_FEEDBACK.md` FB-028): the Add card dialog back on Stripe's Payment Element (the one-line Card Element of C6.1b was unintuitive and not working for the owner), Link and the wallets asked off, plus a required **Cardholder name** field sent to Stripe as the billing name and stored on the card (`payment_methods.cardholder_name`) | Client, plus one nullable column and one optional field on the port. Answers FB-023's cardholder-name question; the tenant's own Bill To is still open |
 | C6.2a (**Pass 41**) — **done** (`feature/phase-6-charge-from-invoice`, 2026-12-03; see "Shipped in Pass 41" at the end of Part D) | **Charge from the invoice** - the first half of the C6.2 row, split on the owner's decision 0 (Part E, 2026-12-03). As built, decision by decision: **(1) the payment row** - a card payment is a `payments` row of method `CARD` naming the card (`payment_method_id`) and, when it did not go through, why (`failure_code` / `failure_message`); the provider's payment and refund ids are NOT on that row (it is returned whole by every ledger read and snapshotted whole into the audit log) but in a new `payment_provider_charges` row beside it, with the invoice charged and the client's idempotency key. **(2) CAPTURED counts at once** - `paymentHoldsValue` = PENDING \| CONFIRMED \| CAPTURED, `paymentCountsAsPaid` = CONFIRMED \| CAPTURED (`shared/payments.ts`), every hard-coded CONFIRMED site moved onto them (the location balances, the Payments tiles, aging, statements, the ledger panel); a card payment is never hand-confirmed (409) and never voided (409 `PAYMENT_CHARGE_PROVIDER_BACKED`; the one exception is an attempt still PENDING that never reached the provider); History reads "Card charged" (`payment_captured`) / "Card charge failed" (`payment_failed`). **(3) who** - the 32nd permission `CHARGE_CARD` ("Charge card on file"; support / manager / admin). **(4) the dialog** - "Charge card on file" after Record Payment on the invoice modal ONLY, on an issued invoice with a balance whose account has a card: the billing profile's card (else the account default) preselected, a picker only when the account has more than one, the amount defaulted to the balance and editable BOTH ways - less is a partial payment, more is allowed (owner: paid-in-advance customers) and what the invoice cannot take stays unapplied on the location's account. `GET /api/invoices/:id/charge-options` + `POST /api/invoices/:id/charge { amountCents, paymentMethodId?, idempotencyKey }` → `{ outcome: captured \| failed \| pending, ... }`. **(5) "Process card"** (a card keyed in for one payment) - NOT built, moved to C6.2b. **(6) declines** - a FAILED payment row kept as the record of the attempt (holds nothing, never applied), the bank's reason in the dialog, a "Failed (card)" filter on the Payments screen. **(7) 3-D Secure on a saved card** - treated as not charged: the attempt is cancelled at the provider and recorded FAILED `authentication_required` (never left PENDING); MOTO not pursued. **(8) refunds** - the existing Refund (REFUND_PAYMENT, reason required, release first) sends a CARD payment back through the provider, the whole payment; cash / check stay record-only; partial refunds are a later item. **(9) the webhook** - `POST /webhooks/payments/:providerAccountId` outside `/api`, the signature verified against that account's stored signing secret, each delivery recorded once in `payment_provider_events`; `payment_intent.succeeded` / `payment_intent.payment_failed` settle a charge after the fact, a FULL `charge.refunded` made in the provider's dashboard releases the payment's applications and marks it REFUNDED signed "System", a partial one is recorded and NOT applied; Settings → Payments prints the endpoint address and the events. **(10) FB-023** - the owner's answer: the card pointer only, no billing profile per agreement; built in C6.2b. **(11) the card icon** - on the ticket header, the dispatch sheet and the technician's Appointment Details: brand or "No card on file" for everyone, the card behind a click and the 33rd permission `VIEW_CARD_ON_FILE`, granted to all four built-ins (technician included); the customer screen's chip and Cards on file stay open. **(12) grants once** - a later-added permission is granted to a seeded built-in profile ONE time (`role_profile_seeded_grants`), so a permission the office removes stays removed. Also: the response log no longer prints a provider client secret. Nothing is hidden or forced in code about payment methods; no receipt email or statement descriptor is set. | Process CC; CC icon | C6.1, C2.1a |
 | C6.2b (**Pass 42**) — **done** (`feature/phase-6-agreement-card-auto-charge`, 2026-12-07; see "Shipped in Pass 42" at the end of Part D) | **The per-agreement card, auto-charge and the outbox worker** - the second part of the C6.2 row, split again on the owner's decision 0 (Part E, 2026-12-07). As built, decision by decision: **(1a) the order** - an invoice's card is the agreement's, then the billing profile's, then the account default, then none; one resolver (`readInvoiceChargeContextTx`) for the manual dialog and the automatic charge alike. **(1b) which invoices are an agreement's** - when every line with an amount traces to ONE agreement: a schedule-driven or up-front initial-charge invoice through its billing event, a visit invoice through each line's service (a down payment riding the visit counts through its event); a mixed visit, non-agreement work and a fee / adjustment invoice use the profile's card (`shared/auto-charge.ts` `resolveInvoiceAgreementId`, pure). **(1c)** the Charge card dialog (Pass 41) preselects by the same rule and says when the card is the agreement's. **(1d) the pointer** - `agreements.payment_method_id` (FB-023; the pointer only, Bill To unchanged), a "Card for this agreement" select on the agreement form ("Use the billing profile's card" = null) and a Card line on the agreement card; an ACTIVE card of the agreement location's account or 400 `AGREEMENT_PAYMENT_METHOD_UNKNOWN`; cleared (and audited) when the card is removed; never put back by a History revert; never from a template; no new permission. **(2a) `billing_profiles.auto_charge_on_file`** - default off, no backfill, a checkbox on the profile form, frozen into the invoice's `billingProfileSnapshot` at issue. **(2b)** an agreement that names a card IS the auto-charge instruction for its invoices - read live, so its already-open invoices become eligible when the card is named. **(2c)** the prompt offers only invoices with auto-charge on (2a or 2b), a resolved card of the connected provider and mode, and something left to pay; one with a charge already queued or in flight is held back. **(2d)** templates do not carry the flag. **(3a / 3b) the prompt** - `BatchChargeDialog`, from the Batch Invoice result view ("Charge N cards on file - $X", that batch's invoices) and from "Charge cards on file" on the Invoices screen (every open auto-charge invoice - how the nightly billing run's invoices get charged; the run itself charges nothing). **(3c)** the list: invoice, customer / location, the card and where it came from, the amount = what the invoice can still take (never more, not editable), a checkbox per row. **(3d)** a decline never stops the rest; the invoice stays open with its FAILED payment row and is listed next time marked "Declined <date>", unchecked. **(3e)** `CHARGE_CARD`, no new permission. **(4a) the outbox worker** - `server/jobs/outbox-worker.ts`: the confirmation (`POST /api/invoices/batch-charge`, invoice ids only - the server re-resolves each card and amount) enqueues one `charge_invoice` event per invoice in one transaction and answers at once; the worker drains them in-process (claimed by `FOR UPDATE SKIP LOCKED`, one at a time) through Pass 41's own charge; the dialog polls `GET /api/invoices/batch-charge/:batchKey`. `outbox_events` gains `available_at` / `locked_at` / `idempotency_key` (unique per org) / `batch_key` / `result`. **(4b) retries** - a decline, a 3-D Secure demand and every rule refusal are final answers (the event is SENT with its result); only a job that THROWS is retried (30 s, 2 min, 4.5 min, 8 min; FAILED at 5 attempts); a retry cannot charge twice (the charge's request key is the event's id). **(4c)** the nightly billing run's missing overlap guard is left. Not built here, each its own row below: "Process card" (C6.2c), the magic link (C6.2d), partial refunds (C6.2e). | auto-process in batch; FB-023 | C6.2a, C2.3 |
-| C6.2c | **"Process card"** on the invoice modal (next): a card keyed in for one payment - Stripe's Payment Element on a server-created ON-SESSION PaymentIntent (a new port method that returns a client secret; the fields a `<div>`, never a `<form>`; NO `wallets` option and no `payment_method_types` - the owner controls methods in the Stripe dashboard). The owner's early answers (Part E, 2026-12-07, decision 5 - re-confirm at the start of the pass): offer "also save this card on file", unchecked by default; `CHARGE_CARD`; the MOTO exemption (mail order / telephone order - a Stripe account feature that lets a card the office keys in for a customer on the phone skip the bank's 3-D Secure prompt) not pursued yet. | Process CC (keyed) | C6.2a |
-| C6.2d | **The "pay this invoice" magic link** (`access_tokens`, V1 §1.8) - the first page outside the login gate, a pass of its own. The owner's early answers (Part E, 2026-12-07, decision 6 - re-confirm at the start of the pass): created by support and above from the invoice modal ("Copy pay link"); 30 days or until the invoice is paid, revocable there; the page shows the company, the invoice number, the balance and the PDF; the full balance only; a new required `APP_BASE_URL` env; rate limiting on the public routes; the token stored hashed. | magic link | C6.2a, C6.2c (the on-session PaymentIntent) |
-| C6.2e | **Partial refunds** (owner, decision 7: later, a small pass of its own after C6.2d). Today the ledger refunds whole payments and a partial refund made in the Stripe dashboard is recorded in `payment_provider_events` and not applied. Also still unowned from Pass 41: charging from surfaces other than the invoice modal and the two batch doors, disputes / chargebacks, tap to pay in the field (the "Note for field payments"). | — | C6.2a |
+| C6.2c (**Pass 43**) — **done** (`feature/phase-6-process-card`, 2026-12-07; see "Shipped in Pass 43" at the end of Part D) | **"Process card"** - a card keyed in for ONE payment. As built, decision by decision (Part E, "Owner's decisions of 2026-12-07 for Pass 43"): **(0)** the early outline re-confirmed - the Payment Element on a server-created ON-SESSION PaymentIntent, "also save this card on file" unchecked, `CHARGE_CARD`, MOTO not pursued. **(1a) where** - CHANGED by the owner: NOT the invoice modal ("too much on the invoice modal") but a **Process card** button on the Balance card of the location's Invoices tab, beside Record Payment. **(1a-i)** the payment names no invoice: it always lands UNAPPLIED on the location's account and the office applies it from the payment's row (the existing Apply). **(1a-ii)** an optional "For agreement" designation, as Record Payment has (D4 intent). **(1b)** the amount opens at the location's open balance and is free - less or more. **(2a) nothing is written when the dialog opens or closes**: the Payment Element mounts from the amount alone (Stripe's "collect the details, then create the intent" flow) and the server creates the intent only when Charge is clicked (`POST /api/locations/:locationId/card-payments/intent`), writing nothing. **(2b)** after the browser confirms, `POST .../card-payments/complete { paymentIntentId }` reads the intent BACK from the provider (the body carries nothing about the money) and writes the payment - CAPTURED, counted at once; an intent that was never attempted records nothing and is cancelled. **(2c) the safety net** - a `payment_intent.succeeded` / `.payment_failed` webhook about a Process card intent with no payment records it from the intent's metadata, signed by the user who charged; both writers key on the intent (`payment_provider_charges.idempotency_key` = `process:<intent>`, unique per org - the existing index, so no migration), so they can never write it twice. **(2d)** a decline is a FAILED row; each attempt is its own intent. **(3a)** no `wallets` option and no `payment_method_types` anywhere - the Stripe dashboard decides what the form offers. **(3b)** the owner turns off bank debits, buy-now-pay-later, Cash App Pay and Amazon Pay in the dashboard. **(3c)** a per-form Payment Method Configuration id - not now, moved to C6.2d. **(3d)** `allow_redirects: "never"` on the intent (methods that leave the page never appear here). **(3e)** a bank debit that gets through is recorded as method `ACH`, PENDING until the webhook settles it. **(4) 3-D Secure** - the bank's prompt opens in the office browser; completed = CAPTURED, not completed = the intent cancelled and a FAILED `authentication_required` row. **(5) "also save this card on file"** - cardholder name always shown and sent to the bank, required only when the box is ticked; nickname only when ticked; saved only if the charge succeeds; the account's default only when it is its first card; never attached to a profile or agreement; the box needs `MANAGE_PAYMENT_METHODS` as well (403 `PROCESS_CARD_SAVE_FORBIDDEN`). **(6)** an unsaved card leaves `payments.payment_method_id` null and the reference "Visa •••• 4242" read back from the provider, nothing else; the charge sits under the account's provider Customer. **(7)** the existing Refund, unchanged. **(8)** `CHARGE_CARD`, no new permission. No schema change, no new env, no route outside `/api`. | Process CC (keyed) | C6.2a |
+| C6.2d | **The "pay this invoice" magic link** (`access_tokens`, V1 §1.8) - the first page outside the login gate, a pass of its own (next). The owner's early answers (Part E, 2026-12-07, decision 6 - re-confirm at the start of the pass): created by support and above from the invoice modal ("Copy pay link"); 30 days or until the invoice is paid, revocable there; the page shows the company, the invoice number, the balance and the PDF; the full balance only; a new required `APP_BASE_URL` env; rate limiting on the public routes; the token stored hashed. **Added by the owner's decision 3c of Pass 43 (2026-12-07):** a Stripe **Payment Method Configuration id per form** on Settings → Payments (one for the pay-link page, one for "Process card"), passed to the provider as `payment_method_configuration` - so the customer-facing page can offer wallets, Link or bank debits while the office's keyed-card form stays card-only, both decided in the Stripe dashboard and nothing hidden in code. The page reuses Pass 43's on-session intent (`createPaymentIntent` / `retrievePaymentIntent`, the complete-by-read-back and the webhook safety net), here WITH an invoice. | magic link | C6.2a, C6.2c (the on-session PaymentIntent) |
+| C6.2e | **Partial refunds** (owner, decision 7 of Pass 42: later, a small pass of its own after C6.2d; restated at Pass 43's decision 7 on 2026-12-07 - "partial refunds need to be on the roadmap": this row). Today the ledger refunds whole payments - a keyed card payment (Pass 43) included - and a partial refund made in the Stripe dashboard is recorded in `payment_provider_events` and not applied. Also still unowned from Pass 41: charging from surfaces other than the invoice modal, the location's Balance card and the two batch doors, disputes / chargebacks, tap to pay in the field (the "Note for field payments"). | — | C6.2a |
 | C6.3 | **Email delivery**: an email port (Resend / SES) + outbox; "Send to customer" in the modal sends the PDF to the billing contact; batch send emails; statements and service reports by email. | Send to customer (email) | C2.1a, C2.5, C3.5 |
 
 ### Phase 7 — Compensation engine (V1's "Phase 2.5")
@@ -5150,6 +5150,112 @@ the nightly billing run still has no overlap guard and charges nothing by itself
 flag - decision 2d); canon §13's Required fields still list `accountId` and the old status words; V1 §1.4 / §1.8 as the Pass 41
 handoff listed them.
 
+**Shipped in Pass 43** (`feature/phase-6-process-card`, 2026-12-07) — the C6.2c row as built: "Process card", a card
+keyed in for one payment from the Balance card of the location's Invoices tab. The owner's decisions are in Part E
+("Owner's decisions of 2026-12-07 for Pass 43"). Signatures:
+
+```ts
+// shared/process-card.ts (new)
+PROCESS_CARD_FLOW = "process_card"           // the intent metadata value the webhook's safety net keys on
+PROCESS_CARD_CURRENCY = "usd"
+PROCESS_CARD_ERROR_CODES   // LOCATION_NOT_FOUND 404, NO_ACCOUNT 409, AMOUNT_INVALID 400, AGREEMENT_INVALID 400, SAVE_FORBIDDEN 403,
+                           // INTENT_MISMATCH 400   (each "PROCESS_CARD_<name>")
+interface ProcessCardIntentInput { amountCents; saveCard?; designatedAgreementId? }
+interface ProcessCardSession { paymentIntentId; clientSecret; provider; mode; publishableKey; livemode; amountCents }
+interface ProcessCardCompleteInput { paymentIntentId; nickname?; cardholderName? }     // the two names label a SAVED card only
+type ProcessCardOutcome = "captured" | "failed" | "pending" | "not_charged"
+interface ProcessCardResult { outcome; repeated; paymentId; paymentStatus; method; amountCents; reference; failureCode; failureMessage;
+                              savedCard: PaymentMethodDisplay | null }
+describeProcessCardOutcome(result)
+
+// server/integrations/payments/types.ts (the port)
+interface PaymentIntentRef { paymentIntentId; clientSecret; livemode }
+type PaymentIntentStatus = "succeeded" | "processing" | "requires_action" | "requires_payment_method" | "requires_confirmation" | "canceled" | "unknown"
+interface PaymentIntentResult { paymentIntentId; status; livemode; amountCents; externalCustomerId; methodType; paymentMethod: PaymentMethodRef | null;
+                                savedForFutureUse; failureCode; failureMessage; metadata }
+createPaymentIntent(customer, { amountCents, saveForFutureUse, idempotencyKey, description?, metadata? }): Promise<PaymentIntentRef>
+retrievePaymentIntent(paymentIntentId): Promise<PaymentIntentResult>
+// providers/stripe.ts: paymentIntents.create({ amount, currency: "usd", customer, automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+//   setup_future_usage: "off_session" only when saving, description, metadata }, { idempotencyKey }) - UNCONFIRMED, no payment_method_types;
+//   paymentIntents.retrieve(id, { expand: ["payment_method"] }) - the instrument from payment_method, else from last_payment_error (a decline);
+//   savedForFutureUse = succeeded AND setup_future_usage off_session.
+// providers/fake.ts: the intent is "confirmed" at creation, its outcome by the amount's last two digits - 05 declined, 55 3-D Secure still open,
+//   77 a bank debit processing, 33 never attempted, 99 the request fails, anything else a card that succeeded; ids pi_fake_<run>_<n> carry a
+//   per-process tag (a restart on the same database never repeats one); cancelCharge closes an open intent.
+
+// server/storage.ts (IStorage)
+createProcessCardIntent(locationId, input, actor?): Promise<ProcessCardSession>
+//   the refusals (amount, provider 409, location 404, no account 409, the designation 400), ensureProviderCustomer, provider.createPaymentIntent with
+//   metadata pestflowOrgId / pestflowFlow / pestflowLocationId / pestflowAccountId / pestflowUserId / pestflowUserLabel / pestflowAgreementId /
+//   pestflowSaveCard. NO database write.
+completeProcessCardPayment(locationId, input, actor?): Promise<ProcessCardResult>
+//   provider.retrievePaymentIntent; the metadata must name this org, this flow and this location (400 INTENT_MISMATCH); anything short of
+//   succeeded / processing is cancelled at the provider; then recordProcessCardIntentTx; a unique-key race answers the other writer's row.
+// private: recordProcessCardIntentTx(tx, providerName, intent, { actor, nickname?, cardholderName? }) - the ONE writer: an existing
+//   "process:<intent>" charge row answers its payment; succeeded -> CAPTURED, processing -> PENDING, requires_action -> FAILED
+//   authentication_required, a refusal on the intent -> FAILED with the bank's code, otherwise nothing; INSERT payments (CARD, or ACH for a bank
+//   debit; referenceNumber "Visa •••• 4242"; the designation re-checked; collectedBy the actor; paymentMethodId only for a saved card) +
+//   payment_provider_charges (invoice_id NULL, provider_payment_id, idempotency_key "process:<intent>") + ONE audit row (payment_captured /
+//   payment_failed / payment_recorded); the saved card is a payment_methods row (the capture's own shape, default only when first) with its
+//   `created` audit row. findProcessCardPaymentIdTx, describeProcessCardPayment, processCardLedgerStatus.
+handlePaymentProviderWebhook   // += the safety net: a charge_succeeded / charge_failed event whose metadata says process_card and this org is read
+                               //    back from the provider before the transaction; with no payment it is recorded (outcome "recorded") by the user
+                               //    the metadata names ("System" when that user is gone); an existing PENDING bank debit settles as before.
+class PaymentChargeError       // status += 403; code += ProcessCardErrorCode
+
+// server/routes.ts (both CHARGE_CARD, strict)
+POST /api/locations/:locationId/card-payments/intent      { amountCents, saveCard?, designatedAgreementId? } -> 201 ProcessCardSession
+                                                          (saveCard without MANAGE_PAYMENT_METHODS: 403 PROCESS_CARD_SAVE_FORBIDDEN)
+POST /api/locations/:locationId/card-payments/complete    { paymentIntentId, nickname?, cardholderName? } -> 200 ProcessCardResult
+
+// client
+// components/process-card-dialog.tsx (new): ProcessCardDialog({ open, onOpenChange, locationId, agreements?, defaultAmountCents? }) -
+//   <Elements options={{ mode: "payment", amount, currency, setupFutureUsage }}> + <PaymentElement options={{ layout: "tabs" }}> (no wallets
+//   option, no method list, no fields override); Charge = elements.submit() -> POST intent -> stripe.confirmPayment({ elements, clientSecret,
+//   confirmParams: { return_url, payment_method_data.billing_details.name when typed }, redirect: "if_required" }) -> POST complete;
+//   a <div>, never a <form>; test ids dialog-process-card, input-process-card-amount, select-process-card-designation,
+//   input-process-card-holder, field-process-card, checkbox-process-card-save, input-process-card-nickname, button-process-card-confirm,
+//   alert-process-card-failed, text-process-card-blocked / -no-form, badge-process-card-test-mode.
+// components/location-ledger-panel.tsx: button-process-card on the Balance card (CHARGE_CARD), opening at the location's open balance;
+// components/payment-methods-block.tsx: getStripe exported (one Stripe.js load per publishable key for both dialogs).
+```
+
+Verified on PORT=5001 against a COPY of the dev DB (`pestflow_verify`, dropped afterwards) with `PAYMENT_PROVIDER_FAKE_ALLOWED=1`:
+`npm run check` clean; boot 1 and boot 2 both printed only the serving line (the pass has no migration) with every count unchanged by
+name across the 56 tables; 81 smoke assertions (`smoke43.ps1`, a second run on a fresh copy after the first found one wrong column
+name in the test itself): the gates as every role (403 for a technician before the body is read), no provider (409), the body
+refusals (a missing / zero / fractional amount, an invoice or an amount from the client, a non-boolean saveCard, an unknown location,
+another location's agreement), the intent writing no payment, charge row or audit row, the complete (CAPTURED, CARD, no stored card,
+designated, collected by the user, nothing applied, the provider id in `payment_provider_charges` only with no invoice, one
+`payment_captured` audit row, no provider id in the answer or the audit row), an intent completed at another location, the repeat,
+the ledger offering the money as unapplied and designated, Apply onto an invoice, void and hand-confirm refused, the refund (403 for
+support, refused while applied, whole through the provider with no card on file), a decline (FAILED, audited, not offered as money,
+not refundable), an unfinished 3-D Secure prompt, a never-attempted intent (nothing recorded, twice), a bank debit (ACH / PENDING,
+settled by the webhook), the saved card (nickname and cardholder name normalized, default because first, the payment naming it, its
+`created` audit row; a second one not default; none on a decline; none when unticked whatever the body says), saving without Manage
+cards on file (403) while a one-off still goes through, the webhook safety net (recorded once as the user who charged, a redelivery a
+duplicate, a late complete answering the same row, a failed event recording the FAILED attempt, another organization ignored, an
+unmarked event unmatched), the response log redacting the client secret, Pass 41's charge on a card saved through Process card, Vite
+200 on four client modules and three shared ones, no `<form>` / `wallets` / method list in the dialog, the button on the Balance
+card and absent from the invoice modal. **Not rendered in a browser:** the Process card dialog and its button - the Payment Element
+itself cannot be mounted by a script. **Never run against Stripe:** `createPaymentIntent`, `retrievePaymentIntent`, the browser's
+`elements.submit()` / `confirmPayment`, a real decline, a real 3-D Secure prompt, a real saved card (`setup_future_usage`), and the
+webhook safety net with Stripe's own event - the smoke test drove the port through the fake provider. Two things to watch in the
+owner's test: that the form mounts from the amount alone with the installed `@stripe/stripe-js` 9.17.0, and that nothing the
+dashboard offers is refused at confirm because the intent disallows redirects.
+
+Known limits, on purpose: the payment names no invoice - the office applies it (the owner's decision 1a-i), so a keyed card never
+pays an invoice in one click; a browser that dies between the intent's creation and its confirmation leaves an "Incomplete"
+PaymentIntent in the Stripe dashboard and nothing in PestFlow; the safety net needs the webhook connected (`stripe listen` on a dev
+machine); a second click is a second intent (the button is disabled while one is in flight - there is no client request key); an
+amount under Stripe's minimum charge is the provider's own refusal (502 with its message); a non-card method other than a bank debit
+would be recorded as CARD with the method's name as its reference (the dashboard is the control); the invoice modal's applications
+list words a PENDING bank debit "pending confirmation" (written for cash and checks); the cardholder name of an UNSAVED card goes to
+the bank and is not kept by PestFlow; whole-payment refunds only (C6.2e). Docs versus code, left as found: `server/seed.ts` :67
+("Recurring auto-charge to a saved card."), canon §13's Required fields (`accountId`, the old status words), V1 §1.4
+(`payments.accountId` / `serviceRecordId` / `providerPaymentId`), V1 §1.8 (`locations.publicId`, `access_tokens`, `customerVisible` -
+C6.2d's).
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -5278,3 +5384,33 @@ order / telephone order, a Stripe account feature that lets a card the office ke
 | 5 | "Process card" (asked early; its own pass, C6.2c): the Payment Element on a server-created on-session PaymentIntent; "also save this card on file" offered, unchecked; `CHARGE_CARD`; MOTO not pursued yet | **As recommended** - re-confirm at the start of that pass (the owner had not met the term MOTO) |
 | 6 | The magic link (asked early; its own pass, C6.2d): support and above create it from the invoice modal; 30 days or until paid, revocable; the page shows the company, invoice number, balance and PDF; full balance only; a required `APP_BASE_URL`; rate limiting on the public routes; the token hashed | **As recommended** - re-confirm at the start of that pass |
 | 7 | Partial refunds | **Later**, a small pass of their own after C6.2d (C6.2e) |
+
+**Owner's decisions of 2026-12-07 for Pass 43** (the start of Pass 43, C6.2c "Process card" - asked as numbered decisions with a
+recommendation each, before any code; answered by number, with two follow-ups after he moved the button):
+
+| # | Decision | Answer |
+|---|---|---|
+| 0a | Build C6.2c now; C5.5, C5.9 and C5.10 stay unscheduled | **Yes** (by answering the row's decisions) |
+| 0b | Re-confirm the early outline: the Payment Element on a server-created on-session PaymentIntent, "also save this card on file" unchecked, `CHARGE_CARD`, MOTO not pursued | **Confirmed** (MOTO explained again: a Stripe account feature that lets a card the office keys in for a customer on the phone skip the bank's 3-D Secure prompt) |
+| 1a | Where the button sits - recommended: the invoice modal, beside "Charge card on file" | **Changed: NOT the invoice modal** ("this may be putting too much on the invoice modal") - **the location's Invoices tab** |
+| 1a-i | On the location's tab the payment names no invoice - which one does it go to? Recommended: pick in the dialog | **Always on account** - it lands unapplied; the office applies it |
+| 1a-ii | Offer "For agreement" (designation) as Record Payment does | **Yes** |
+| 1b | The amount: a default the office may lower or raise | **Agreed** (as built it opens at the location's open balance) |
+| 2a | Nothing is written when the dialog opens; the intent is created only on Charge | **Agreed** - "I can't really see a purpose in logging an abandoned dialogue" |
+| 2b | After the browser confirms, the server reads the intent back and never trusts the body | **Agreed** |
+| 2c | The webhook records the payment when the browser dies after the bank approves | **Agreed** (as built on the existing unique request key - no new index was needed) |
+| 2d | A decline is a FAILED row; each attempt its own intent | **Agreed** |
+| 3a | No `wallets` option, no `payment_method_types` in code | **Agreed** |
+| 3b | Turn off in the Stripe dashboard: bank debits, buy-now-pay-later, Cash App Pay, Amazon Pay (Link already off) | **Agreed** |
+| 3c | A card-only Payment Method Configuration named by id in Settings → Payments - not now | **Agreed, add to the roadmap** (C6.2d) |
+| 3d | `allow_redirects: "never"` on the intent | **Agreed** |
+| 3e | A bank debit that gets through is recorded as ACH, PENDING until the webhook | **Agreed** |
+| 4 | 3-D Secure: the prompt opens in the office browser; not completed = cancelled and a FAILED row | **Agreed** |
+| 5a | Cardholder name always shown, required only when saving; nickname only when saving | **Agreed** |
+| 5b | A saved card is the account default only when it is the first; never attached to a profile or agreement | **Agreed** |
+| 5c | The card is saved only if the charge succeeds | **Agreed** |
+| 5d | The checkbox needs "Manage cards on file" as well as "Charge card on file" | **Agreed** |
+| 6a | Unsaved: `payment_method_id` null, the reference "Visa •••• 4242" read back, nothing else stored | **Agreed** |
+| 6b | The charge sits under the account's Stripe Customer | **Agreed** |
+| 7 | The existing whole-payment Refund, unchanged | **Agreed - "but partial refunds need to be on the roadmap"** (they are: C6.2e) |
+| 8 | `CHARGE_CARD`, no new permission | **Agreed** |

@@ -83,6 +83,7 @@ import {
   FAKE_PAYMENT_PROVIDER,
   PAYMENT_METHOD_ERROR_CODES,
   PAYMENT_PROVIDER_ERROR_CODES,
+  describeCardBrand,
   describeStoredPaymentMethod,
   describeStoredPaymentMethodShort,
   normalizeCardholderName,
@@ -103,7 +104,16 @@ import {
 } from "@shared/payment-methods";
 import { createPaymentProvider, isSupportedPaymentProvider } from "./integrations/payments/index";
 import { credentialsEncryptionReady, decryptCredential, encryptCredential, fingerprintCredential } from "./integrations/payments/credentials";
-import { PaymentProviderError, type ChargeResult, type PaymentProvider, type PaymentProviderCredentials } from "./integrations/payments/types";
+import { PaymentProviderError, type ChargeResult, type PaymentIntentResult, type PaymentProvider, type PaymentProviderCredentials } from "./integrations/payments/types";
+import {
+  PROCESS_CARD_ERROR_CODES,
+  PROCESS_CARD_FLOW,
+  type ProcessCardCompleteInput,
+  type ProcessCardErrorCode,
+  type ProcessCardIntentInput,
+  type ProcessCardResult,
+  type ProcessCardSession,
+} from "@shared/process-card";
 import { eq, and, or, inArray, notInArray, sql, gt, gte, lte, lt, asc, desc, ne, isNull, isNotNull, ilike, like, count, sum, max, type SQL } from "drizzle-orm";
 import {
   AUDIT_LOG_DEFAULT_LIMIT,
@@ -1322,11 +1332,16 @@ export class PaymentMethodError extends Error {
 // answer, recorded as a FAILED payment; these are the requests that never
 // reach the provider, plus a refund the provider did not complete.
 export class PaymentChargeError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 502, readonly code: PaymentChargeErrorCode, message: string, readonly details?: Record<string, unknown>) {
+  // Pass 43 (C6.2c): "Process card" refuses through the same class with its own codes (shared/process-card.ts).
+  constructor(readonly status: 400 | 403 | 404 | 409 | 502, readonly code: PaymentChargeErrorCode | ProcessCardErrorCode, message: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = "PaymentChargeError";
   }
 }
+
+/** Pass 43: the bank's 3-D Secure prompt opened in the office browser and was not completed - the intent is cancelled, the attempt kept as FAILED. */
+const PROCESS_CARD_AUTHENTICATION_INCOMPLETE_MESSAGE =
+  "The bank asked the cardholder to authenticate this payment and that was not completed. The card was not charged.";
 
 // Pass 42 (C6.2b; FB-023): an agreement write naming a card that is not an
 // ACTIVE card of the agreement location's account. The route answers 400
@@ -1933,6 +1948,9 @@ export interface IStorage {
   // a provider id.
   getInvoiceChargeOptions(invoiceId: string): Promise<InvoiceChargeOptions | undefined>;
   chargeInvoiceWithStoredCard(invoiceId: string, input: ChargeInvoiceInput, actor?: AuditActor | null): Promise<ChargeInvoiceResult>;
+  // Pass 43 (C6.2c): "Process card" - a card keyed in for one payment on the location's account.
+  createProcessCardIntent(locationId: string, input: ProcessCardIntentInput, actor?: AuditActor | null): Promise<ProcessCardSession>;
+  completeProcessCardPayment(locationId: string, input: ProcessCardCompleteInput, actor?: AuditActor | null): Promise<ProcessCardResult>;
   // Pass 42 (C6.2b): the batch card charge - the candidates, the confirmation
   // that enqueues the jobs, its progress, and the worker's handler.
   getAutoChargeCandidates(): Promise<AutoChargeCandidates>;
@@ -14797,6 +14815,25 @@ export class DatabaseStorage implements IStorage {
     if (!event.eventId) {
       throw new PaymentProviderError(400, PAYMENT_PROVIDER_ERROR_CODES.WEBHOOK_SIGNATURE_INVALID, "The webhook event carries no id");
     }
+    // Pass 43 (C6.2c), the owner's decision 2c: the safety net for "Process
+    // card". Its payment is normally written by the complete route when the
+    // browser reports back; an event about such an intent that finds no
+    // payment (the browser died after the bank answered) records it here.
+    // The intent is read back from the provider BEFORE the transaction - the
+    // event does not carry the card's display fields - and the collector is
+    // the user the intent's metadata names.
+    let processIntent: PaymentIntentResult | null = null;
+    if (
+      (event.kind === "charge_succeeded" || event.kind === "charge_failed") &&
+      event.externalChargeId &&
+      event.metadata.pestflowFlow === PROCESS_CARD_FLOW &&
+      event.metadata.pestflowOrgId === this.orgId
+    ) {
+      processIntent = await provider.retrievePaymentIntent(event.externalChargeId).catch(() => null);
+      if (processIntent && (processIntent.metadata.pestflowFlow !== PROCESS_CARD_FLOW || processIntent.metadata.pestflowOrgId !== this.orgId)) {
+        processIntent = null;
+      }
+    }
 
     return db.transaction(async (tx) => {
       const inserted = await tx
@@ -14832,6 +14869,19 @@ export class DatabaseStorage implements IStorage {
           .select()
           .from(paymentProviderCharges)
           .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.provider, provider.name), eq(paymentProviderCharges.paymentId, event.metadata.pestflowPaymentId)));
+      }
+      if (!charge && processIntent) {
+        let actor: AuditActor = SYSTEM_AUDIT_ACTOR;
+        const userId = processIntent.metadata.pestflowUserId;
+        if (userId) {
+          const [user] = await tx.select({ id: users.id }).from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+          if (user) actor = { userId: user.id, actorLabel: processIntent.metadata.pestflowUserLabel || null };
+        }
+        const recorded = await this.recordProcessCardIntentTx(tx, provider.name, processIntent, { actor });
+        if (!recorded) {
+          return finish("ignored", "The card payment was never attempted - nothing to record");
+        }
+        return finish(recorded.repeated ? "ignored" : "recorded", recorded.repeated ? "The payment was already recorded" : "Recorded from the provider - the browser never reported this card payment", recorded.paymentId);
       }
       if (!charge) {
         return finish("unmatched", "No PestFlow card payment carries this provider payment");
@@ -14904,6 +14954,297 @@ export class DatabaseStorage implements IStorage {
       return undefined;
     }
     return { locationId, card: card ?? null };
+  }
+
+  // =========================================================================
+  // Pass 43 (PLAN_ROADMAP_V2.md C6.2c): "Process card" - a card keyed in for
+  // ONE payment, from the Balance card of the location's Invoices tab
+  // (shared/process-card.ts tells the whole flow). Nothing is written when
+  // the intent is created: an abandoned dialog leaves no record (owner,
+  // decision 2a). The payment is written once, from the intent as the
+  // PROVIDER holds it - by the complete route when the browser reports back,
+  // or by the webhook when the browser never does - keyed on the intent's id
+  // (payment_provider_charges.idempotency_key "process:<intent>", unique per
+  // org), so the two can never write it twice. The money lands unapplied on
+  // the location's account; no invoice is named.
+  // =========================================================================
+
+  async createProcessCardIntent(locationId: string, input: ProcessCardIntentInput, actor?: AuditActor | null): Promise<ProcessCardSession> {
+    if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+      throw new PaymentChargeError(400, PROCESS_CARD_ERROR_CODES.AMOUNT_INVALID, "The amount to charge must be greater than zero");
+    }
+    const { provider, account: providerAccount } = await this.requirePaymentProviderTx(db);
+    const [location] = await db.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, locationId)));
+    if (!location) {
+      throw new PaymentChargeError(404, PROCESS_CARD_ERROR_CODES.LOCATION_NOT_FOUND, "Location not found");
+    }
+    if (!location.accountId) {
+      throw new PaymentChargeError(409, PROCESS_CARD_ERROR_CODES.NO_ACCOUNT, "This location has no account, so a card payment cannot be taken for it");
+    }
+    const designatedAgreementId = input.designatedAgreementId?.trim() || null;
+    if (designatedAgreementId) {
+      const [agreement] = await db.select({ locationId: agreements.locationId }).from(agreements).where(and(eq(agreements.orgId, this.orgId), eq(agreements.id, designatedAgreementId)));
+      if (!agreement) {
+        throw new PaymentChargeError(400, PROCESS_CARD_ERROR_CODES.AGREEMENT_INVALID, "Designated agreement not found");
+      }
+      if (agreement.locationId !== location.id) {
+        throw new PaymentChargeError(400, PROCESS_CARD_ERROR_CODES.AGREEMENT_INVALID, "The designated agreement belongs to a different location");
+      }
+    }
+    const account = await this.requireAccountTx(db, location.accountId);
+    const mapping = await this.ensureProviderCustomer(provider, account);
+    // The metadata is the server's own note to itself: it is what the
+    // complete route and the webhook read the location, the designation, the
+    // collector and the save instruction from - never the browser.
+    const intent = await provider.createPaymentIntent(
+      { externalCustomerId: mapping.providerCustomerId },
+      {
+        amountCents: input.amountCents,
+        saveForFutureUse: input.saveCard === true,
+        idempotencyKey: `process-card-${randomBytes(16).toString("hex")}`,
+        description: "Card payment on account",
+        metadata: {
+          pestflowOrgId: this.orgId,
+          pestflowFlow: PROCESS_CARD_FLOW,
+          pestflowLocationId: location.id,
+          pestflowAccountId: account.id,
+          pestflowUserId: actor?.userId ?? "",
+          pestflowUserLabel: (actor?.actorLabel ?? "").slice(0, 200),
+          pestflowAgreementId: designatedAgreementId ?? "",
+          pestflowSaveCard: input.saveCard === true ? "1" : "0",
+        },
+      },
+    );
+    return {
+      paymentIntentId: intent.paymentIntentId,
+      clientSecret: intent.clientSecret,
+      provider: provider.name,
+      mode: provider.mode,
+      publishableKey: providerAccount.publishableKey,
+      livemode: intent.livemode,
+      amountCents: input.amountCents,
+    };
+  }
+
+  /** The payment a "Process card" intent was recorded as, if it was. */
+  private async findProcessCardPaymentIdTx(reader: DbReader, paymentIntentId: string): Promise<string | null> {
+    const [row] = await reader
+      .select({ paymentId: paymentProviderCharges.paymentId })
+      .from(paymentProviderCharges)
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.idempotencyKey, `process:${paymentIntentId}`)));
+    return row?.paymentId ?? null;
+  }
+
+  private async describeProcessCardPayment(paymentId: string, repeated: boolean): Promise<ProcessCardResult> {
+    const [payment] = await db.select().from(payments).where(and(eq(payments.orgId, this.orgId), eq(payments.id, paymentId)));
+    if (!payment) {
+      throw new PaymentChargeError(404, PROCESS_CARD_ERROR_CODES.LOCATION_NOT_FOUND, "Payment not found");
+    }
+    const [card] = payment.paymentMethodId
+      ? await db.select().from(paymentMethods).where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, payment.paymentMethodId)))
+      : [];
+    return {
+      outcome: payment.status === "FAILED" ? "failed" : payment.status === "PENDING" ? "pending" : "captured",
+      repeated,
+      paymentId: payment.id,
+      paymentStatus: payment.status,
+      method: payment.method,
+      amountCents: payment.amountCents,
+      reference: payment.referenceNumber,
+      failureCode: payment.failureCode,
+      failureMessage: payment.failureMessage,
+      savedCard: card ? summarizeStoredPaymentMethod(card) : null,
+    };
+  }
+
+  // What the ledger records for an intent in the state the provider reports:
+  // CAPTURED (the money moved), PENDING (a bank debit still settling - the
+  // webhook settles it), FAILED (a decline, or a 3-D Secure prompt left
+  // open), or null - never attempted, nothing to record.
+  private processCardLedgerStatus(intent: PaymentIntentResult): { status: "CAPTURED" | "PENDING" | "FAILED"; failureCode: string | null; failureMessage: string | null } | null {
+    if (intent.status === "succeeded") return { status: "CAPTURED", failureCode: null, failureMessage: null };
+    if (intent.status === "processing") return { status: "PENDING", failureCode: null, failureMessage: null };
+    if (intent.status === "requires_action") {
+      return { status: "FAILED", failureCode: CHARGE_FAILURE_AUTHENTICATION_REQUIRED, failureMessage: PROCESS_CARD_AUTHENTICATION_INCOMPLETE_MESSAGE };
+    }
+    if (intent.failureCode || intent.failureMessage) {
+      return { status: "FAILED", failureCode: intent.failureCode ?? "card_declined", failureMessage: intent.failureMessage ?? "The card was declined" };
+    }
+    return null;
+  }
+
+  // The one writer of a "Process card" payment. Returns the payment's id and
+  // whether it already existed; null when the intent's state records nothing.
+  private async recordProcessCardIntentTx(
+    tx: DbTransaction,
+    providerName: string,
+    intent: PaymentIntentResult,
+    extras: { actor: AuditActor | null; nickname?: string | null; cardholderName?: string | null },
+  ): Promise<{ paymentId: string; repeated: boolean } | null> {
+    const existing = await this.findProcessCardPaymentIdTx(tx, intent.paymentIntentId);
+    if (existing) {
+      return { paymentId: existing, repeated: true };
+    }
+    const ledger = this.processCardLedgerStatus(intent);
+    if (!ledger) {
+      return null;
+    }
+    const [location] = await tx.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, intent.metadata.pestflowLocationId ?? "")));
+    if (!location) {
+      throw new PaymentChargeError(400, PROCESS_CARD_ERROR_CODES.INTENT_MISMATCH, "The card payment names a location this organization does not have");
+    }
+    // The designation was checked when the intent was created; an agreement
+    // that has since left the location is dropped rather than refused - the
+    // money has moved and must be recorded.
+    let designatedAgreementId: string | null = null;
+    if (intent.metadata.pestflowAgreementId) {
+      const [agreement] = await tx
+        .select({ id: agreements.id, locationId: agreements.locationId })
+        .from(agreements)
+        .where(and(eq(agreements.orgId, this.orgId), eq(agreements.id, intent.metadata.pestflowAgreementId)));
+      if (agreement && agreement.locationId === location.id) designatedAgreementId = agreement.id;
+    }
+
+    const instrument = intent.paymentMethod;
+    const isBankDebit = intent.methodType === "us_bank_account" || instrument?.type === "ach";
+    const reference = instrument
+      ? `${describeCardBrand(instrument.brand, instrument.type)} •••• ${instrument.last4}`
+      : intent.methodType
+        ? intent.methodType.replace(/_/g, " ")
+        : null;
+
+    // "Also save this card on file" (decision 5): only a card, only once the
+    // charge succeeded, only when the server itself asked the provider to
+    // keep it, and only against the account's own provider customer.
+    let savedCard: StoredPaymentMethod | null = null;
+    if (ledger.status === "CAPTURED" && intent.savedForFutureUse && intent.metadata.pestflowSaveCard === "1" && instrument?.type === "card" && location.accountId) {
+      const [mapping] = await tx
+        .select()
+        .from(paymentProviderCustomers)
+        .where(and(
+          eq(paymentProviderCustomers.orgId, this.orgId),
+          eq(paymentProviderCustomers.accountId, location.accountId),
+          eq(paymentProviderCustomers.provider, providerName),
+          eq(paymentProviderCustomers.providerCustomerId, intent.externalCustomerId ?? ""),
+        ));
+      if (mapping) {
+        const [known] = await tx
+          .select()
+          .from(paymentMethods)
+          .where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.providerPaymentMethodId, instrument.externalPaymentMethodId)));
+        if (known) {
+          savedCard = known.accountId === location.accountId && known.status === "active" ? known : null;
+        } else {
+          const active = await this.listActivePaymentMethodsTx(tx, location.accountId);
+          const [inserted] = await tx
+            .insert(paymentMethods)
+            .values({
+              orgId: this.orgId,
+              accountId: location.accountId,
+              locationId: location.id,
+              provider: providerName,
+              providerCustomerId: mapping.providerCustomerId,
+              providerPaymentMethodId: instrument.externalPaymentMethodId,
+              type: "card",
+              brand: instrument.brand,
+              last4: instrument.last4,
+              expMonth: instrument.expMonth,
+              expYear: instrument.expYear,
+              // Today's rule (Pass 40): the account's first active card is its default; nothing else is pointed at it.
+              isDefault: active.length === 0,
+              status: "active",
+              livemode: intent.livemode,
+              nickname: normalizePaymentMethodNickname(extras.nickname),
+              cardholderName: normalizeCardholderName(instrument.cardholderName) ?? normalizeCardholderName(extras.cardholderName),
+              addedByUserId: extras.actor?.userId ?? null,
+              addedByLabel: extras.actor?.actorLabel ?? null,
+            })
+            .returning();
+          await this.auditCreatedTx(tx, "payment_method", inserted.id, paymentMethodAuditSnapshot(inserted), extras.actor);
+          savedCard = inserted;
+        }
+      }
+    }
+
+    const [payment] = await tx
+      .insert(payments)
+      .values({
+        orgId: this.orgId,
+        customerId: location.customerId,
+        locationId: location.id,
+        // A bank debit the provider's dashboard offered is recorded as what it is (decision 3e).
+        method: isBankDebit ? "ACH" : "CARD",
+        amountCents: intent.amountCents,
+        status: ledger.status,
+        designatedAgreementId,
+        referenceNumber: reference,
+        memo: isBankDebit ? "Bank debit taken through Process card" : "Card keyed in at the office (Process card)",
+        receivedAt: new Date(),
+        collectedByUserId: extras.actor?.userId ?? null,
+        collectedByLabel: extras.actor?.actorLabel ?? null,
+        paymentMethodId: savedCard?.id ?? null,
+        failureCode: ledger.failureCode,
+        failureMessage: ledger.failureMessage,
+      })
+      .returning();
+    await tx.insert(paymentProviderCharges).values({
+      orgId: this.orgId,
+      paymentId: payment.id,
+      invoiceId: null,
+      provider: providerName,
+      livemode: intent.livemode,
+      providerPaymentId: intent.paymentIntentId,
+      idempotencyKey: `process:${intent.paymentIntentId}`,
+    });
+    await this.recordAuditLogTx(tx, {
+      entityType: "payment",
+      entityId: payment.id,
+      action: ledger.status === "CAPTURED" ? "payment_captured" : ledger.status === "FAILED" ? "payment_failed" : "payment_recorded",
+      actor: extras.actor,
+      after: payment,
+    });
+    return { paymentId: payment.id, repeated: false };
+  }
+
+  async completeProcessCardPayment(locationId: string, input: ProcessCardCompleteInput, actor?: AuditActor | null): Promise<ProcessCardResult> {
+    const { provider } = await this.requirePaymentProviderTx(db);
+    const paymentIntentId = input.paymentIntentId.trim();
+    const intent = await provider.retrievePaymentIntent(paymentIntentId);
+    if (intent.metadata.pestflowOrgId !== this.orgId || intent.metadata.pestflowFlow !== PROCESS_CARD_FLOW || intent.metadata.pestflowLocationId !== locationId) {
+      throw new PaymentChargeError(400, PROCESS_CARD_ERROR_CODES.INTENT_MISMATCH, "That card payment was not started for this location");
+    }
+    // Anything short of approved (or still settling) is closed at the
+    // provider before it is recorded, so a declined or abandoned intent can
+    // never be confirmed later behind the ledger's back.
+    if (intent.status !== "succeeded" && intent.status !== "processing" && intent.status !== "canceled") {
+      await provider.cancelCharge(intent.paymentIntentId).catch(() => undefined);
+    }
+    const extras = { actor: actor ?? null, nickname: input.nickname ?? null, cardholderName: input.cardholderName ?? null };
+    let recorded: { paymentId: string; repeated: boolean } | null;
+    try {
+      recorded = await db.transaction((tx) => this.recordProcessCardIntentTx(tx, provider.name, intent, extras));
+    } catch (error) {
+      // The webhook recorded the same intent at the same moment: the unique key refused this write, so answer the webhook's row.
+      if ((error as { code?: string } | null)?.code !== "23505") throw error;
+      const paymentId = await this.findProcessCardPaymentIdTx(db, intent.paymentIntentId);
+      if (!paymentId) throw error;
+      recorded = { paymentId, repeated: true };
+    }
+    if (!recorded) {
+      return {
+        outcome: "not_charged",
+        repeated: false,
+        paymentId: null,
+        paymentStatus: null,
+        method: null,
+        amountCents: intent.amountCents,
+        reference: null,
+        failureCode: null,
+        failureMessage: null,
+        savedCard: null,
+      };
+    }
+    return this.describeProcessCardPayment(recorded.paymentId, recorded.repeated);
   }
 
   // =========================================================================
