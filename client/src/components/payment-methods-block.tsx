@@ -74,7 +74,7 @@ export function useAccountPaymentMethods(accountId: string | null | undefined) {
 
 // One Stripe.js load per publishable key for the life of the page.
 const stripeLoaders = new Map<string, Promise<Stripe | null>>();
-function getStripe(publishableKey: string): Promise<Stripe | null> {
+export function getStripe(publishableKey: string): Promise<Stripe | null> {
   let loader = stripeLoaders.get(publishableKey);
   if (!loader) {
     loader = loadStripe(publishableKey);

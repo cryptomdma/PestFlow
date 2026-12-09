@@ -21,13 +21,17 @@
 // Pass 41 (C6.2a) added the money half: `charge` (decided by the amount's
 // last two digits - see the method), `cancelCharge`, `refund` (re_fake_<n>
 // for a charge this process approved) and `handleWebhook` (an HMAC-SHA256
-// signature over the raw body, Stripe's event type names).
+// signature over the raw body, Stripe's event type names). Pass 43 (C6.2c)
+// added the on-session intent of "Process card": `createPaymentIntent` /
+// `retrievePaymentIntent` (see the method for how the amount picks the outcome).
 
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { PAYMENT_PROVIDER_ERROR_CODES } from "@shared/payment-methods";
 import {
   PaymentProviderError,
   type ChargeResult,
+  type PaymentIntentRef,
+  type PaymentIntentResult,
   type PaymentMethodRef,
   type PaymentProvider,
   type PaymentProviderCredentials,
@@ -48,6 +52,10 @@ const chargesByKey = new Map<string, ChargeResult>();
 const succeededCharges = new Map<string, number>();
 const cancelledCharges = new Set<string>();
 const refundsByKey = new Map<string, RefundResult>();
+// Pass 43: the "Process card" intents this process minted, and the tag that keeps their ids unique across restarts.
+const RUN_TAG = randomBytes(3).toString("hex");
+const processIntents = new Map<string, PaymentIntentResult>();
+const processIntentsByKey = new Map<string, string>();
 
 function requestFailed(message: string): PaymentProviderError {
   return new PaymentProviderError(502, PAYMENT_PROVIDER_ERROR_CODES.REQUEST_FAILED, `Fake provider: ${message}`, { providerCode: "resource_missing" });
@@ -139,8 +147,79 @@ export function createFakePaymentProvider(credentials: PaymentProviderCredential
       return result;
     },
 
+    // Pass 43 (C6.2c, "Process card"). The double has no browser, so the
+    // intent is "confirmed" the moment it is created, its outcome decided by
+    // the amount's last two digits as `charge` decides its own: ..05 the bank
+    // declined (requires_payment_method with the refusal), ..55 the bank's
+    // 3-D Secure prompt is still open (requires_action), ..77 a bank debit
+    // still settling (processing, a us_bank_account), ..33 never attempted
+    // (requires_payment_method with no refusal - an abandoned dialog), ..99
+    // the request itself fails, anything else a card that succeeded. The ids
+    // carry a per-process tag, so a restart on the same database never mints
+    // an id an earlier boot already recorded a payment under.
+    async createPaymentIntent(customer, input): Promise<PaymentIntentRef> {
+      const known = processIntentsByKey.get(input.idempotencyKey);
+      if (known) return { paymentIntentId: known, clientSecret: `${known}_secret_fake`, livemode };
+      const cents = input.amountCents % 100;
+      if (cents === 99) {
+        throw requestFailed("the payment intent request failed");
+      }
+      counter += 1;
+      const n = counter;
+      const id = `pi_fake_${RUN_TAG}_${n}`;
+      const bank = cents === 77;
+      const method: PaymentMethodRef = {
+        externalPaymentMethodId: `pm_fake_${RUN_TAG}_${n}`,
+        externalCustomerId: customer.externalCustomerId,
+        type: bank ? "ach" : "card",
+        brand: bank ? "Fake Bank" : n % 2 ? "visa" : "mastercard",
+        last4: String(4000 + (n % 1000)).padStart(4, "0"),
+        expMonth: bank ? null : (n % 12) + 1,
+        expYear: bank ? null : 2030 + (n % 5),
+        livemode,
+        cardholderName: null,
+      };
+      const base = {
+        paymentIntentId: id,
+        livemode,
+        amountCents: input.amountCents,
+        externalCustomerId: customer.externalCustomerId,
+        metadata: { ...(input.metadata ?? {}) },
+      };
+      let intent: PaymentIntentResult;
+      if (cents === 5) {
+        intent = { ...base, status: "requires_payment_method", methodType: "card", paymentMethod: method, savedForFutureUse: false, failureCode: "insufficient_funds", failureMessage: "Your card has insufficient funds." };
+      } else if (cents === 55) {
+        intent = { ...base, status: "requires_action", methodType: "card", paymentMethod: method, savedForFutureUse: false, failureCode: null, failureMessage: null };
+      } else if (cents === 33) {
+        intent = { ...base, status: "requires_payment_method", methodType: null, paymentMethod: null, savedForFutureUse: false, failureCode: null, failureMessage: null };
+      } else if (bank) {
+        intent = { ...base, status: "processing", methodType: "us_bank_account", paymentMethod: method, savedForFutureUse: false, failureCode: null, failureMessage: null };
+      } else {
+        intent = { ...base, status: "succeeded", methodType: "card", paymentMethod: method, savedForFutureUse: input.saveForFutureUse, failureCode: null, failureMessage: null };
+        succeededCharges.set(id, input.amountCents);
+        if (input.saveForFutureUse) attachedMethods.add(method.externalPaymentMethodId);
+      }
+      processIntents.set(id, intent);
+      processIntentsByKey.set(input.idempotencyKey, id);
+      return { paymentIntentId: id, clientSecret: `${id}_secret_fake`, livemode };
+    },
+
+    async retrievePaymentIntent(paymentIntentId): Promise<PaymentIntentResult> {
+      const intent = processIntents.get(paymentIntentId);
+      if (!intent) {
+        throw requestFailed(`No such payment_intent: '${paymentIntentId}'`);
+      }
+      return { ...intent, metadata: { ...intent.metadata } };
+    },
+
     async cancelCharge(externalChargeId) {
       cancelledCharges.add(externalChargeId);
+      // An open "Process card" intent closes, keeping its last refusal - as the real provider's does.
+      const intent = processIntents.get(externalChargeId);
+      if (intent && intent.status !== "succeeded" && intent.status !== "processing") {
+        processIntents.set(externalChargeId, { ...intent, status: "canceled" });
+      }
     },
 
     async refund(externalChargeId, amountCents, idempotencyKey): Promise<RefundResult> {

@@ -35,7 +35,8 @@ import { InvoiceStatusBadge, InvoiceStatusIcon } from "@/components/invoice-stat
 import { StatementDialog } from "@/components/statement-dialog";
 import { StatementDocumentActions } from "@/components/statement-document-actions";
 import { describeStatementPeriod, STATEMENT_VARIANT_LABELS, type StatementInfo } from "@shared/statements";
-import { DollarSign, FileText, ReceiptText } from "lucide-react";
+import { ProcessCardDialog } from "@/components/process-card-dialog";
+import { CreditCard, DollarSign, FileText, ReceiptText } from "lucide-react";
 
 // PLAN_BILLING_V1_1.md D5 / D4: the location's ledger, on its Invoices tab.
 // Balances at the top (open, on account, pending), then every payment and
@@ -488,6 +489,7 @@ export function LocationLedgerPanel({
   const authority = { canConfirm: can(role, PERMISSIONS.CONFIRM_PAYMENT), canConfirmCash: can(role, PERMISSIONS.CONFIRM_CASH_PAYMENT) };
   const canVoid = can(role, PERMISSIONS.VOID_PAYMENT);
   const canRefund = can(role, PERMISSIONS.REFUND_PAYMENT);
+  const canProcessCard = can(role, PERMISSIONS.CHARGE_CARD);
   const canCredit = can(role, PERMISSIONS.ISSUE_CREDIT_MEMO);
   const canAddFee = can(role, PERMISSIONS.GENERATE_INVOICE);
   // Pass 15: a statement is a customer-facing billing document the office
@@ -514,7 +516,14 @@ export function LocationLedgerPanel({
     [invoices],
   );
 
+  // What "Process card" opens with: everything this location still owes.
+  const openBalanceCents = useMemo(
+    () => invoices.filter((invoice) => isInvoiceIssued(invoice.status)).reduce((sum, invoice) => sum + Math.max(invoice.balanceDueCents, 0), 0),
+    [invoices],
+  );
+
   const [recordOpen, setRecordOpen] = useState(false);
+  const [processCardOpen, setProcessCardOpen] = useState(false);
   const [creditOpen, setCreditOpen] = useState(false);
   const [feeOpen, setFeeOpen] = useState(false);
   const [statementOpen, setStatementOpen] = useState(false);
@@ -553,6 +562,12 @@ export function LocationLedgerPanel({
               {canRecord ? (
                 <Button size="sm" variant="outline" onClick={() => setRecordOpen(true)} data-testid="button-record-location-payment">
                   <DollarSign className="h-3 w-3 mr-1" /> Record Payment
+                </Button>
+              ) : null}
+              {/* Pass 43 (C6.2c): a card keyed in for one payment - on account, unapplied (owner, 2026-12-07: here, not on the invoice modal). */}
+              {canProcessCard ? (
+                <Button size="sm" variant="outline" onClick={() => setProcessCardOpen(true)} data-testid="button-process-card">
+                  <CreditCard className="h-3 w-3 mr-1" /> Process card
                 </Button>
               ) : null}
               {canCredit ? (
@@ -699,6 +714,9 @@ export function LocationLedgerPanel({
       ) : null}
 
       <RecordPaymentDialog open={recordOpen} onOpenChange={setRecordOpen} locationId={locationId} agreements={agreements} />
+      {canProcessCard ? (
+        <ProcessCardDialog open={processCardOpen} onOpenChange={setProcessCardOpen} locationId={locationId} agreements={agreements} defaultAmountCents={openBalanceCents} />
+      ) : null}
       <IssueCreditMemoDialog open={creditOpen} onOpenChange={setCreditOpen} locationId={locationId} invoices={invoices} />
       <StatementDialog
         open={statementOpen}

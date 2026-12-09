@@ -353,8 +353,16 @@ with no pointer resolves to - `resolveProfilePaymentMethod` in `shared/payment-m
   is how the nightly billing run's invoices are charged (the run itself charges nothing). Each confirmed
   invoice is charged for what it can still take, never more, as its own Payment (§14); a decline leaves it
   open and never stops the rest. `CHARGE_CARD`.
-* Still later: a card keyed in for one payment ("Process card", C6.2c), the "pay this invoice" link (C6.2d),
-  partial refunds (C6.2e); ACH is named and not captured.
+* **A card that is NOT on file (Pass 43, PLAN_ROADMAP_V2.md C6.2c - "Process card").** A card keyed in for one
+  payment, from the Balance card of the location's Invoices tab (`CHARGE_CARD`). It needs no card on file and
+  leaves none: the Payment (§14) carries only the brand and last four the provider reports. "Also save this card
+  on file" is the one way it becomes a `payment_methods` row - offered unchecked, only to a role that also holds
+  `MANAGE_PAYMENT_METHODS`, stored only when the charge succeeds, with the cardholder name (required then) and an
+  optional nickname; it is the account's default only when it is the account's first card, and nothing - no
+  billing profile, no agreement - is pointed at it. Which payment methods the provider's form offers is decided
+  in the provider's dashboard, never in code.
+* Still later: the "pay this invoice" link (C6.2d), partial refunds (C6.2e); ACH is named and never captured
+  as a stored instrument.
 
 ---
 
@@ -1563,6 +1571,13 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   names its own card (§4, §9) - but the act is the office's: it confirms a list, and each invoice on it becomes
   one card Payment for what the invoice can still take. Nothing in the nightly billing run or in invoice
   generation charges a card.
+* A card **keyed in for one payment** (Pass 43, C6.2c - "Process card") is the same kind of Payment: settled by
+  the provider, `CAPTURED` at once, never voided or hand-confirmed, refunded whole. It names **no invoice**: it
+  lands on the Location's account as unapplied money (optionally designated to an Agreement, as a deposit by
+  check is) and the office applies it. Nothing is recorded until the provider has an answer - opening or
+  abandoning the dialog writes nothing - and the answer is always read back from the provider, never taken
+  from the browser. A decline, or a bank authentication prompt (3-D Secure) that was not completed, is a
+  `FAILED` Payment.
 * Cash, check and "other" post `PENDING`; a check confirms on clearance, cash only by a user with
   cash-handling authority. A pending payment may be applied and shows on the invoice; it **counts**
   only once confirmed.
@@ -1679,7 +1694,9 @@ Money collection or recorded payment event.
 * locationId — the balance lives here (D4), so it is required
 * method (`CASH` | `CHECK` | `OTHER` - recorded by hand; `CARD` - written only by the charge through
   the provider since Pass 41, C6.2a, and still refused by the Record Payment route, since a card payment
-  is a fact the provider reports; `ACH` named, not captured)
+  is a fact the provider reports; `ACH` - never a stored instrument, written only when a bank debit the
+  provider's dashboard offers is used on "Process card", Pass 43, and then `PENDING` until the provider
+  settles it)
 * amountCents
 * status (`PENDING` | `CONFIRMED` | `VOIDED` | `REFUNDED` for the manual instruments; a card payment
   is `PENDING` only until the provider answers, then `CAPTURED` (counts at once) or `FAILED` (holds
@@ -1707,7 +1724,8 @@ Money collection or recorded payment event.
 * proofAttachmentId — not built (check photo / cash signature from the historical plan)
 * paymentMethodId nullable — the card on file a `CARD` payment was charged to (Pass 41; PestFlow's own
   id, display fields only behind it); `referenceNumber` holds the card as the office reads it
-  ("Visa •••• 4242")
+  ("Visa •••• 4242"). Null on a card keyed in for one payment and not saved (Pass 43) - the reference is
+  then all PestFlow keeps of the card
 * failureCode / failureMessage nullable — why a card charge did not go through (the bank's decline
   code and text; `authentication_required` when the bank would only approve with the cardholder
   present - that attempt is cancelled at the provider, never left open; `provider_error` when the
@@ -1736,6 +1754,18 @@ can take when the job runs. A decline, a 3-D Secure demand and a rule refusal ar
 event is `SENT` with its result and is never retried; only a job that throws before an answer is retried,
 with a growing delay, up to five attempts. A retry cannot charge twice: the charge's request key is the
 event's id, so a job that already wrote its Payment answers that Payment.
+
+**A keyed-in card (Pass 43, C6.2c - "Process card").** Two routes under `CHARGE_CARD`:
+`POST /api/locations/:locationId/card-payments/intent` asks the provider for an on-session payment intent when
+the office clicks Charge and **writes nothing** (the location, the designation, the collector and the save
+instruction travel as the intent's metadata - the server's note to itself); the browser confirms the intent
+with the provider's own form; `POST .../card-payments/complete` reads the intent **back from the provider** and
+writes the Payment from what it says - `CAPTURED`, `FAILED` (the bank's reason; `authentication_required` when
+the 3-D Secure prompt was not completed, the intent cancelled), `PENDING` for a bank debit still settling, or
+nothing at all for an intent that was never attempted. Its `payment_provider_charges` row has no invoice and the
+request key `process:<the provider's payment id>`, which is what makes the Payment single: the provider's
+webhook writes the same Payment from the same intent when the browser never reports back (signed by the user
+the metadata names), and whichever arrives second answers the first's row.
 
 An Invoice's money comes to it only through **payment_applications** and **credit_applications**
 (paymentId or creditMemoId, invoiceId, amountCents, appliedBy / appliedAt, released + releasedBy /
@@ -1930,7 +1960,11 @@ none). The webhook deliveries themselves (`payment_provider_events`) are a provi
 Pass 42 (C6.2b) an agreement's snapshot names its card beside the id (`paymentMethod`, the card as the office
 reads it - never a provider id), so naming, changing or clearing the agreement's card is an ordinary `update` on
 the agreement, the one a card's removal causes included; a batch charge writes each Payment's own rows, signed by
-the user who confirmed the list, and the outbox rows (`outbox_events`) are a job log, not audit rows. There is no
+the user who confirmed the list, and the outbox rows (`outbox_events`) are a job log, not audit rows. Since Pass 43
+(C6.2c) a card keyed in for one payment writes ONE row when its Payment is written - `payment_captured`,
+`payment_failed`, or `payment_recorded` for a bank debit still settling - signed by the user who charged, also when
+the provider's webhook is the writer; a card saved with it writes its own `payment_method` `created` row; creating
+or abandoning the provider's intent writes nothing. There is no
 `account` entity: the account's facts are logged on the
 location whose primary flag moved or on the customer. `service_records`' content edits are D9's
 `ticket_edited`; a price change is Pass 8's `price_overridden`.

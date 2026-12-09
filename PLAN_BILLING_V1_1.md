@@ -238,9 +238,14 @@ card icon on the ticket / dispatch sheet / technician's appointment details. **L
 2026-12-07):** the per-agreement card (`agreements.paymentMethodId`, the pointer only - FB-023), the billing
 profile's `autoChargeOnFile` (frozen into the invoice at issue), "Charge cards on file" - the confirmation that
 charges every eligible invoice, after a batch and on the Invoices screen - and the outbox worker that runs the
-charges (a decline is final, never retried). Still to come: a keyed-in card ("Process card", C6.2c), the magic
-link (C6.2d), partial refunds (C6.2e); ACH stays refused. The Record Payment
-route below still takes the manual methods only - a card payment is never typed in.
+charges (a decline is final, never retried). **Landed in Pass 43 (C6.2c, 2026-12-07):** "Process card" on the
+Balance card of the location's Invoices tab - a card keyed in for one payment through the provider's own form
+(an on-session intent created only when Charge is clicked; nothing is written for an abandoned dialog), read
+back from the provider and recorded CAPTURED or FAILED, always unapplied on the location's account (D4: the
+office applies it; an optional agreement designation as below), with "also save this card on file" offered
+unchecked. Still to come: the magic link (C6.2d), partial refunds (C6.2e); ACH is not captured as a stored
+instrument. The Record Payment
+route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:
 
 - `payments` (append-only; CASH | CHECK | OTHER now; CARD/ACH enums present but unreachable until

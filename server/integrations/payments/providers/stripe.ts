@@ -23,6 +23,9 @@ import {
   type RefundResult,
   type WebhookEvent,
   type PaymentCustomerRef,
+  type PaymentIntentRef,
+  type PaymentIntentResult,
+  type PaymentIntentStatus,
   type PaymentMethodRef,
   type PaymentProvider,
   type PaymentProviderCredentials,
@@ -34,6 +37,12 @@ const SETUP_INTENT_STATUSES: ReadonlyArray<SetupIntentStatus> = ["requires_payme
 
 function toSetupIntentStatus(status: string): SetupIntentStatus {
   return (SETUP_INTENT_STATUSES as readonly string[]).includes(status) ? (status as SetupIntentStatus) : "unknown";
+}
+
+const PAYMENT_INTENT_STATUSES: ReadonlyArray<PaymentIntentStatus> = ["succeeded", "processing", "requires_action", "requires_payment_method", "requires_confirmation", "canceled"];
+
+function toPaymentIntentStatus(status: string): PaymentIntentStatus {
+  return (PAYMENT_INTENT_STATUSES as readonly string[]).includes(status) ? (status as PaymentIntentStatus) : "unknown";
 }
 
 function idOf(value: string | { id: string } | null | undefined): string | null {
@@ -204,6 +213,63 @@ export function createStripeProvider(credentials: PaymentProviderCredentials): P
             failureMessage: cardError.message ?? "The card was declined",
           };
         }
+        throw toProviderError(error);
+      }
+    },
+
+    // Pass 43 (C6.2c, "Process card"): an UNCONFIRMED on-session
+    // PaymentIntent for the browser's Payment Element to confirm. Nothing
+    // names or excludes a payment method (no payment_method_types - the
+    // Stripe dashboard decides, owner 2026-12-03); `allow_redirects: "never"`
+    // keeps methods that would take the office browser to another site off
+    // this form (owner, 2026-12-07, decision 3d). `setup_future_usage` is set
+    // only for "also save this card on file": Stripe then keeps the card on
+    // the customer once - and only if - the payment succeeds.
+    async createPaymentIntent(customer, input): Promise<PaymentIntentRef> {
+      try {
+        const intent = await stripe.paymentIntents.create(
+          {
+            amount: input.amountCents,
+            currency: CHARGE_CURRENCY,
+            customer: customer.externalCustomerId,
+            automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+            ...(input.saveForFutureUse ? { setup_future_usage: "off_session" as const } : {}),
+            ...(input.description ? { description: input.description } : {}),
+            ...(input.metadata ? { metadata: input.metadata } : {}),
+          },
+          { idempotencyKey: input.idempotencyKey },
+        );
+        if (!intent.client_secret) {
+          throw new PaymentProviderError(502, PAYMENT_PROVIDER_ERROR_CODES.REQUEST_FAILED, "Stripe: the PaymentIntent came back without a client secret");
+        }
+        return { paymentIntentId: intent.id, clientSecret: intent.client_secret, livemode: intent.livemode };
+      } catch (error) {
+        throw toProviderError(error);
+      }
+    },
+
+    async retrievePaymentIntent(paymentIntentId): Promise<PaymentIntentResult> {
+      try {
+        const intent = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["payment_method"] });
+        // A declined attempt leaves the intent without a payment method; the
+        // one that was refused is on last_payment_error.
+        const attached = intent.payment_method && typeof intent.payment_method !== "string" ? intent.payment_method : null;
+        const method = attached ?? intent.last_payment_error?.payment_method ?? null;
+        const lastError = intent.last_payment_error ?? null;
+        return {
+          paymentIntentId: intent.id,
+          status: toPaymentIntentStatus(intent.status),
+          livemode: intent.livemode,
+          amountCents: intent.status === "succeeded" ? intent.amount_received || intent.amount : intent.amount,
+          externalCustomerId: idOf(intent.customer),
+          methodType: method?.type ?? null,
+          paymentMethod: method ? toPaymentMethodRef(method, intent.livemode) : null,
+          savedForFutureUse: intent.status === "succeeded" && intent.setup_future_usage === "off_session",
+          failureCode: lastError ? lastError.decline_code ?? lastError.code ?? "card_declined" : null,
+          failureMessage: lastError ? lastError.message ?? "The card was declined" : null,
+          metadata: intent.metadata ?? {},
+        };
+      } catch (error) {
         throw toProviderError(error);
       }
     },

@@ -236,7 +236,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   edit_any_service_instructions: "Change a service's instructions whoever added it; without it, only on a service you added in the field.",
   view_other_technician_work: "Open any technician's day on the Tech View; without it, only your own.",
   manage_payment_methods: "Add a card on file for an account, make one the default or remove one (the last four is visible to everyone).",
-  charge_card: "Charge an invoice to a card on file from the invoice (the charge counts as paid at once).",
+  charge_card: "Charge an invoice to a card on file from the invoice, or key a card in for one payment from the location's Invoices tab (the charge counts as paid at once).",
   view_card_on_file: "Open the card behind the card icon on a ticket, the dispatch sheet and the technician's appointment details - last four, expiry, nickname.",
   manage_settings: "Every Settings card - reference lists, templates, zones, rules, role profiles, users and technicians, the payment provider.",
 };

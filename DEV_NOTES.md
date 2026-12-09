@@ -51,7 +51,7 @@ empty database as above; to check an existing one, compare
 - The agent's scratchpad is per machine and per session: a kit a handoff names (`smoke40.mts`,
   `pass41-inventory.md`) exists only where that session ran.
 
-## Payments (Stripe) locally - Pass 40 (C6.1), Pass 41 (C6.2a) and Pass 42 (C6.2b)
+## Payments (Stripe) locally - Pass 40 (C6.1), Pass 41 (C6.2a), Pass 42 (C6.2b) and Pass 43 (C6.2c)
 - Add `PAYMENT_CREDENTIALS_KEY` to `.env` (64 hex characters; `PROJECT_MAP.md` has the one-liner) and restart,
   or Settings → Payments cannot store a key and every boot warns.
 - Connect a Stripe **test** account on Settings → Payments: mode Test, the `pk_test_...` publishable key and
@@ -96,6 +96,25 @@ empty database as above; to check an existing one, compare
 - The outbox, by hand: `SELECT status, attempts, last_error, result FROM outbox_events ORDER BY created_at DESC`.
   SENT = handled (the result says captured / failed / skipped), PENDING with `attempts` > 0 = waiting to be
   retried after an error, FAILED = gave up after 5 attempts or no handler.
+- **Process card (Pass 43).** With a test account connected, open any customer → the location's Invoices tab →
+  the Balance card → **Process card**. The dialog opens at the location's open balance; type the amount, the
+  card (4242 4242 4242 4242 approves; 4000 0000 0000 0002 is declined - a Failed payment row appears and the
+  dialog stays open; 4000 0025 0000 3155 opens the bank's 3-D Secure test prompt over the dialog - Complete
+  charges, Fail records a Failed row) and Charge. The payment appears under "Payments and credits" as Card,
+  Captured, unapplied - Apply puts it on an invoice, Refund sends it back. Tick "Also save this card on file"
+  (the cardholder name is then required) and the card appears in Edit Location's Cards on file. Nothing reaches
+  PestFlow or Stripe until Charge is clicked; a charge shows in the Stripe dashboard as "Card payment on
+  account" under the customer. What the form offers besides a card (Link, wallets, bank debits, pay-later) is
+  whatever Settings → Payment methods in the Stripe dashboard enables - nothing is hidden in code; methods that
+  redirect to another site never appear here. Check the card numbers against Stripe's testing page if one
+  behaves differently.
+- The safety net: with `stripe listen` forwarding (above), a card payment whose browser tab was closed right
+  after the bank approved is still recorded when `payment_intent.succeeded` arrives. Without the webhook that
+  payment exists only in the Stripe dashboard.
+- The fake provider's "Process card" intent is confirmed the moment it is created, by the amount's last two
+  digits: ..05 declined, ..55 3-D Secure left open, ..77 a bank debit still processing, ..33 never attempted,
+  ..99 the request fails, anything else approved (the Pass 43 smoke test drives the two routes and the webhook
+  with it; the browser dialog has no form for the fake provider and says so).
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
