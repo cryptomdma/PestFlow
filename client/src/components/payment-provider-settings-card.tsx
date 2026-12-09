@@ -52,18 +52,35 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
   const { toast } = useToast();
   const { data: summary, isLoading } = useQuery<PaymentProviderAccountSummary>({ queryKey: ["/api/payment-provider"] });
   const { data: changes } = useQuery<AuditLogEntry[]>({ queryKey: [`/api/audit-logs?entityType=payment_provider_account&limit=${RECENT_PROVIDER_CHANGES_LIMIT}`] });
-  const [form, setForm] = useState<{ mode: PaymentProviderMode; publishableKey: string; secretKey: string; webhookSecret: string; connectedAccountId: string }>({
+  const [form, setForm] = useState<{
+    mode: PaymentProviderMode;
+    publishableKey: string;
+    secretKey: string;
+    webhookSecret: string;
+    connectedAccountId: string;
+    payLinkConfigurationId: string;
+    processCardConfigurationId: string;
+  }>({
     mode: "test",
     publishableKey: "",
     secretKey: "",
     webhookSecret: "",
     connectedAccountId: "",
+    payLinkConfigurationId: "",
+    processCardConfigurationId: "",
   });
   const [disconnecting, setDisconnecting] = useState(false);
 
   useEffect(() => {
     if (summary) {
-      setForm((prev) => ({ ...prev, mode: summary.mode ?? "test", publishableKey: summary.publishableKey ?? "", connectedAccountId: summary.connectedAccountId ?? "" }));
+      setForm((prev) => ({
+        ...prev,
+        mode: summary.mode ?? "test",
+        publishableKey: summary.publishableKey ?? "",
+        connectedAccountId: summary.connectedAccountId ?? "",
+        payLinkConfigurationId: summary.payLinkConfigurationId ?? "",
+        processCardConfigurationId: summary.processCardConfigurationId ?? "",
+      }));
     }
   }, [summary]);
 
@@ -79,6 +96,9 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
         mode: data.mode,
         publishableKey: data.publishableKey.trim() || null,
         connectedAccountId: data.connectedAccountId.trim() || null,
+        // Pass 44 (C6.2d): blank = the account's default configuration.
+        payLinkConfigurationId: data.payLinkConfigurationId.trim() || null,
+        processCardConfigurationId: data.processCardConfigurationId.trim() || null,
         ...(data.secretKey.trim() ? { secretKey: data.secretKey.trim() } : {}),
         ...(data.webhookSecret.trim() ? { webhookSecret: data.webhookSecret.trim() } : {}),
       };
@@ -144,6 +164,10 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
                 <dd className="font-mono" data-testid="text-payment-provider-connected-account">{summary.connectedAccountId ?? "the organization's own account"}</dd>
                 <dt className="text-muted-foreground">Webhook signing secret</dt>
                 <dd data-testid="text-payment-provider-webhook">{summary.hasWebhookSecret ? "stored" : "not set - webhook deliveries are refused until it is"}</dd>
+                <dt className="text-muted-foreground">Pay link page methods</dt>
+                <dd className="font-mono break-all" data-testid="text-payment-provider-pay-link-configuration">{summary.payLinkConfigurationId ?? "the account's default configuration"}</dd>
+                <dt className="text-muted-foreground">Process card methods</dt>
+                <dd className="font-mono break-all" data-testid="text-payment-provider-process-card-configuration">{summary.processCardConfigurationId ?? "the account's default configuration"}</dd>
                 {summary.webhookPath ? (
                   <>
                     <dt className="text-muted-foreground">Webhook endpoint</dt>
@@ -199,6 +223,27 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
             <div className="space-y-1.5">
               <Label htmlFor="payment-provider-connected-account">Connected account (Stripe Connect, optional)</Label>
               <Input id="payment-provider-connected-account" value={form.connectedAccountId} onChange={(e) => setForm((prev) => ({ ...prev, connectedAccountId: e.target.value }))} placeholder="acct_... - leave blank to use the organization's own Stripe account" autoComplete="off" data-testid="input-payment-provider-connected-account" />
+            </div>
+            {/* Pass 44 (C6.2d; decision 3c of Pass 43): which payment methods each card form offers is decided in the
+                provider's dashboard, under a Payment Method Configuration - named here by id, per form. Nothing is hidden or forced in code. */}
+            <div className="space-y-1.5" data-testid="block-payment-method-configurations">
+              <p className="text-sm font-medium">Payment methods per form (optional)</p>
+              <p className="text-xs text-muted-foreground">
+                Which methods a form offers (cards, wallets, bank debits ...) is set in the Stripe dashboard: Settings -&gt; Payments -&gt; Payment methods, where each
+                configuration has an id starting pmc_. Paste one per form; leave a field blank to use the account's default configuration.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="payment-provider-pay-link-configuration">Pay link page</Label>
+                  <Input id="payment-provider-pay-link-configuration" value={form.payLinkConfigurationId} onChange={(e) => setForm((prev) => ({ ...prev, payLinkConfigurationId: e.target.value }))} placeholder="pmc_... - blank = the account's default" autoComplete="off" data-testid="input-payment-provider-pay-link-configuration" />
+                  <p className="text-xs text-muted-foreground">The page a customer opens from an invoice's pay link.</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="payment-provider-process-card-configuration">Process card</Label>
+                  <Input id="payment-provider-process-card-configuration" value={form.processCardConfigurationId} onChange={(e) => setForm((prev) => ({ ...prev, processCardConfigurationId: e.target.value }))} placeholder="pmc_... - blank = the account's default" autoComplete="off" data-testid="input-payment-provider-process-card-configuration" />
+                  <p className="text-xs text-muted-foreground">The office's keyed-card form on a location's Invoices tab.</p>
+                </div>
+              </div>
             </div>
             <div className="flex flex-wrap justify-end gap-2">
               {configured && (

@@ -63,6 +63,15 @@ export async function bootstrapPaymentMethods(): Promise<void> {
     console.log("[payment-methods-bootstrap] created table payment_provider_accounts");
   }
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_accounts_org_provider_uidx ON payment_provider_accounts (org_id, provider)`);
+  // Pass 44 (C6.2d; decision 3c of Pass 43): the provider's Payment Method
+  // Configuration id per card form - nullable, no backfill (null = the
+  // provider account's default configuration).
+  for (const column of ["pay_link_configuration_id", "process_card_configuration_id"]) {
+    if (!(await columnExists("payment_provider_accounts", column))) {
+      await db.execute(sql.raw(`ALTER TABLE payment_provider_accounts ADD COLUMN IF NOT EXISTS ${column} text`));
+      console.log(`[payment-methods-bootstrap] added column payment_provider_accounts.${column}`);
+    }
+  }
 
   if (!(await tableExists("payment_provider_customers"))) {
     await db.execute(sql`

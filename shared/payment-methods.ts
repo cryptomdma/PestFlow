@@ -110,8 +110,19 @@ export interface PaymentProviderAccountSummary {
   status: PaymentProviderAccountStatus | null;
   /** The server has a usable PAYMENT_CREDENTIALS_KEY; false means no key can be saved. */
   encryptionReady: boolean;
+  /**
+   * Pass 44 (C6.2d): the provider's Payment Method Configuration id for the
+   * public pay-link page and for "Process card" - the dashboard's own switch
+   * for which methods each form offers. Null = the account's default
+   * configuration. Not a secret: the browser's form is mounted with it.
+   */
+  payLinkConfigurationId: string | null;
+  processCardConfigurationId: string | null;
   updatedAt: string | Date | null;
 }
+
+/** Stripe's Payment Method Configuration ids start "pmc_"; the dev double's "pmc_fake_". */
+export const PAYMENT_METHOD_CONFIGURATION_ID_PATTERN = /^pmc_[A-Za-z0-9_]{1,120}$/;
 
 /** The PUT /api/payment-provider body. `secretKey` is write-only: absent keeps the stored one (a rotation sends a new one); `webhookSecret` null clears it. */
 export interface PaymentProviderAccountInput {
@@ -121,6 +132,9 @@ export interface PaymentProviderAccountInput {
   secretKey?: string;
   webhookSecret?: string | null;
   connectedAccountId?: string | null;
+  /** Pass 44: absent keeps the stored id; null or "" clears it (the account's default configuration). */
+  payLinkConfigurationId?: string | null;
+  processCardConfigurationId?: string | null;
 }
 
 /** "Stripe" / "Fake provider (test double)" / the name itself. */

@@ -20,6 +20,7 @@ import { bootstrapOutbox } from "./outbox-bootstrap";
 import { startOutboxWorker } from "./jobs/outbox-worker";
 import { bootstrapBillingProfiles } from "./billing-profile-bootstrap";
 import { bootstrapPaymentMethods } from "./payment-methods-bootstrap";
+import { bootstrapAccessTokens } from "./access-tokens-bootstrap";
 import { backfillExpectedServiceCounts } from "./production-value-backfill";
 import { bootstrapInvoices } from "./invoice-bootstrap";
 import { bootstrapPayments } from "./payments-bootstrap";
@@ -63,9 +64,12 @@ export function log(message: string, source = "express") {
 // carry a provider client secret (the SetupIntent session of Pass 40; any
 // payment session later). A secret is single-use and tied to one intent, but
 // it has no business in stdout: any key whose name contains "secret" is
-// printed as "[redacted]".
+// printed as "[redacted]". Pass 44 (C6.2d): so is `payLinkUrl` - the one
+// answer that carries a pay-link token (the token is the credential and is
+// stored only hashed; the public routes it opens are outside /api and are
+// logged by their own router with the token replaced).
 function redactSecrets(key: string, value: unknown): unknown {
-  return /secret/i.test(key) && typeof value === "string" ? "[redacted]" : value;
+  return (/secret/i.test(key) || key === "payLinkUrl") && typeof value === "string" ? "[redacted]" : value;
 }
 
 app.use((req, res, next) => {
@@ -146,6 +150,9 @@ app.use((req, res, next) => {
   // cards on file, plus billing_profiles.default_payment_method_id - after
   // the billing-profile bootstrap, which owns that table's shape.
   await bootstrapPaymentMethods().catch((e) => console.error("Payment methods bootstrap error:", e));
+  // Pass 44 (C6.2d): access_tokens - the pay link's hashed tokens. After the
+  // invoices it references; warns when APP_BASE_URL is missing.
+  await bootstrapAccessTokens().catch((e) => console.error("Access tokens bootstrap error:", e));
   await bootstrapCanonicalNotes().catch((e) => console.error("Note bootstrap error:", e));
   scheduleBillingRun();
   // Pass 42 (C6.2b): the outbox worker - drains outbox_events (the batch card

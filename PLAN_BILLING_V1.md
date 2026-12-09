@@ -579,6 +579,16 @@ three of which invoicing needs anyway:
 
 That's the framework. No portal is built.
 
+> **As built (Pass 44, PLAN_ROADMAP_V2.md C6.2d - this section corrected to the code; the canon is
+> CANONICAL_DOMAIN_RULES_V1.md §13 "the pay link").** Item 3 exists: `access_tokens` with ONE purpose,
+> `PAY_INVOICE` (there is no `VIEW_INVOICE` - the pay link's page is the view), scoped to one invoice, expiring
+> 30 days after creation, revocable, the token stored only as its SHA-256. Item 1 is half true and unused:
+> `invoices.publicId` exists (a uuid, unique) and nothing reads it - the pay link is addressed by its token, not
+> by a public id; `locations.publicId` was never built. Item 4, a `customerVisible` flag, was never built
+> either: the one customer-facing read (`GET /public/pay/:token`) is a hand-written projection of named fields
+> (`PublicPayView`, `shared/pay-link.ts`), which is what keeps anything else from being exposed. Both stay
+> unbuilt until a portal needs them.
+
 ---
 
 ## Phasing

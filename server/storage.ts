@@ -33,6 +33,8 @@ import {
   paymentMethods,
   paymentProviderCharges,
   paymentProviderEvents,
+  accessTokens,
+  type AccessToken,
   type User, type InsertUser, type UserSummary,
   type Account,
   type Customer, type InsertCustomer,
@@ -255,6 +257,28 @@ import { isPlausibleUserEmail, isUserStatus, normalizeUserEmail, sortUsersByName
 import { USER_ERROR_CODES, describeTechnicianHistory, isTechnicianStatus, technicianSummariesFromUsers, type UserErrorCode } from "@shared/technicians";
 import { hashPassword } from "./password";
 import { randomBytes } from "crypto";
+import {
+  PAY_LINK_COLLECTOR_LABEL,
+  PAY_LINK_ERROR_CODES,
+  PAY_LINK_FLOW,
+  PAY_LINK_GENERIC_MESSAGE,
+  PAY_LINK_PAGE_PREFIX,
+  PAY_LINK_PAYER_NAME_MAX,
+  PAY_LINK_PURPOSE,
+  PAY_LINK_TTL_DAYS,
+  PAY_LINK_CURRENCY,
+  type InvoicePayLinkCreated,
+  type InvoicePayLinkRevoked,
+  type InvoicePayLinkStatus,
+  type PayLinkErrorCode,
+  type PublicPayCompleteInput,
+  type PublicPayIntentInput,
+  type PublicPayResult,
+  type PublicPaySession,
+  type PublicPayView,
+} from "@shared/pay-link";
+import { getAppBaseUrl, APP_BASE_URL_ENV } from "./app-base-url";
+import { mintPayLinkToken } from "./pay-link-token";
 import { taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
 import { describeAssignmentRule, resolveAssignmentRule, sortAssignmentRules } from "@shared/opportunity-assignment";
 import { normalizeZipCodes } from "@shared/zones";
@@ -540,6 +564,8 @@ function paymentProviderAccountAuditSnapshot(row: PaymentProviderAccount): Recor
     status: row.status,
     secretKeyFingerprint: row.secretKeyFingerprint,
     webhookSecretFingerprint: row.webhookSecretFingerprint,
+    payLinkConfigurationId: row.payLinkConfigurationId,
+    processCardConfigurationId: row.processCardConfigurationId,
   };
 }
 
@@ -1333,10 +1359,25 @@ export class PaymentMethodError extends Error {
 // reach the provider, plus a refund the provider did not complete.
 export class PaymentChargeError extends Error {
   // Pass 43 (C6.2c): "Process card" refuses through the same class with its own codes (shared/process-card.ts).
-  constructor(readonly status: 400 | 403 | 404 | 409 | 502, readonly code: PaymentChargeErrorCode | ProcessCardErrorCode, message: string, readonly details?: Record<string, unknown>) {
+  // Pass 44 (C6.2d): so does the pay link (shared/pay-link.ts).
+  constructor(readonly status: 400 | 403 | 404 | 409 | 502, readonly code: PaymentChargeErrorCode | ProcessCardErrorCode | PayLinkErrorCode, message: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = "PaymentChargeError";
   }
+}
+
+/** Pass 44 (C6.2d): who a pay-link payment is collected and signed by - no user. */
+const PAY_LINK_AUDIT_ACTOR: AuditActor = { userId: null, actorLabel: PAY_LINK_COLLECTOR_LABEL };
+
+/**
+ * Pass 44: the org a pay-link token belongs to - the public routes' only
+ * unscoped read (the request carries no session), by the token's hash. It
+ * answers for any row, live or not: liveness is judged by the org's own
+ * storage, which answers every dead link the same way.
+ */
+export async function findAccessTokenOrgId(tokenHash: string): Promise<string | null> {
+  const [row] = await db.select({ orgId: accessTokens.orgId }).from(accessTokens).where(eq(accessTokens.tokenHash, tokenHash));
+  return row?.orgId ?? null;
 }
 
 /** Pass 43: the bank's 3-D Secure prompt opened in the office browser and was not completed - the intent is cancelled, the attempt kept as FAILED. */
@@ -1951,6 +1992,17 @@ export interface IStorage {
   // Pass 43 (C6.2c): "Process card" - a card keyed in for one payment on the location's account.
   createProcessCardIntent(locationId: string, input: ProcessCardIntentInput, actor?: AuditActor | null): Promise<ProcessCardSession>;
   completeProcessCardPayment(locationId: string, input: ProcessCardCompleteInput, actor?: AuditActor | null): Promise<ProcessCardResult>;
+  // Pass 44 (C6.2d): the "pay this invoice" link. The office side (the
+  // invoice modal) by invoice id; the public side by the token's HASH - the
+  // token itself never reaches storage. A dead link is `undefined` or a 404
+  // PAY_LINK_NOT_FOUND, never told apart from an unknown one.
+  getInvoicePayLinkStatus(invoiceId: string): Promise<InvoicePayLinkStatus | undefined>;
+  createInvoicePayLink(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkCreated>;
+  revokeInvoicePayLinks(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkRevoked>;
+  getPublicPayView(tokenHash: string): Promise<PublicPayView | undefined>;
+  getPublicPayDocument(tokenHash: string): Promise<{ document: Document; invoiceNumber: string } | undefined>;
+  createPayLinkIntent(tokenHash: string, input: PublicPayIntentInput): Promise<PublicPaySession>;
+  completePayLinkPayment(tokenHash: string, input: PublicPayCompleteInput): Promise<PublicPayResult>;
   // Pass 42 (C6.2b): the batch card charge - the candidates, the confirmation
   // that enqueues the jobs, its progress, and the worker's handler.
   getAutoChargeCandidates(): Promise<AutoChargeCandidates>;
@@ -4876,6 +4928,8 @@ export class DatabaseStorage implements IStorage {
       webhookPath: configured && row ? `/webhooks/payments/${row.id}` : null,
       status: row ? (row.status === "inactive" ? "inactive" : "active") : null,
       encryptionReady: credentialsEncryptionReady(),
+      payLinkConfigurationId: row?.payLinkConfigurationId ?? null,
+      processCardConfigurationId: row?.processCardConfigurationId ?? null,
       updatedAt: row?.updatedAt ?? null,
     };
   }
@@ -4918,7 +4972,10 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(paymentProviderAccounts)
       .where(eq(paymentProviderAccounts.orgId, this.orgId))
-      .orderBy(desc(paymentProviderAccounts.status), desc(paymentProviderAccounts.updatedAt))
+      // The ACTIVE row first ("active" sorts before "inactive"). Pass 44 fixed this: it was desc(), which
+      // answered a disconnected row ahead of the connected one whenever an org had both (two providers -
+      // reachable only with the dev double beside Stripe, where the Settings card then read the wrong row).
+      .orderBy(asc(paymentProviderAccounts.status), desc(paymentProviderAccounts.updatedAt))
       .limit(1);
     return this.summarizePaymentProviderAccount(row);
   }
@@ -4990,6 +5047,10 @@ export class DatabaseStorage implements IStorage {
       const webhookSecretEncrypted = webhookSecret === undefined ? (storedUsable ? existing!.webhookSecretEncrypted : null) : webhookSecret ? encryptCredential(webhookSecret) : null;
       const webhookSecretFingerprint = webhookSecret === undefined ? (storedUsable ? existing!.webhookSecretFingerprint : null) : webhookSecret ? fingerprintCredential(webhookSecret) : null;
       const connectedAccountId = input.connectedAccountId === undefined ? existing?.connectedAccountId ?? null : input.connectedAccountId?.trim() || null;
+      // Pass 44 (C6.2d): the per-form Payment Method Configuration ids -
+      // absent keeps the stored one, null / blank clears it.
+      const payLinkConfigurationId = input.payLinkConfigurationId === undefined ? existing?.payLinkConfigurationId ?? null : input.payLinkConfigurationId?.trim() || null;
+      const processCardConfigurationId = input.processCardConfigurationId === undefined ? existing?.processCardConfigurationId ?? null : input.processCardConfigurationId?.trim() || null;
       const values = {
         mode,
         publishableKey,
@@ -4998,6 +5059,8 @@ export class DatabaseStorage implements IStorage {
         webhookSecretEncrypted,
         webhookSecretFingerprint,
         connectedAccountId,
+        payLinkConfigurationId,
+        processCardConfigurationId,
         status: "active",
         updatedAt: new Date(),
       };
@@ -14826,11 +14889,12 @@ export class DatabaseStorage implements IStorage {
     if (
       (event.kind === "charge_succeeded" || event.kind === "charge_failed") &&
       event.externalChargeId &&
-      event.metadata.pestflowFlow === PROCESS_CARD_FLOW &&
+      // Pass 44 (C6.2d): the pay-link page's intent has the same safety net.
+      (event.metadata.pestflowFlow === PROCESS_CARD_FLOW || event.metadata.pestflowFlow === PAY_LINK_FLOW) &&
       event.metadata.pestflowOrgId === this.orgId
     ) {
       processIntent = await provider.retrievePaymentIntent(event.externalChargeId).catch(() => null);
-      if (processIntent && (processIntent.metadata.pestflowFlow !== PROCESS_CARD_FLOW || processIntent.metadata.pestflowOrgId !== this.orgId)) {
+      if (processIntent && (processIntent.metadata.pestflowFlow !== event.metadata.pestflowFlow || processIntent.metadata.pestflowOrgId !== this.orgId)) {
         processIntent = null;
       }
     }
@@ -14869,6 +14933,15 @@ export class DatabaseStorage implements IStorage {
           .select()
           .from(paymentProviderCharges)
           .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.provider, provider.name), eq(paymentProviderCharges.paymentId, event.metadata.pestflowPaymentId)));
+      }
+      if (!charge && processIntent && processIntent.metadata.pestflowFlow === PAY_LINK_FLOW) {
+        // The customer's browser never reported back: the payment is written
+        // here exactly as the complete route writes it, signed the same way.
+        const recorded = await this.recordPayLinkIntentTx(tx, provider.name, processIntent);
+        if (!recorded) {
+          return finish("ignored", "The pay-link payment was never attempted - nothing to record");
+        }
+        return finish(recorded.repeated ? "ignored" : "recorded", recorded.repeated ? "The payment was already recorded" : "Recorded from the provider - the customer's browser never reported this pay-link payment", recorded.paymentId);
       }
       if (!charge && processIntent) {
         let actor: AuditActor = SYSTEM_AUDIT_ACTOR;
@@ -15003,6 +15076,8 @@ export class DatabaseStorage implements IStorage {
         saveForFutureUse: input.saveCard === true,
         idempotencyKey: `process-card-${randomBytes(16).toString("hex")}`,
         description: "Card payment on account",
+        // Pass 44 (decision 7a): the dashboard configuration named for this form in Settings -> Payments; null = the account's default.
+        paymentMethodConfigurationId: providerAccount.processCardConfigurationId,
         metadata: {
           pestflowOrgId: this.orgId,
           pestflowFlow: PROCESS_CARD_FLOW,
@@ -15245,6 +15320,433 @@ export class DatabaseStorage implements IStorage {
       };
     }
     return this.describeProcessCardPayment(recorded.paymentId, recorded.repeated);
+  }
+
+  // =========================================================================
+  // Pass 44 (PLAN_ROADMAP_V2.md C6.2d): the "pay this invoice" link - the
+  // first credential that is not a staff login (shared/pay-link.ts tells the
+  // whole flow; PLAN_BILLING_V1.md §1.8's access_tokens). The office mints a
+  // link from the invoice modal; the public page reads the invoice and pays
+  // it through Pass 43's on-session intent, here WITH an invoice: the payment
+  // is written once, from the intent as the PROVIDER holds it - by the
+  // complete route or by the webhook - keyed "paylink:<intent>" on
+  // payment_provider_charges (unique per org), collected by "Customer (pay
+  // link)", and applied to the invoice at once. Every public method takes
+  // the token's HASH; a link that is unknown, expired, revoked or whose
+  // invoice is not a receivable is `null` here and one 404 at the route.
+  // =========================================================================
+
+  private async listLivePayLinksTx(reader: DbReader, invoiceId: string): Promise<AccessToken[]> {
+    return reader
+      .select()
+      .from(accessTokens)
+      .where(and(
+        eq(accessTokens.orgId, this.orgId),
+        eq(accessTokens.purpose, PAY_LINK_PURPOSE),
+        eq(accessTokens.invoiceId, invoiceId),
+        isNull(accessTokens.revokedAt),
+        gt(accessTokens.expiresAt, new Date()),
+      ));
+  }
+
+  /** Why a NEW link cannot be made for this invoice right now; null = it can. */
+  private async describePayLinkBlockTx(reader: DbReader, invoice: Invoice): Promise<{ code: PayLinkErrorCode | typeof PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED; message: string } | null> {
+    if (!isInvoiceIssued(invoice.status)) {
+      return {
+        code: PAY_LINK_ERROR_CODES.INVOICE_NOT_ISSUED,
+        message: invoice.status === "DRAFT" ? "A draft invoice has no pay link; issue it first." : "A voided invoice has no pay link.",
+      };
+    }
+    if (invoice.balanceDueCents <= 0) {
+      return { code: PAY_LINK_ERROR_CODES.INVOICE_PAID, message: "This invoice has no balance, so there is nothing for a pay link to collect." };
+    }
+    const [location] = invoice.locationId
+      ? await reader.select({ accountId: locations.accountId }).from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, invoice.locationId)))
+      : [];
+    if (!location?.accountId) {
+      return { code: PAY_LINK_ERROR_CODES.INVOICE_NO_ACCOUNT, message: "This invoice has no location with an account, so an online payment could not be recorded for it." };
+    }
+    const providerRow = await this.readActivePaymentProviderAccountTx(reader);
+    if (!providerRow?.secretKeyEncrypted) {
+      return { code: PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED, message: "No payment provider is connected - connect one under Settings -> Payments." };
+    }
+    if (!getAppBaseUrl()) {
+      return { code: PAY_LINK_ERROR_CODES.BASE_URL_MISSING, message: `The server does not know its own public address: set ${APP_BASE_URL_ENV} in .env (PROJECT_MAP.md) and restart, then copy the link.` };
+    }
+    return null;
+  }
+
+  private async describeInvoicePayLinksTx(reader: DbReader, invoice: Invoice): Promise<InvoicePayLinkStatus> {
+    const live = await this.listLivePayLinksTx(reader, invoice.id);
+    const latest = live.reduce<Date | null>((max, row) => (!max || row.expiresAt > max ? row.expiresAt : max), null);
+    const block = await this.describePayLinkBlockTx(reader, invoice);
+    return { invoiceId: invoice.id, liveCount: live.length, latestExpiresAt: latest, blockedReason: block?.message ?? null };
+  }
+
+  async getInvoicePayLinkStatus(invoiceId: string): Promise<InvoicePayLinkStatus | undefined> {
+    const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+    if (!invoice) {
+      return undefined;
+    }
+    return this.describeInvoicePayLinksTx(db, invoice);
+  }
+
+  // Each call mints a NEW link (decision 1b): the token cannot be shown
+  // again, and a link already sent must keep working. The stored PDF is
+  // pinned first (decision 1d - what the customer opens from the page is
+  // what the office saw when it handed the link out); the invoice is NOT
+  // stamped Sent.
+  async createInvoicePayLink(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkCreated> {
+    const [found] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+    if (!found) {
+      throw new PaymentChargeError(404, PAY_LINK_ERROR_CODES.INVOICE_NOT_FOUND, "Invoice not found");
+    }
+    const early = await this.describePayLinkBlockTx(db, found);
+    if (early) {
+      if (early.code === PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED) {
+        throw new PaymentProviderError(409, early.code, early.message);
+      }
+      throw new PaymentChargeError(409, early.code, early.message);
+    }
+    await this.getOrCreateInvoiceDocument(found.id);
+    const baseUrl = getAppBaseUrl()!;
+    const { token, tokenHash } = mintPayLinkToken();
+    const expiresAt = new Date(Date.now() + PAY_LINK_TTL_DAYS * 24 * 60 * 60 * 1000);
+    return db.transaction(async (tx) => {
+      const invoice = await this.lockInvoiceTx(tx, invoiceId);
+      if (!invoice || !isInvoiceIssued(invoice.status) || invoice.balanceDueCents <= 0) {
+        throw new PaymentChargeError(409, PAY_LINK_ERROR_CODES.INVOICE_NOT_ISSUED, "The invoice changed while the link was being made - reopen it and try again.");
+      }
+      await tx.insert(accessTokens).values({
+        orgId: this.orgId,
+        purpose: PAY_LINK_PURPOSE,
+        invoiceId: invoice.id,
+        tokenHash,
+        expiresAt,
+        createdByUserId: actor?.userId ?? null,
+        createdByLabel: actor?.actorLabel ?? null,
+      });
+      const status = await this.describeInvoicePayLinksTx(tx, invoice);
+      // The History row says a link exists and until when - never the token or its hash.
+      await this.recordAuditLogTx(tx, {
+        entityType: "invoice",
+        entityId: invoice.id,
+        action: "pay_link_created",
+        actor,
+        after: { invoiceNumber: invoice.invoiceNumber, expiresAt, liveLinks: status.liveCount },
+      });
+      return { ...status, payLinkUrl: `${baseUrl}${PAY_LINK_PAGE_PREFIX}${token}`, expiresAt };
+    });
+  }
+
+  /** Withdraw every live link of the invoice (decision 1b). Nothing live = nothing written. */
+  async revokeInvoicePayLinks(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkRevoked> {
+    return db.transaction(async (tx) => {
+      const invoice = await this.lockInvoiceTx(tx, invoiceId);
+      if (!invoice) {
+        throw new PaymentChargeError(404, PAY_LINK_ERROR_CODES.INVOICE_NOT_FOUND, "Invoice not found");
+      }
+      const live = await this.listLivePayLinksTx(tx, invoice.id);
+      if (live.length) {
+        const revokedAt = new Date();
+        await tx
+          .update(accessTokens)
+          .set({ revokedAt, revokedByUserId: actor?.userId ?? null, revokedByLabel: actor?.actorLabel ?? null })
+          .where(and(eq(accessTokens.orgId, this.orgId), inArray(accessTokens.id, live.map((row) => row.id))));
+        await this.recordAuditLogTx(tx, {
+          entityType: "invoice",
+          entityId: invoice.id,
+          action: "pay_link_revoked",
+          actor,
+          before: { invoiceNumber: invoice.invoiceNumber, liveLinks: live.length },
+          after: { invoiceNumber: invoice.invoiceNumber, liveLinks: 0, revokedLinks: live.length },
+        });
+      }
+      const status = await this.describeInvoicePayLinksTx(tx, invoice);
+      return { ...status, revokedCount: live.length };
+    });
+  }
+
+  // The link and its invoice when the link opens anything: live (not
+  // revoked, not expired) and the invoice still a receivable - a voided or
+  // draft invoice is as dead as an unknown token (decision 2e).
+  private async readLivePayLinkTx(reader: DbReader, tokenHash: string): Promise<{ link: AccessToken; invoice: Invoice } | null> {
+    const [link] = await reader
+      .select()
+      .from(accessTokens)
+      .where(and(
+        eq(accessTokens.orgId, this.orgId),
+        eq(accessTokens.purpose, PAY_LINK_PURPOSE),
+        eq(accessTokens.tokenHash, tokenHash),
+        isNull(accessTokens.revokedAt),
+        gt(accessTokens.expiresAt, new Date()),
+      ));
+    if (!link) {
+      return null;
+    }
+    const [invoice] = await reader.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, link.invoiceId)));
+    if (!invoice || !isInvoiceIssued(invoice.status)) {
+      return null;
+    }
+    return { link, invoice };
+  }
+
+  // What the page may still charge: the total less every unreleased
+  // application (pending ones included - Pass 42's rule) and less any card /
+  // bank payment made FOR this invoice that the provider has not settled yet
+  // and that is therefore not applied (a bank debit taken through this page
+  // while it settles), so the page never asks twice for the same money.
+  private async payLinkPayableCentsTx(tx: DbTransaction, invoice: Invoice): Promise<number> {
+    const sums = await this.sumInvoiceApplicationsTx(tx, invoice.id);
+    const unsettled = await tx
+      .select({ id: payments.id, amountCents: payments.amountCents })
+      .from(paymentProviderCharges)
+      .innerJoin(payments, eq(paymentProviderCharges.paymentId, payments.id))
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.invoiceId, invoice.id), eq(payments.status, "PENDING")));
+    const applied = unsettled.length ? await this.appliedCentsByPaymentTx(tx, unsettled.map((row) => row.id)) : new Map<string, number>();
+    const unsettledCents = unsettled.reduce((sum, row) => sum + Math.max(row.amountCents - (applied.get(row.id) ?? 0), 0), 0);
+    return Math.max(invoice.totalAmountCents - sums.allCents - unsettledCents, 0);
+  }
+
+  private async buildPublicPayView(link: AccessToken, invoice: Invoice): Promise<PublicPayView> {
+    const context = await this.getInvoiceDocumentContext(invoice.id);
+    const { payableCents, providerRow } = await db.transaction(async (tx) => ({
+      payableCents: await this.payLinkPayableCentsTx(tx, invoice),
+      providerRow: await this.readActivePaymentProviderAccountTx(tx),
+    }));
+    const configured = !!providerRow?.secretKeyEncrypted;
+    const state: PublicPayView["state"] = invoice.balanceDueCents <= 0 ? "paid" : payableCents <= 0 ? "processing" : configured ? "payable" : "unavailable";
+    return {
+      state,
+      company: {
+        name: context?.branding.orgName ?? "",
+        logoUrl: context?.branding.logoUrl ?? null,
+        primaryColorHex: context?.branding.primaryColorHex ?? null,
+        phone: context?.branding.remitToPhone ?? null,
+        email: context?.branding.remitToEmail ?? null,
+      },
+      invoice: {
+        invoiceNumber: invoice.invoiceNumber,
+        issuedAt: invoice.issuedAt,
+        dueDate: invoice.dueDate,
+        billToName: context?.billToName ?? null,
+        totalCents: invoice.totalAmountCents,
+        paidCents: invoice.amountPaidCents,
+        balanceCents: invoice.balanceDueCents,
+        payableCents,
+      },
+      payment:
+        state === "payable" && providerRow
+          ? {
+              provider: providerRow.provider,
+              mode: providerRow.mode === "live" ? "live" : "test",
+              publishableKey: providerRow.publishableKey,
+              paymentMethodConfigurationId: providerRow.payLinkConfigurationId,
+              currency: PAY_LINK_CURRENCY,
+            }
+          : null,
+      expiresAt: link.expiresAt,
+    };
+  }
+
+  async getPublicPayView(tokenHash: string): Promise<PublicPayView | undefined> {
+    const live = await this.readLivePayLinkTx(db, tokenHash);
+    if (!live) {
+      return undefined;
+    }
+    return this.buildPublicPayView(live.link, live.invoice);
+  }
+
+  /** The stored invoice PDF behind the same token (decision 2c). */
+  async getPublicPayDocument(tokenHash: string): Promise<{ document: Document; invoiceNumber: string } | undefined> {
+    const live = await this.readLivePayLinkTx(db, tokenHash);
+    if (!live) {
+      return undefined;
+    }
+    const document = await this.getOrCreateInvoiceDocument(live.invoice.id);
+    return document ? { document, invoiceNumber: live.invoice.invoiceNumber } : undefined;
+  }
+
+  // The intent, created only when Pay is clicked. Nothing is written here
+  // (Pass 43, decision 2a). The amount is the server's: what the page showed
+  // must equal what the invoice can take now, or the page is told to reload.
+  async createPayLinkIntent(tokenHash: string, input: PublicPayIntentInput): Promise<PublicPaySession> {
+    const live = await this.readLivePayLinkTx(db, tokenHash);
+    if (!live) {
+      throw new PaymentChargeError(404, PAY_LINK_ERROR_CODES.NOT_FOUND, PAY_LINK_GENERIC_MESSAGE);
+    }
+    const payerName = (input.payerName ?? "").trim().replace(/\s+/g, " ").slice(0, PAY_LINK_PAYER_NAME_MAX);
+    if (!payerName) {
+      throw new PaymentChargeError(400, PAY_LINK_ERROR_CODES.PAYER_NAME_REQUIRED, "Enter the name on the card.");
+    }
+    const { invoice, link } = live;
+    const payableCents = await db.transaction((tx) => this.payLinkPayableCentsTx(tx, invoice));
+    if (invoice.balanceDueCents <= 0 || payableCents <= 0) {
+      throw new PaymentChargeError(409, PAY_LINK_ERROR_CODES.NOTHING_DUE, "Nothing is left to pay on this invoice.");
+    }
+    if (input.amountCents !== payableCents) {
+      throw new PaymentChargeError(409, PAY_LINK_ERROR_CODES.AMOUNT_CHANGED, "The amount due on this invoice has changed. The page will show the new amount.");
+    }
+    const providerRow = await this.readActivePaymentProviderAccountTx(db);
+    const [location] = invoice.locationId
+      ? await db.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, invoice.locationId)))
+      : [];
+    if (!providerRow?.secretKeyEncrypted || !location?.accountId) {
+      throw new PaymentChargeError(409, PAY_LINK_ERROR_CODES.UNAVAILABLE, "Online payment is not available for this invoice right now.");
+    }
+    const provider = createPaymentProvider(this.toPaymentProviderCredentials(providerRow));
+    const account = await this.requireAccountTx(db, location.accountId);
+    const mapping = await this.ensureProviderCustomer(provider, account);
+    // The metadata is the server's note to itself: the complete route and the
+    // webhook read the invoice and the payer's name from it, never the browser.
+    const intent = await provider.createPaymentIntent(
+      { externalCustomerId: mapping.providerCustomerId },
+      {
+        amountCents: payableCents,
+        saveForFutureUse: false,
+        idempotencyKey: `pay-link-${randomBytes(16).toString("hex")}`,
+        description: `Invoice ${invoice.invoiceNumber}`,
+        paymentMethodConfigurationId: providerRow.payLinkConfigurationId,
+        allowRedirects: true,
+        metadata: {
+          pestflowOrgId: this.orgId,
+          pestflowFlow: PAY_LINK_FLOW,
+          pestflowInvoiceId: invoice.id,
+          pestflowLocationId: location.id,
+          pestflowAccountId: account.id,
+          pestflowAccessTokenId: link.id,
+          pestflowPayerName: payerName,
+        },
+      },
+    );
+    return { paymentIntentId: intent.paymentIntentId, clientSecret: intent.clientSecret, amountCents: payableCents };
+  }
+
+  /** The payment a pay-link intent was recorded as, if it was. */
+  private async findPayLinkPaymentIdTx(reader: DbReader, paymentIntentId: string): Promise<string | null> {
+    const [row] = await reader
+      .select({ paymentId: paymentProviderCharges.paymentId })
+      .from(paymentProviderCharges)
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.idempotencyKey, `paylink:${paymentIntentId}`)));
+    return row?.paymentId ?? null;
+  }
+
+  // The one writer of a pay-link payment (the complete route and the webhook
+  // both come here). Returns the payment's id and whether it already existed;
+  // null when the intent's state records nothing. CAPTURED money is applied
+  // to the invoice as far as it can still take it (decision 3c: the rest
+  // stays unapplied on the location's account); a payment still settling is
+  // applied by settleCardChargeTx when the provider confirms it.
+  private async recordPayLinkIntentTx(tx: DbTransaction, providerName: string, intent: PaymentIntentResult): Promise<{ paymentId: string; repeated: boolean } | null> {
+    const existing = await this.findPayLinkPaymentIdTx(tx, intent.paymentIntentId);
+    if (existing) {
+      return { paymentId: existing, repeated: true };
+    }
+    const ledger = this.processCardLedgerStatus(intent);
+    if (!ledger) {
+      return null;
+    }
+    const invoice = await this.lockInvoiceTx(tx, intent.metadata.pestflowInvoiceId ?? "");
+    if (!invoice || !invoice.locationId) {
+      throw new PaymentChargeError(400, PAY_LINK_ERROR_CODES.INTENT_MISMATCH, "The payment names an invoice this organization does not have");
+    }
+    const instrument = intent.paymentMethod;
+    const isBankDebit = intent.methodType === "us_bank_account" || instrument?.type === "ach";
+    const reference = instrument
+      ? `${describeCardBrand(instrument.brand, instrument.type)} •••• ${instrument.last4}`
+      : intent.methodType
+        ? intent.methodType.replace(/_/g, " ")
+        : null;
+    const payerName = (intent.metadata.pestflowPayerName ?? "").trim();
+    const [payment] = await tx
+      .insert(payments)
+      .values({
+        orgId: this.orgId,
+        customerId: invoice.customerId,
+        locationId: invoice.locationId,
+        method: isBankDebit ? "ACH" : "CARD",
+        amountCents: intent.amountCents,
+        status: ledger.status,
+        referenceNumber: reference,
+        // Decision 4c: the name typed on the page is kept here, so the office can tell who paid.
+        memo: `Pay link, invoice ${invoice.invoiceNumber}${payerName ? ` - name on card: ${payerName}` : ""}`,
+        receivedAt: new Date(),
+        collectedByUserId: null,
+        collectedByLabel: PAY_LINK_COLLECTOR_LABEL,
+        paymentMethodId: null,
+        failureCode: ledger.failureCode,
+        failureMessage: ledger.failureMessage,
+      })
+      .returning();
+    await tx.insert(paymentProviderCharges).values({
+      orgId: this.orgId,
+      paymentId: payment.id,
+      invoiceId: invoice.id,
+      provider: providerName,
+      livemode: intent.livemode,
+      providerPaymentId: intent.paymentIntentId,
+      idempotencyKey: `paylink:${intent.paymentIntentId}`,
+    });
+    await this.recordAuditLogTx(tx, {
+      entityType: "payment",
+      entityId: payment.id,
+      action: ledger.status === "CAPTURED" ? "payment_captured" : ledger.status === "FAILED" ? "payment_failed" : "payment_recorded",
+      actor: PAY_LINK_AUDIT_ACTOR,
+      after: payment,
+    });
+    if (ledger.status === "CAPTURED" && isInvoiceIssued(invoice.status)) {
+      const sums = await this.sumInvoiceApplicationsTx(tx, invoice.id);
+      if (invoice.totalAmountCents - sums.allCents > 0) {
+        await this.applyPaymentTx(tx, payment, invoice, null, PAY_LINK_AUDIT_ACTOR);
+      }
+    }
+    return { paymentId: payment.id, repeated: false };
+  }
+
+  // After the browser's form confirmed (or came back from a redirect): the
+  // intent is read BACK from the provider - the body names it and nothing
+  // else - and must be one this organization started for THIS link's invoice.
+  async completePayLinkPayment(tokenHash: string, input: PublicPayCompleteInput): Promise<PublicPayResult> {
+    const live = await this.readLivePayLinkTx(db, tokenHash);
+    if (!live) {
+      throw new PaymentChargeError(404, PAY_LINK_ERROR_CODES.NOT_FOUND, PAY_LINK_GENERIC_MESSAGE);
+    }
+    const { provider } = await this.requirePaymentProviderTx(db);
+    const intent = await provider.retrievePaymentIntent(input.paymentIntentId.trim());
+    if (intent.metadata.pestflowOrgId !== this.orgId || intent.metadata.pestflowFlow !== PAY_LINK_FLOW || intent.metadata.pestflowInvoiceId !== live.invoice.id) {
+      throw new PaymentChargeError(400, PAY_LINK_ERROR_CODES.INTENT_MISMATCH, "That payment was not started from this link.");
+    }
+    // As "Process card": anything short of approved (or still settling) is
+    // closed at the provider before it is recorded - each attempt is its own intent.
+    if (intent.status !== "succeeded" && intent.status !== "processing" && intent.status !== "canceled") {
+      await provider.cancelCharge(intent.paymentIntentId).catch(() => undefined);
+    }
+    let recorded: { paymentId: string; repeated: boolean } | null;
+    try {
+      recorded = await db.transaction((tx) => this.recordPayLinkIntentTx(tx, provider.name, intent));
+    } catch (error) {
+      // The webhook recorded the same intent at the same moment: answer its row.
+      if ((error as { code?: string } | null)?.code !== "23505") throw error;
+      const paymentId = await this.findPayLinkPaymentIdTx(db, intent.paymentIntentId);
+      if (!paymentId) throw error;
+      recorded = { paymentId, repeated: true };
+    }
+    const [payment] = recorded
+      ? await db.select().from(payments).where(and(eq(payments.orgId, this.orgId), eq(payments.id, recorded.paymentId)))
+      : [];
+    const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, live.invoice.id)));
+    const view = await this.buildPublicPayView(live.link, invoice ?? live.invoice);
+    if (!payment) {
+      return { outcome: "not_charged", amountCents: intent.amountCents, reference: null, receivedAt: null, failureMessage: null, view };
+    }
+    return {
+      outcome: payment.status === "FAILED" ? "failed" : payment.status === "PENDING" ? "pending" : "captured",
+      amountCents: payment.amountCents,
+      reference: payment.referenceNumber,
+      receivedAt: payment.receivedAt,
+      failureMessage: payment.failureMessage,
+      view,
+    };
   }
 
   // =========================================================================

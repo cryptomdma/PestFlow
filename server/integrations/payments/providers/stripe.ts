@@ -232,7 +232,11 @@ export function createStripeProvider(credentials: PaymentProviderCredentials): P
             amount: input.amountCents,
             currency: CHARGE_CURRENCY,
             customer: customer.externalCustomerId,
-            automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+            // Pass 44 (C6.2d): the pay-link page leaves redirects to Stripe's
+            // default (the customer's own browser); every other caller keeps
+            // them off. The configuration id is the dashboard's own switch.
+            automatic_payment_methods: input.allowRedirects ? { enabled: true } : { enabled: true, allow_redirects: "never" },
+            ...(input.paymentMethodConfigurationId ? { payment_method_configuration: input.paymentMethodConfigurationId } : {}),
             ...(input.saveForFutureUse ? { setup_future_usage: "off_session" as const } : {}),
             ...(input.description ? { description: input.description } : {}),
             ...(input.metadata ? { metadata: input.metadata } : {}),

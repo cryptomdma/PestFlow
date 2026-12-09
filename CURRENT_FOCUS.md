@@ -44,8 +44,10 @@ Pass 40b and FB-028 as Pass 40c on the same PR) is merged (PR #112); Pass 41 (ch
 first half of the C6.2 row, split on the owner's decision of 2026-12-03) is merged (PR #113); Pass 42 (the
 per-agreement card, auto-charge and the outbox worker, C6.2b - that row split again on the owner's decision of
 2026-12-07) is merged (PR #114); Pass 43 ("Process card", C6.2c - a card keyed in for one payment from the
-location's Invoices tab) is pushed, awaiting merge; **next pass: 44, the "pay this invoice" magic link**
-(C6.2d), unless the owner sequences C5.5, C5.9 or C5.10 first. The roadmap
+location's Invoices tab) is merged (PR #115); Pass 44 (the "pay this invoice" link, C6.2d - the first page
+outside the login gate, and the per-form Payment Method Configuration ids) is pushed, awaiting merge; **next
+pass: 45, partial refunds** (C6.2e), unless the owner sequences C6.3 (email), C6.4 (ACH), C5.5, C5.9 or C5.10
+first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -2102,7 +2104,7 @@ run, the flag on profile templates. **Restart `npm run dev:full` after the merge
 routes and the worker; nothing is dropped, so a server still on the old code keeps working until then.
 Signatures and behavior are under "Shipped in Pass 42" at the end of `PLAN_ROADMAP_V2.md` Part D.
 
-Pass 43 (`feature/phase-6-process-card`, 2026-12-07, C6.2c) pushed, awaiting merge. **A card can be keyed in
+Pass 43 (`feature/phase-6-process-card`, 2026-12-07, C6.2c) merged as PR #115. **A card can be keyed in
 for one payment.** The session opened with the row's decisions as numbered questions, each with a
 recommendation; the owner agreed to all but one (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of 2026-12-07
 for Pass 43"): **the button is not on the invoice modal** ("too much on the invoice modal") - it is **Process
@@ -2139,14 +2141,56 @@ keyed card in one click (the owner's choice). **Restart `npm run dev:full` after
 two routes; nothing is added to or dropped from the database, so a server still on the old code keeps working
 until then. Signatures and behavior are under "Shipped in Pass 43" at the end of `PLAN_ROADMAP_V2.md` Part D.
 
-Next up: **Pass 44** — the "pay this invoice" magic link (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2d; the owner
-may sequence C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the home address) or C5.10
-(the workflow gates) ahead of it): the first page outside the login gate - an `access_tokens` table, a link
-the office copies from the invoice modal, a public page that shows the invoice and takes a card through Pass
-43's on-session intent, and the per-form Payment Method Configuration id. The owner answered its outline early
-(Part E, 2026-12-07, decision 6); the handoff asks the next session to re-confirm it and to put the details as
-numbered decisions first. The handoff prompt for Pass 44 is the last section of this file; the Pass 44 session
-writes the next one.
+Pass 44 (`feature/phase-6-pay-link`, 2026-12-09, C6.2d) pushed, awaiting merge. **A customer can pay an
+invoice from a link, with no login.** The session opened with the row's decisions as numbered questions (0 to
+10, each with a recommendation); the owner answered "All as recommended" (`PLAN_ROADMAP_V2.md` Part E, "Owner's
+decisions of 2026-12-08 for Pass 44"). **The office side:** an issued invoice's modal has **Pay link** in its
+HEADER, beside the status badge - not the footer, which already carries up to eight buttons. Its popover
+copies a link (`SEND_INVOICE`): each copy is a NEW link good for 30 days, links already sent keep working, and
+Revoke withdraws every live link of the invoice. PestFlow emails nothing - the office pastes the link into its
+own message (email is C6.3) - and copying does not mark the invoice Sent. **The link** is
+`<APP_BASE_URL>/pay/<token>`; the token is 32 random bytes and only its SHA-256 is stored (the new
+`access_tokens` table), so a link is shown once. **The page** is the first screen outside the login gate
+(`App.tsx` renders it before the gate; it loads none of the app's queries and sends no session cookie): the
+company's name, logo and colour, the invoice's number, dates, Bill To name, total, paid and balance, "View
+invoice (PDF)" (the stored document), a required Name on card, and Stripe's Payment Element for exactly what
+the invoice can still take - the server's figure, never the browser's. No lines, no address and no id on the
+page; an unknown, expired or revoked link and a voided invoice all get one identical "no longer active"
+answer; a paid invoice's link says "Paid in full" until it expires. **The payment** reuses Pass 43's flow with
+an invoice: nothing is written until Pay is clicked, the server reads the intent back from the provider and
+records it CARD, CAPTURED, collected by **"Customer (pay link)"** (no user) with the name in its memo, and
+applies it to the invoice at once; what the invoice can no longer take (it was paid another way while the page
+was open) stays unapplied on the location's account; a decline is a FAILED row; the webhook is the same safety
+net. No card is saved from the page. Redirect-based methods are allowed here (the customer's own browser) and
+return to the page. **Payment methods per form:** Settings → Payments has two optional fields, "Pay link page"
+and "Process card" - a Stripe Payment Method Configuration id each (blank = the account's default), so what
+each form offers is the dashboard's decision; nothing is hidden or forced in code. **The public routes**
+(`/public/pay/<token>` and its `/document`, `/intent`, `/complete` - with the webhook, the only routes outside
+`/api`) are rate limited in process (60 requests / 5 min and 20 dead links / 15 min per address, 10 attempts /
+hour per link), answered no-store / no-referrer / noindex, and logged with `[token]` in place of the token.
+**One new env, `APP_BASE_URL`**, needed only when a link is made (the server boots without it, with a warning).
+**Migration:** two nullable columns on `payment_provider_accounts` and the `access_tokens` table - additive, so
+a server still on the old code keeps working. No new permission. Also fixed: the provider read answered a
+disconnected row ahead of the connected one when an org had both (reachable only with the dev double beside
+Stripe). **Verified** on PORT=5001 against a copy (dropped) with the fake provider: `npm run check` clean;
+boot 1 printed the two columns and the table, boot 2 only the serving line with all 57 table counts unchanged;
+139 smoke assertions, the public routes with no session included. **Not rendered in a browser** (the public
+page, the popover and its clipboard copy, the Settings fields) and **never run against Stripe** (the
+configuration id and the default redirects on a real intent, the form on a page with no session, a wallet, a
+real redirect and return, the webhook with Stripe's own event) - the owner's test with his test key,
+`DEV_NOTES.md` "The pay link (Pass 44)", which also says what to set in the Stripe dashboard. **Before testing:
+add `APP_BASE_URL=http://localhost:5000` to `.env` and restart `npm run dev:full` after the merge** - the
+restart runs the migration. Signatures and behavior are under "Shipped in Pass 44" at the end of
+`PLAN_ROADMAP_V2.md` Part D.
+
+Next up: **Pass 45** — partial refunds (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2e; the owner asked for it twice,
+"a small pass of its own after C6.2d"). The owner may sequence C6.3 (email delivery - the pay link is its
+natural first message), C6.4 (ACH), C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the
+home address) or C5.10 (the workflow gates) ahead of it. Today the ledger refunds whole payments and a partial
+refund made in the Stripe dashboard is logged and not applied; the pass decides what a partial refund is in the
+ledger (a payment has one status and one set of refund stamps today) before it builds anything, so its handoff
+asks for numbered decisions first. The handoff prompt for Pass 45 is the last section of this file; the Pass 45
+session writes the next one.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
 `PLAN_BILLING_V1_1_EXECUTION.md` — read it when a pass builds on a Phase 1 helper (its "Shipped in
@@ -2404,184 +2448,153 @@ pointer and that prompt.
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner
 pastes it verbatim to start the next session; it is also the last thing in the finishing session's
-final message. Written 2026-12-07, after Pass 43 was pushed as `feature/phase-6-process-card`.
-Its file:line citations were grepped on the finished Pass 43 tree (after the docs were applied); they
+final message. Written 2026-12-09, after Pass 44 was pushed as `feature/phase-6-pay-link`.
+Its file:line citations were grepped on the finished Pass 44 tree (after the docs were applied); they
 drift, the names do not - grep the names before trusting a line. Its data figures are the dev database's
-on 2026-12-07 (the second dev machine); run the SQL.
+on 2026-12-08 (the second dev machine, before Pass 44's migration ran on it); run the SQL.
 
 ```
-Start Pass 44 — the "pay this invoice" magic link (C6.2d)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2d - grep `| C6.2d |`, :453; C6.2c :452 is the row Pass 43 built,
-C6.2e :454 partial refunds, C6.3 :455 email, C6.4 :456 ACH - unscheduled, mine to sequence): the FIRST page outside the login gate - a link the office copies
-from the invoice modal, a public page that shows the invoice and takes a card for it through Pass 43's
-on-session PaymentIntent, and (my decision 3c of Pass 43) a Payment Method Configuration id per form on
-Settings -> Payments. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process
-applies at the start and end of the session). CURRENT_FOCUS.md's Pass 43 entry and "Next up", "Shipped in
-Pass 43" (roadmap, grep "**Shipped in Pass 43**", :5154 - every signature; "Shipped in Pass 41" :4934 is the
-charge and the webhook) and Part E's "Owner's decisions of 2026-12-07 for Pass 43" (:5389, the end of the
-roadmap; decision 6 of the Pass 42 table above it, :5361, is my early answer on the link) are the ones that
-matter. C5.5 (org timezone, :438), C5.9 (the password / invite flow, the client Technician sweep, FB022's home
-address, :440) and C5.10 (the workflow gates, a list to decide route by route, :441) are still unscheduled -
-say so and let me pick.
+Start Pass 45 — partial refunds (C6.2e)
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2e - grep `| C6.2e |`, :454; C6.2d :453 is the row Pass 44 built,
+C6.3 :455 email delivery, C6.4 :456 ACH - both unscheduled, mine to sequence): refund PART of a card payment
+through the provider, and apply a partial refund made in the Stripe dashboard instead of only logging it. I
+asked for this twice (Pass 42 decision 7, Pass 43 decision 7). Read the CLAUDE.md docs in order first, then
+OWNER_FEEDBACK.md (its review process applies at the start and end of the session). CURRENT_FOCUS.md's Pass 44
+entry and "Next up", "Shipped in Pass 44" (roadmap, grep "**Shipped in Pass 44**", :5260 - every signature;
+"Shipped in Pass 41" :4934 is the charge, the refund and the webhook, "Shipped in Pass 43" :5154 the keyed
+card) and Part E's "Owner's decisions of 2026-12-08 for Pass 44" (:5572, the end of the roadmap) are the ones
+that matter. C6.3, C6.4, C5.5 (org timezone, :438), C5.9 (the password / invite flow, the client Technician
+sweep, FB022's home address, :440) and C5.10 (the workflow gates, :441) are still unscheduled - say so and let
+me pick.
 
-Branch feature/phase-6-pay-link from origin/main. Confirm main contains the Pass 43 merge
-(feature/phase-6-process-card) before branching.
+Branch feature/phase-6-partial-refunds from origin/main. Confirm main contains the Pass 44 merge
+(feature/phase-6-pay-link) before branching.
 
 Rules that matter most to me (unchanged):
 - Build exactly what I ask. Put any extra product decision, hidden option or vendor-setting override to me as a
   numbered question BEFORE building it, each with your recommendation, and wait for my answers before writing
   code. Label them (decision 0, 1, 2a ...) - I answer by number.
-- I control payment methods in the Stripe dashboard. Do not hide or force one in code (no `wallets` option, no
-  payment_method_types) on the pay-link page, "Process card" or anything a technician uses. The Payment Method
-  Configuration id is the dashboard's own switch - that is why it is on this row. Technicians will need tap to
-  pay in the field later (roadmap "Note for field payments", :4924) - a card-present flow, not this row.
-- Keep the pass to the magic link. Partial refunds (C6.2e) and email delivery (C6.3) are their own passes - the
-  link is COPIED by the office, never emailed by PestFlow, until C6.3.
+- I control payment methods in the Stripe dashboard (since Pass 44 through a Payment Method Configuration id
+  per form on Settings -> Payments). Do not hide or force one in code.
+- The invoice modal is crowded - Process card went to the location's Balance card and Pay link to the modal's
+  header for that reason. Offer a placement off the footer before adding a button to it.
+- Keep the pass to partial refunds. Email (C6.3) and ACH (C6.4) are their own passes.
 
 Decisions already made (do not ask again):
-- A card charge counts at once (CAPTURED), is never voided or hand-confirmed, and is refunded whole through the
-  provider after its applications are released. A charge may exceed the balance; the excess stays unapplied on
-  the location's account. A decline is a FAILED payment row kept as the record. No provider id on a screen, an
-  API answer or History - the provider's ids live in payment_provider_charges.
-- Nothing is written for an abandoned card form: the intent is created only when the payer clicks, the payment
-  is written from the intent as the PROVIDER reports it (never from the browser), and the webhook records it
-  when the browser never reports back (Pass 43, decisions 2a-2c).
-- "Process card" lives on the location's Balance card, NOT the invoice modal, and names no invoice (Pass 43,
-  decisions 1a / 1a-i). The invoice modal already carries a lot - weigh that before adding to it.
-- A later-added permission is granted to the seeded built-ins ONCE (role_profile_seeded_grants): add the entry
-  to SEEDED_PROFILE_GRANTS (server/role-profile-bootstrap.ts :21) and it runs one time per org.
-- My early answer on the link (Part E, 2026-12-07, decision 6 of the Pass 42 table), as you recommended -
-  RE-CONFIRM it in one line: created by support and above from the invoice modal ("Copy pay link"); good for 30
-  days or until the invoice is paid, revocable there; the page shows the company, the invoice number, the
-  balance and the PDF; the full balance only; a new required APP_BASE_URL env; rate limiting on the public
-  routes; the token stored hashed.
+- A card charge counts at once (CAPTURED), is never voided or hand-confirmed. TODAY it is refunded WHOLE through
+  the provider after its applications are released (REFUND_PAYMENT, a reason required) - this pass changes the
+  "whole". No provider id on a screen, an API answer or History - the provider's ids live in
+  payment_provider_charges.
+- A FULL refund made in the provider's dashboard marks the payment REFUNDED and releases its applications,
+  signed "System" (Pass 41, decision 9b); a partial one is recorded in payment_provider_events and NOT applied.
+- Payments, applications and audit rows are append-only: a correction is a new record, never an edit.
+- A payment made through a pay link is collected and signed by "Customer (pay link)" and has no user; a keyed
+  card (Process card) names no invoice. Both refund like any card payment today.
 
 Decisions to put to me, with recommendations:
-(1) Where "Copy pay link" sits. I answered "the invoice modal" before I moved Process card off it for being
-    crowded - ask again: the modal's footer, the modal's header beside Mark Sent, or the invoice row's own
-    menu? One live link per invoice, or a new one each time it is copied? Who: SEND_INVOICE, CHARGE_CARD, or a
-    new permission?
-(2) What the public page shows and does NOT show: the company name and logo, invoice number, date, the lines or
-    only the total, the balance, the service address (a stranger holding the link learns it), the PDF (the
-    stored document, behind the same token). What it says when the invoice is already paid, voided, or the link
-    expired or revoked - without confirming to a guesser that an invoice exists.
-(3) The amount: the full balance only (my early answer) - and when a pending check is applied, the balance or
-    what the invoice can still take? What happens to a payment that arrives after the invoice was paid another
-    way while the page was open (today's rule: it stays unapplied on the location's account)?
-(4) The payment: here it DOES name the invoice - applied at once like "Charge card on file"? Collected by
-    "Customer (pay link)" rather than a user? The cardholder name asked for? A receipt on the page (PestFlow
-    sends no email until C6.3 - Stripe's own receipt email is a dashboard setting; say what I should set)?
-(5) "Save this card for future payments" on a customer-facing page: offer it (it becomes a card on file the
-    office can charge - consent wording matters), or never from the public page?
-(6) 3-D Secure and wallets are natural here - the cardholder is present. Should this page allow redirect-based
-    methods (allow_redirects left at Stripe's default, a return URL back to the page), unlike Process card?
-(7) The Payment Method Configuration ids (decision 3c): two optional fields on Settings -> Payments ("Pay link
-    page", "Process card"), blank = the account's default configuration? Tell me how to create them in the
-    dashboard and what to turn on in each.
-(8) The token and the public routes: length and hashing, the URL shape (/pay/<token>), the expiry (30 days from
-    creation, or from each copy?), revocation, the rate limit (per IP and per token; a new dependency or
-    in-process?), what the response log prints (never the token), and which routes exist outside /api - today
-    only the webhook does. APP_BASE_URL required at boot, or only when a link is created?
-(9) The audit trail: link created / revoked on the invoice's History; the payment's own rows signed how?
-(10) The page itself is the first screen a customer sees - plain and unbranded this pass, or the org's branding
-    (Settings has Organization Branding)? Mobile first?
+(1) What a partial refund IS in the ledger. A payment has ONE status and ONE set of refund stamps today
+    (refundedBy* / refundedAt / refundReason). Options: a `payment_refunds` table (one row per refund: amount,
+    reason, who, when, the provider's refund id beside it as payment_provider_charges keeps the charge's) with
+    the payment's value = amount less its refunds and REFUNDED only when nothing is left; or a single
+    refundedCents column. Recommend one and say what every reader of a payment's value must then change
+    (paymentHoldsValue / paymentCountsAsPaid, the location balances, aging, statements, the Payments tiles and
+    the collections report, the ledger panel's unapplied figure).
+(2) Applied money. Today a refund is refused while any of the payment is applied ("release first"). For a
+    partial refund: only up to the UNAPPLIED part (the office releases first, as today), or release
+    automatically from the invoices - and then which invoice, and does it reopen?
+(3) Which payments: card only, or cash / check too (their refund is a record with no provider)? A pending bank
+    debit? More than one partial refund on a payment - up to what total?
+(4) Where: the payment's row on the location ledger panel (`button-refund-payment`) gains an amount, defaulting
+    to the whole? The Payments screen? Who: REFUND_PAYMENT (manager and admin today), or a limit by amount?
+(5) The provider's side: the port's refund already takes an amount (refund(externalChargeId, amountCents,
+    idempotencyKey)); a failed or pending refund at the provider - what does the ledger show?
+(6) The dashboard: a partial refund made in Stripe - apply it now (the webhook's charge.refunded carries the
+    running total, so the difference from what PestFlow knows is the new refund), signed "System"? What if it
+    exceeds the unapplied part?
+(7) What the customer and the office see: the invoice modal's applications list, the statement, History
+    ("Payment partially refunded"?), the pay-link page for an invoice reopened by a refund.
+(8) The receipt / notice: none from PestFlow until C6.3 - say what Stripe sends on a refund.
 
-Ground truth (Pass 43's tree; grep the names):
-- The on-session intent (Pass 43): server/storage.ts createProcessCardIntent :14972 (the refusals,
-  ensureProviderCustomer :5052, provider.createPaymentIntent with the metadata pestflowOrgId / pestflowFlow /
-  pestflowLocationId / pestflowAccountId / pestflowUserId / pestflowUserLabel / pestflowAgreementId /
-  pestflowSaveCard; NO database write), completeProcessCardPayment :15209 (reads the intent back, cancels
-  anything short of approved, records), recordProcessCardIntentTx :15078 (the ONE writer: the existing
-  "process:<intent>" charge row answers its payment; else CAPTURED / PENDING / FAILED / nothing;
-  payment_provider_charges with invoice_id NULL and that key), processCardLedgerStatus :15064,
-  findProcessCardPaymentIdTx :15030; handlePaymentProviderWebhook :14805 (the safety net reads the intent back
-  BEFORE its transaction when the metadata says process_card). The pay link needs the same shape WITH an
-  invoice: settleCardChargeTx :14474 is what applies a captured payment to the invoice its charge row names.
-- The stored-card charge: chargeInvoiceWithStoredCard :14536, readInvoiceChargeContextTx :14321,
-  getInvoiceChargeOptions :14398 (capacity = the total less every unreleased application), refundCardPayment
-  :14733, PaymentChargeError :1334 (status 400 | 403 | 404 | 409 | 502), requirePaymentProviderTx :4908.
-- The invoice: getInvoiceDetail :11016, getInvoiceDocumentContext :16198 (the PDF / HTML parties),
-  resolveInvoiceTermsForLocationTx :12349 (the snapshot); shared/schema.ts invoices :1128, payments :1204,
-  paymentProviderCharges :1272, paymentProviderEvents :1296, paymentProviderAccounts :92 (where a configuration
-  id column would live), outboxEvents :1612. There is no access_tokens table and no locations.publicId (V1 §1.8
-  describes both).
-- Routes: server/routes.ts POST /api/locations/:locationId/card-payments/intent :3893 and .../complete :3910
-  (CHARGE_CARD, strict), POST /api/invoices/:id/charge :3857, the webhook POST
-  /webhooks/payments/:providerAccountId :1560 (the ONLY route outside /api today - the precedent for a route
-  with no session), GET /api/payment-provider :1578 (open; the publishable key), POST /api/payments/:id/refund
-  :4088; server/index.ts the /api gate :115 (requireAuth + attachOrgStorage - a public route has neither, so it
-  must find its org from the token, as the webhook finds it from the provider account id), redactSecrets :67
-  (any response key containing "secret" is logged as [redacted] - a token needs its own care), the worker
-  :153.
-- The port: server/integrations/payments/types.ts PaymentProvider :164 (createPaymentIntent :191 -
-  { amountCents, saveForFutureUse, idempotencyKey, description?, metadata? }, no configuration id yet -,
-  retrievePaymentIntent :195, charge, cancelCharge, refund, handleWebhook); providers/stripe.ts
-  createPaymentIntent :228 (automatic_payment_methods { enabled, allow_redirects: "never" }, setup_future_usage
-  only when saving, USD), retrievePaymentIntent :251, charge :187, refund :287; providers/fake.ts
-  createPaymentIntent :160 (the amount's last two digits decide: 05 declined, 55 3-D Secure left open, 77 a
-  bank debit processing, 33 never attempted, 99 the request fails; ids pi_fake_<run>_<n>),
-  retrievePaymentIntent :208, charge :126 - extend the fake for whatever the port gains.
-- Shared: shared/process-card.ts (PROCESS_CARD_FLOW, the codes and shapes), shared/payment-charges.ts,
-  shared/payment-methods.ts (PaymentProviderAccountSummary - the Settings card's read), shared/permissions.ts
-  CHARGE_CARD :148, SEND_INVOICE :64, REFUND_PAYMENT :115 (33 permissions; the built-ins hold 5 / 17 / 32 / 33).
-- Client: components/process-card-dialog.tsx (ProcessCardDialog - the Payment Element mounted from the amount
-  alone: <Elements options={{ mode: "payment", amount, currency, setupFutureUsage }}>, elements.submit() ->
-  the intent -> stripe.confirmPayment -> complete; a <div>, never a <form>; NO wallets option - copy this one,
-  not AddCardDialog's), components/payment-methods-block.tsx (getStripe, usePaymentProviderSummary),
-  components/location-ledger-panel.tsx `button-process-card` :569, components/invoice-detail-dialog.tsx
-  `button-charge-card` :641, components/payment-provider-settings-card.tsx (Settings -> Payments),
-  client/src/App.tsx :60 (<Login /> for every path without a user - a public page needs its own branch BEFORE
-  that, and must not load the app's authenticated queries).
-- DB today (run the SQL): payments 52 (11 CARD - my own tests against my Stripe TEST account), 10 invoices
-  with a balance, payment_methods 5 active (all test mode), outbox_events 1, 56 public tables, no
-  access_tokens. Pass 43 changed no table.
-- Docs versus code, left as found: server/seed.ts :67 "Recurring auto-charge to a saved card." (the template
-  does not set the flag); canon §13's Required fields still list accountId and the old status words; V1 §1.4
-  lists payments.accountId / serviceRecordId / providerPaymentId (the code has customerId / appointmentId and
-  the provider id in payment_provider_charges); V1 §1.8's locations.publicId, access_tokens and
-  customerVisible - THIS pass builds or corrects §1.8. Fix the ones your pass touches; list the rest.
-- What I have NOT confirmed yet when you read this, unless I say otherwise: Pass 43 was never rendered in a
-  browser (the Process card dialog and its button) and never ran against Stripe (createPaymentIntent,
-  retrievePaymentIntent, the browser's confirm, a real decline, a real 3-D Secure prompt, a real saved card,
-  the webhook safety net) - the smoke test used the fake provider. If my hands-on test found defects they are
-  in OWNER_FEEDBACK.md - review them first; a defect in the on-session intent matters to this pass, which
-  reuses it. The invoice modal's applications list words a PENDING bank debit "pending confirmation".
+Ground truth (Pass 44's tree; grep the names):
+- The refund today: server/storage.ts refundPayment :14305 (the manual instruments; hands a card payment to
+  refundCardPayment :14796, which refuses while applied, calls provider.refund for the WHOLE amount and then
+  markCardPaymentRefundedTx :14744 - status REFUNDED, the stamps, the provider's refund id onto
+  payment_provider_charges.provider_refund_id, audit payment_refunded), voidPayment :14242 (a card payment is
+  refused: 409 PAYMENT_CHARGE_PROVIDER_BACKED), releasePaymentApplication :13988; the webhook's refund branch in
+  handlePaymentProviderWebhook :14868 (the "charge_refunded" comment :14976; a partial is finish("ignored", ...)
+  at :14987); server/routes.ts POST /api/payments/:id/refund :4138 (REFUND_PAYMENT; body { reason }).
+- The value of a payment: shared/payments.ts paymentHoldsValue :42, paymentCountsAsPaid :49; storage
+  sumInvoiceApplicationsTx :13599, recomputeInvoiceRollupTx :13635, appliedCentsByPaymentTx :13658,
+  getLocationLedgerSummary :16177 (the unapplied sources). Every reader that sums payments by status must be
+  found by grep before a refund can be partial - inventory them first.
+- The port: server/integrations/payments/types.ts RefundResult :86, WebhookEvent refundedCents / fullyRefunded
+  :107, refund :214; providers/stripe.ts refund :291 (and the charge.refunded mapping :331); providers/fake.ts
+  refund :238 (webhook fields amountRefunded / refunded :286) - extend the fake for whatever the port gains.
+- Schema: shared/schema.ts payments :1211 (refundedAt :1258, refundReason), paymentProviderCharges :1279
+  (providerRefundId - ONE per charge today), paymentApplications :1348, accessTokens :1326 (Pass 44).
+- Pass 44, which a refund can now meet: storage createInvoicePayLink :15399, payLinkPayableCentsTx :15499,
+  createPayLinkIntent :15573, recordPayLinkIntentTx :15640, completePayLinkPayment :15709 (a pay-link payment is
+  applied to its invoice at once - refunding it needs a release first, as any applied payment does);
+  settleCardChargeTx :14537, chargeInvoiceWithStoredCard :14599, recordProcessCardIntentTx :15153,
+  PaymentChargeError :1360, requirePaymentProviderTx :4962; server/public-pay-routes.ts registerPublicPayRoutes
+  :118 (the four routes outside /api besides the webhook); server/index.ts redactSecrets :71, the /api gate :119.
+- Client: components/location-ledger-panel.tsx `button-refund-payment` :648 (the only refund button),
+  components/invoice-detail-dialog.tsx (the applications list; `button-invoice-pay-link` in its header through
+  components/invoice-pay-link.tsx), pages/payments.tsx (the Payments screen - no refund there), pages/
+  pay-invoice.tsx (the public page).
+- Permissions: shared/permissions.ts REFUND_PAYMENT :115 (33 permissions; the built-ins hold 5 / 17 / 32 / 33); a
+  later-added permission is granted to the seeded built-ins ONCE - add it to SEEDED_PROFILE_GRANTS
+  (server/role-profile-bootstrap.ts :21).
+- DB (run the SQL; figures of 2026-12-08, before my restart): payments 57 (16 CARD - my own tests against my
+  Stripe TEST account; none REFUNDED partially, by definition), 2 invoices with a balance, payment_methods 7
+  active (test mode), 56 public tables - 57 with access_tokens once the Pass 44 server has booted on it,
+  payment_provider_events 0 (no webhook has ever been delivered on this machine).
+- Docs versus code, left as found: server/seed.ts :67 "Recurring auto-charge to a saved card." (the template does
+  not set the flag); V1 §1.4 lists payments.accountId / serviceRecordId / providerPaymentId (the code has
+  customerId / appointmentId and the provider id in payment_provider_charges). Fix what your pass touches; list
+  the rest.
+- What I have NOT confirmed yet when you read this, unless I say otherwise: Pass 44 was never rendered in a
+  browser (the public pay page, the Pay link popover and its clipboard copy, the two Settings fields) and never
+  ran against Stripe (a Payment Method Configuration id and the default redirects on a real PaymentIntent, the
+  form on a page with no session, a wallet, a real redirect and its return, the webhook with Stripe's own
+  event); the per-address rate limits trust one proxy hop (DEV_NOTES.md). If my hands-on test found defects they
+  are in OWNER_FEEDBACK.md - review them first.
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
-only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 43's kit is in its
-session's scratchpad on this machine - find it by searching for smoke43.ps1 under
-C:\Users\solar\AppData\Local\Temp\claude: boot.ps1 (-Name bootN; DATABASE_URL rewritten to pestflow_verify,
-PORT=5001, PAYMENT_PROVIDER_FAKE_ALLOWED=1; run it with run_in_background and wait for the notification - a
-foreground call piped into anything hangs on the detached server's handles; re-point the $S line of boot.ps1,
-stop.ps1, counts.ps1 and the smoke at the new scratchpad), stop.ps1 (walks the 5001 tree to the saved root,
-refuses the 5000 owner's tree), counts.ps1 (every public table's count by name - diff two snapshots with
-Compare-Object), smoke43.ps1 (helpers: Login / Api per role with a WebRequestSession, Sql, Hook - a signed
-webhook delivery to the fake provider -, Intent / Complete; rewind the error response stream before reading
-it; never send a Connection header, PowerShell 5.1 refuses it; a quoted string passed to node through
-PowerShell loses its inner double quotes), insert.cjs (inserts a block file before an anchor line, keeping
-CRLF), apply-spec.cjs (a marker-delimited doc patcher: OLD / NEW / BEFORE / AFTER / LINEPREFIX / FROMTOEOF /
-APPEND - its BEFORE re-adds the anchor, so do not repeat the anchor in NEW), feedback.cjs (moves an
-OWNER_FEEDBACK item to the Archive). The copy recipe: docker exec pestflow-db sh -c "pg_dump -U pestflow -d
-pestflow -f /tmp/verify.sql && psql -U pestflow -d postgres -q -c 'CREATE DATABASE pestflow_verify OWNER
-pestflow' && psql -U pestflow -d pestflow_verify -q -v ON_ERROR_STOP=1 -f /tmp/verify.sql"; DROP DATABASE and
-rm the file at the end; re-create the copy from the file between smoke runs rather than re-running on a used
-one. Traps met so far: audit_logs' columns are before_json / after_json / user_id / actor_label; the copy
-carries my Stripe provider row beside the fake one - the Pass 43 smoke makes every provider row inactive on
-the copy before connecting the fake; a new column on a table that an EARLIER bootstrap selects whole must be
-added by the bootstrap that owns the table, its foreign key later. My own `npm run dev:full` holds port 5000 -
+only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 44's kit is in its
+session's scratchpad on this machine - find it by searching for smoke44.ps1 under
+C:\Users\solar\AppData\Local\Temp\claude: boot.ps1 (-Name bootN [-BaseUrl http://localhost:5001] - without
+-BaseUrl the boot has no APP_BASE_URL; DATABASE_URL rewritten to pestflow_verify, PORT=5001,
+PAYMENT_PROVIDER_FAKE_ALLOWED=1; run it with run_in_background and wait for the notification - a foreground
+call piped into anything hangs on the detached server's handles; re-point the $S line of boot.ps1, stop.ps1,
+counts.ps1 and the smoke at the new scratchpad), stop.ps1 (walks the 5001 tree to the saved root, refuses the
+5000 owner's tree), counts.ps1 (every public table's count by name - diff two snapshots with Compare-Object),
+smoke44.ps1 (helpers: Login / Api per role with a WebRequestSession, Send - one request, the error stream
+rewound, the headers returned -, Pub - a request with NO session from a forwarded address -, Sql, Sha, Hook - a
+signed webhook delivery to the fake provider -, NewInvoice, NewLink; never send a Connection header, PowerShell
+5.1 refuses it), insert.cjs, apply-spec.cjs (a marker-delimited doc patcher - the Edit tool also works on these
+CRLF docs, multi-line included), feedback.cjs (moves an OWNER_FEEDBACK item to the Archive). The copy recipe:
+docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d
+postgres -q -c 'CREATE DATABASE pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q -v
+ON_ERROR_STOP=1 -f /tmp/verify.sql"; DROP DATABASE and rm the file at the end; re-create the copy from the file
+between smoke runs rather than re-running on a used one. Traps met so far: audit_logs' columns are before_json /
+after_json / user_id / actor_label; the copy carries my Stripe provider row beside the fake one - the smoke
+makes every provider row inactive on the copy before connecting the fake; a new column on a table that an
+EARLIER bootstrap selects whole must be added by the bootstrap that owns the table, its foreign key later; the
+fake provider's intents and charges live in one process's memory - a restart forgets them, so a test that
+spans boots must not carry an intent across; the public routes' rate limits are per process and per forwarded
+address - give each section of a smoke its own X-Forwarded-For. My own `npm run dev:full` holds port 5000 -
 never stop it.
 
 Verify as every pass: npm run check; double boot on the copy (boot 1 prints each new column / table / grant, boot
 2 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all four
-roles AND with no session at all (the public routes: a good token, an unknown one, an expired one, a revoked
-one, a paid invoice, the rate limit, nothing about another invoice leaking) through the fake provider (extend
-providers/fake.ts for whatever the port gains; never commit a key); a Vite 200 on every touched client module;
-state plainly what was not rendered and what never ran against Stripe. Docs to carry: the C6.2d row (as built,
-decision by decision), a "Shipped in Pass 44" record, Part E (my answers under their numbers), canon §13 / §14 /
-§17 and wherever a public token belongs, PLAN_BILLING_V1.md §1.8 (corrected to what is built) and
-PLAN_BILLING_V1_1.md D5, PROJECT_MAP.md (APP_BASE_URL, every route outside /api), DEV_NOTES.md (how to test
-it with my test key and what to set in the Stripe dashboard), OWNER_FEEDBACK.md, CURRENT_FOCUS's Pass 44 entry
-and "Next up".
+roles through the fake provider (a partial refund, a second one, one past the limit, the whole remainder, the
+applied-money rule you and I settle, a dashboard partial refund through the webhook, every reader of a
+payment's value agreeing afterwards, no provider id in any answer or audit row; never commit a key); a Vite 200
+on every touched client module; state plainly what was not rendered and what never ran against Stripe. Docs to
+carry: the C6.2e row (as built, decision by decision), a "Shipped in Pass 45" record, Part E (my answers under
+their numbers), canon §13 / §14 / §17, PLAN_BILLING_V1_1.md D5, DEV_NOTES.md (how to test it with my test key),
+OWNER_FEEDBACK.md, CURRENT_FOCUS's Pass 45 entry and "Next up".
 
 Working agreement as always: one pass, one branch, update CURRENT_FOCUS and the roadmap's pass table at the end,
 replace the handoff prompt at the end of CURRENT_FOCUS.md with the one for the next pass, push, open the PR and

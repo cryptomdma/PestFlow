@@ -450,7 +450,7 @@ zones from C4.1b, and only the last exists by then.
 | C6.2a (**Pass 41**) — **done** (`feature/phase-6-charge-from-invoice`, 2026-12-03; see "Shipped in Pass 41" at the end of Part D) | **Charge from the invoice** - the first half of the C6.2 row, split on the owner's decision 0 (Part E, 2026-12-03). As built, decision by decision: **(1) the payment row** - a card payment is a `payments` row of method `CARD` naming the card (`payment_method_id`) and, when it did not go through, why (`failure_code` / `failure_message`); the provider's payment and refund ids are NOT on that row (it is returned whole by every ledger read and snapshotted whole into the audit log) but in a new `payment_provider_charges` row beside it, with the invoice charged and the client's idempotency key. **(2) CAPTURED counts at once** - `paymentHoldsValue` = PENDING \| CONFIRMED \| CAPTURED, `paymentCountsAsPaid` = CONFIRMED \| CAPTURED (`shared/payments.ts`), every hard-coded CONFIRMED site moved onto them (the location balances, the Payments tiles, aging, statements, the ledger panel); a card payment is never hand-confirmed (409) and never voided (409 `PAYMENT_CHARGE_PROVIDER_BACKED`; the one exception is an attempt still PENDING that never reached the provider); History reads "Card charged" (`payment_captured`) / "Card charge failed" (`payment_failed`). **(3) who** - the 32nd permission `CHARGE_CARD` ("Charge card on file"; support / manager / admin). **(4) the dialog** - "Charge card on file" after Record Payment on the invoice modal ONLY, on an issued invoice with a balance whose account has a card: the billing profile's card (else the account default) preselected, a picker only when the account has more than one, the amount defaulted to the balance and editable BOTH ways - less is a partial payment, more is allowed (owner: paid-in-advance customers) and what the invoice cannot take stays unapplied on the location's account. `GET /api/invoices/:id/charge-options` + `POST /api/invoices/:id/charge { amountCents, paymentMethodId?, idempotencyKey }` → `{ outcome: captured \| failed \| pending, ... }`. **(5) "Process card"** (a card keyed in for one payment) - NOT built, moved to C6.2b. **(6) declines** - a FAILED payment row kept as the record of the attempt (holds nothing, never applied), the bank's reason in the dialog, a "Failed (card)" filter on the Payments screen. **(7) 3-D Secure on a saved card** - treated as not charged: the attempt is cancelled at the provider and recorded FAILED `authentication_required` (never left PENDING); MOTO not pursued. **(8) refunds** - the existing Refund (REFUND_PAYMENT, reason required, release first) sends a CARD payment back through the provider, the whole payment; cash / check stay record-only; partial refunds are a later item. **(9) the webhook** - `POST /webhooks/payments/:providerAccountId` outside `/api`, the signature verified against that account's stored signing secret, each delivery recorded once in `payment_provider_events`; `payment_intent.succeeded` / `payment_intent.payment_failed` settle a charge after the fact, a FULL `charge.refunded` made in the provider's dashboard releases the payment's applications and marks it REFUNDED signed "System", a partial one is recorded and NOT applied; Settings → Payments prints the endpoint address and the events. **(10) FB-023** - the owner's answer: the card pointer only, no billing profile per agreement; built in C6.2b. **(11) the card icon** - on the ticket header, the dispatch sheet and the technician's Appointment Details: brand or "No card on file" for everyone, the card behind a click and the 33rd permission `VIEW_CARD_ON_FILE`, granted to all four built-ins (technician included); the customer screen's chip and Cards on file stay open. **(12) grants once** - a later-added permission is granted to a seeded built-in profile ONE time (`role_profile_seeded_grants`), so a permission the office removes stays removed. Also: the response log no longer prints a provider client secret. Nothing is hidden or forced in code about payment methods; no receipt email or statement descriptor is set. | Process CC; CC icon | C6.1, C2.1a |
 | C6.2b (**Pass 42**) — **done** (`feature/phase-6-agreement-card-auto-charge`, 2026-12-07; see "Shipped in Pass 42" at the end of Part D) | **The per-agreement card, auto-charge and the outbox worker** - the second part of the C6.2 row, split again on the owner's decision 0 (Part E, 2026-12-07). As built, decision by decision: **(1a) the order** - an invoice's card is the agreement's, then the billing profile's, then the account default, then none; one resolver (`readInvoiceChargeContextTx`) for the manual dialog and the automatic charge alike. **(1b) which invoices are an agreement's** - when every line with an amount traces to ONE agreement: a schedule-driven or up-front initial-charge invoice through its billing event, a visit invoice through each line's service (a down payment riding the visit counts through its event); a mixed visit, non-agreement work and a fee / adjustment invoice use the profile's card (`shared/auto-charge.ts` `resolveInvoiceAgreementId`, pure). **(1c)** the Charge card dialog (Pass 41) preselects by the same rule and says when the card is the agreement's. **(1d) the pointer** - `agreements.payment_method_id` (FB-023; the pointer only, Bill To unchanged), a "Card for this agreement" select on the agreement form ("Use the billing profile's card" = null) and a Card line on the agreement card; an ACTIVE card of the agreement location's account or 400 `AGREEMENT_PAYMENT_METHOD_UNKNOWN`; cleared (and audited) when the card is removed; never put back by a History revert; never from a template; no new permission. **(2a) `billing_profiles.auto_charge_on_file`** - default off, no backfill, a checkbox on the profile form, frozen into the invoice's `billingProfileSnapshot` at issue. **(2b)** an agreement that names a card IS the auto-charge instruction for its invoices - read live, so its already-open invoices become eligible when the card is named. **(2c)** the prompt offers only invoices with auto-charge on (2a or 2b), a resolved card of the connected provider and mode, and something left to pay; one with a charge already queued or in flight is held back. **(2d)** templates do not carry the flag. **(3a / 3b) the prompt** - `BatchChargeDialog`, from the Batch Invoice result view ("Charge N cards on file - $X", that batch's invoices) and from "Charge cards on file" on the Invoices screen (every open auto-charge invoice - how the nightly billing run's invoices get charged; the run itself charges nothing). **(3c)** the list: invoice, customer / location, the card and where it came from, the amount = what the invoice can still take (never more, not editable), a checkbox per row. **(3d)** a decline never stops the rest; the invoice stays open with its FAILED payment row and is listed next time marked "Declined <date>", unchecked. **(3e)** `CHARGE_CARD`, no new permission. **(4a) the outbox worker** - `server/jobs/outbox-worker.ts`: the confirmation (`POST /api/invoices/batch-charge`, invoice ids only - the server re-resolves each card and amount) enqueues one `charge_invoice` event per invoice in one transaction and answers at once; the worker drains them in-process (claimed by `FOR UPDATE SKIP LOCKED`, one at a time) through Pass 41's own charge; the dialog polls `GET /api/invoices/batch-charge/:batchKey`. `outbox_events` gains `available_at` / `locked_at` / `idempotency_key` (unique per org) / `batch_key` / `result`. **(4b) retries** - a decline, a 3-D Secure demand and every rule refusal are final answers (the event is SENT with its result); only a job that THROWS is retried (30 s, 2 min, 4.5 min, 8 min; FAILED at 5 attempts); a retry cannot charge twice (the charge's request key is the event's id). **(4c)** the nightly billing run's missing overlap guard is left. Not built here, each its own row below: "Process card" (C6.2c), the magic link (C6.2d), partial refunds (C6.2e). | auto-process in batch; FB-023 | C6.2a, C2.3 |
 | C6.2c (**Pass 43**) — **done** (`feature/phase-6-process-card`, 2026-12-07; see "Shipped in Pass 43" at the end of Part D) | **"Process card"** - a card keyed in for ONE payment. As built, decision by decision (Part E, "Owner's decisions of 2026-12-07 for Pass 43"): **(0)** the early outline re-confirmed - the Payment Element on a server-created ON-SESSION PaymentIntent, "also save this card on file" unchecked, `CHARGE_CARD`, MOTO not pursued. **(1a) where** - CHANGED by the owner: NOT the invoice modal ("too much on the invoice modal") but a **Process card** button on the Balance card of the location's Invoices tab, beside Record Payment. **(1a-i)** the payment names no invoice: it always lands UNAPPLIED on the location's account and the office applies it from the payment's row (the existing Apply). **(1a-ii)** an optional "For agreement" designation, as Record Payment has (D4 intent). **(1b)** the amount opens at the location's open balance and is free - less or more. **(2a) nothing is written when the dialog opens or closes**: the Payment Element mounts from the amount alone (Stripe's "collect the details, then create the intent" flow) and the server creates the intent only when Charge is clicked (`POST /api/locations/:locationId/card-payments/intent`), writing nothing. **(2b)** after the browser confirms, `POST .../card-payments/complete { paymentIntentId }` reads the intent BACK from the provider (the body carries nothing about the money) and writes the payment - CAPTURED, counted at once; an intent that was never attempted records nothing and is cancelled. **(2c) the safety net** - a `payment_intent.succeeded` / `.payment_failed` webhook about a Process card intent with no payment records it from the intent's metadata, signed by the user who charged; both writers key on the intent (`payment_provider_charges.idempotency_key` = `process:<intent>`, unique per org - the existing index, so no migration), so they can never write it twice. **(2d)** a decline is a FAILED row; each attempt is its own intent. **(3a)** no `wallets` option and no `payment_method_types` anywhere - the Stripe dashboard decides what the form offers. **(3b)** the owner turns off bank debits, buy-now-pay-later, Cash App Pay and Amazon Pay in the dashboard. **(3c)** a per-form Payment Method Configuration id - not now, moved to C6.2d. **(3d)** `allow_redirects: "never"` on the intent (methods that leave the page never appear here). **(3e)** a bank debit that gets through is recorded as method `ACH`, PENDING until the webhook settles it. **(4) 3-D Secure** - the bank's prompt opens in the office browser; completed = CAPTURED, not completed = the intent cancelled and a FAILED `authentication_required` row. **(5) "also save this card on file"** - cardholder name always shown and sent to the bank, required only when the box is ticked; nickname only when ticked; saved only if the charge succeeds; the account's default only when it is its first card; never attached to a profile or agreement; the box needs `MANAGE_PAYMENT_METHODS` as well (403 `PROCESS_CARD_SAVE_FORBIDDEN`). **(6)** an unsaved card leaves `payments.payment_method_id` null and the reference "Visa •••• 4242" read back from the provider, nothing else; the charge sits under the account's provider Customer. **(7)** the existing Refund, unchanged. **(8)** `CHARGE_CARD`, no new permission. No schema change, no new env, no route outside `/api`. | Process CC (keyed) | C6.2a |
-| C6.2d | **The "pay this invoice" magic link** (`access_tokens`, V1 §1.8) - the first page outside the login gate, a pass of its own (next). The owner's early answers (Part E, 2026-12-07, decision 6 - re-confirm at the start of the pass): created by support and above from the invoice modal ("Copy pay link"); 30 days or until the invoice is paid, revocable there; the page shows the company, the invoice number, the balance and the PDF; the full balance only; a new required `APP_BASE_URL` env; rate limiting on the public routes; the token stored hashed. **Added by the owner's decision 3c of Pass 43 (2026-12-07):** a Stripe **Payment Method Configuration id per form** on Settings → Payments (one for the pay-link page, one for "Process card"), passed to the provider as `payment_method_configuration` - so the customer-facing page can offer wallets, Link or bank debits while the office's keyed-card form stays card-only, both decided in the Stripe dashboard and nothing hidden in code. The page reuses Pass 43's on-session intent (`createPaymentIntent` / `retrievePaymentIntent`, the complete-by-read-back and the webhook safety net), here WITH an invoice. | magic link | C6.2a, C6.2c (the on-session PaymentIntent) |
+| C6.2d (**Pass 44**) — **done** (`feature/phase-6-pay-link`, 2026-12-09; see "Shipped in Pass 44" at the end of Part D) | **The "pay this invoice" link** (`access_tokens`, V1 §1.8) - the first page outside the login gate. As built, decision by decision (Part E, "Owner's decisions of 2026-12-08 for Pass 44" - all as recommended): **(1a) where** - a **Pay link** control in the invoice modal's HEADER (beside the status badge and the Sent stamp; the footer is unchanged), a popover with Copy, the live links and Revoke. **(1b)** each copy is a NEW link (the token is stored only hashed, so none can be shown twice); earlier links keep working; Revoke withdraws every live link of the invoice. **(1c)** `SEND_INVOICE` for all of it, no new permission. **(1d)** making a link pins the stored PDF and does NOT stamp the invoice Sent. **(2a-2c) the page** - the company's name, logo and Remit To phone / email; the invoice's number, date, due date, Bill To name, total, paid, balance; "View invoice (PDF)" - the stored document behind the same token; no lines, no address and no id of its own. **(2d)** a paid invoice's link keeps opening until it expires and says "Paid in full"; it takes nothing. **(2e)** unknown, malformed, expired, revoked and a voided invoice get ONE identical 404 that names nothing. **(2f)** a "Test mode" badge. **(3a) the amount** - what the invoice can still take (total less every unreleased application, pending included), the server's figure, not editable. **(3b)** covered by a pending payment: "a payment is being processed", no form. **(3c)** paid another way while the page was open: the payment is applied as far as the invoice can take it and the rest stays unapplied on the location's account. **(4a)** applied to the invoice at once. **(4b)** collected by "Customer (pay link)", no user. **(4c)** "Name on card" required, sent to the bank and kept in the payment's memo. **(4d)** a decline or an unfinished 3-D Secure prompt is a FAILED payment row. **(4e)** an on-page receipt with Print; no email, no email field. **(5)** no "save this card" on the public page. **(6)** redirect-based methods allowed here (the provider's default), returning to `/pay/<token>`; "Process card" keeps `allow_redirects: "never"`. **(7a-7c)** two optional fields on Settings → Payments, "Pay link page" and "Process card" - the provider's Payment Method Configuration id per form (`pmc_…`; blank = the account's default), sent with the intent and mounted with the form; the id reaches the browser (7b, accepted). **(8a)** 32 random bytes, only the SHA-256 stored, in `access_tokens` (purpose `PAY_INVOICE`); `invoices.publicId` stays unused. **(8b)** the page at `/pay/<token>`, its data at `/public/pay/<token>` (+ `/document`, `/intent`, `/complete`) - four more routes outside `/api`. **(8c)** 30 days from each link's own creation. **(8e)** in-process limits, no dependency: 60 requests / 5 min and 20 dead links / 15 min per address, 10 payment attempts / hour per link; 429. **(8f)** `APP_BASE_URL` needed when a link is made, not at boot (a warning, then 409 `PAY_LINK_BASE_URL_MISSING`). **(8g)** one log line per public request with `[token]` and no body; the one `/api` answer carrying a link prints it `[redacted]`. **(8h)** no-store / no-referrer / noindex on the page and its routes. **(8i)** no "viewed" tracking. **(9a)** `pay_link_created` / `pay_link_revoked` on the invoice's History, never the token. **(9b)** the payment's rows signed "Customer (pay link)", the webhook's too. **(10)** the org's name, logo and colour; mobile first, one column, light. Also fixed: the provider read answered a disconnected row ahead of the connected one when an org had both. | magic link | C6.2a, C6.2c (the on-session PaymentIntent) |
 | C6.2e | **Partial refunds** (owner, decision 7 of Pass 42: later, a small pass of its own after C6.2d; restated at Pass 43's decision 7 on 2026-12-07 - "partial refunds need to be on the roadmap": this row). Today the ledger refunds whole payments - a keyed card payment (Pass 43) included - and a partial refund made in the Stripe dashboard is recorded in `payment_provider_events` and not applied. Also still unowned from Pass 41: charging from surfaces other than the invoice modal, the location's Balance card and the two batch doors, disputes / chargebacks, tap to pay in the field (the "Note for field payments"). | — | C6.2a |
 | C6.3 | **Email delivery**: an email port (Resend / SES) + outbox; "Send to customer" in the modal sends the PDF to the billing contact; batch send emails; statements and service reports by email. | Send to customer (email) | C2.1a, C2.5, C3.5 |
 | C6.4 | **ACH (bank account) payments** (owner, 2026-12-07, after Pass 43: "those should definitely be in the roadmap, as the fees are often much closer to 0%"; unscheduled - the owner sequences it). Stripe's name for it is "ACH Direct Debit" / "US bank account" - the "bank debits" Pass 43's decision 3b turns off in the dashboard for now, because until this row exists a bank debit is only tolerated (recorded `ACH`, PENDING until the webhook), not designed for. To decide and build: a **bank account on file** (`payment_methods.type = ach` is named and never captured; the capture is Stripe's own bank-link / micro-deposit verification and needs the customer's authorization - a mandate - on record); charging it from the invoice, the batch list and auto-charge beside a card (which one an invoice prefers when an account has both); the **settlement delay** - a debit takes days, so the payment is PENDING and the invoice is not paid until the provider confirms; a debit that **fails or is returned AFTER it looked paid** (insufficient funds, a dispute up to 60 days later) - today nothing reverses a CAPTURED payment except a refund, so this needs a "returned" path that releases the applications and reopens the invoice; where the customer enters bank details (the pay-link page, C6.2d, is the natural place - the office should not key in a bank account read over the phone without the mandate); the wording on screens that say "card". Turning bank debits back on in the dashboard for a given form is the per-form Payment Method Configuration id of C6.2d. | ACH | C6.2d (the pay-link page and the per-form configuration), C6.2a |
@@ -5257,6 +5257,158 @@ the bank and is not kept by PestFlow; whole-payment refunds only (C6.2e). Docs v
 (`payments.accountId` / `serviceRecordId` / `providerPaymentId`), V1 §1.8 (`locations.publicId`, `access_tokens`, `customerVisible` -
 C6.2d's).
 
+**Shipped in Pass 44** (`feature/phase-6-pay-link`, 2026-12-09) — the C6.2d row as built: the "pay this invoice" link, the
+first page outside the login gate, and the per-form Payment Method Configuration ids. The owner's decisions are in Part E
+("Owner's decisions of 2026-12-08 for Pass 44" - all as recommended). Signatures:
+
+```ts
+// shared/pay-link.ts (new) - the flow is told in its header
+PAY_LINK_PURPOSE = "PAY_INVOICE"; PAY_LINK_FLOW = "pay_link"; PAY_LINK_TTL_DAYS = 30; PAY_LINK_CURRENCY = "usd"
+PAY_LINK_COLLECTOR_LABEL = "Customer (pay link)"
+PAY_LINK_PAGE_PREFIX = "/pay/"; PAY_LINK_PUBLIC_PREFIX = "/public/pay/"; PAY_LINK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+PAY_LINK_GENERIC_MESSAGE   // the one answer for every dead link
+PAY_LINK_RATE_LIMITS = { perIp: 60 / 5 min, unknownPerIp: 20 / 15 min, attemptsPerLink: 10 / hour }
+PAY_LINK_ERROR_CODES       // public: NOT_FOUND 404, RATE_LIMITED 429, NOTHING_DUE 409, AMOUNT_CHANGED 409, UNAVAILABLE 409 / 502,
+                           //   PAYER_NAME_REQUIRED 400, INTENT_MISMATCH 400; office: INVOICE_NOT_FOUND 404, INVOICE_NOT_ISSUED 409,
+                           //   INVOICE_PAID 409, INVOICE_NO_ACCOUNT 409, BASE_URL_MISSING 409   (each "PAY_LINK_<name>")
+interface InvoicePayLinkStatus { invoiceId; liveCount; latestExpiresAt; blockedReason }
+interface InvoicePayLinkCreated extends InvoicePayLinkStatus { payLinkUrl; expiresAt }      // the ONE answer that carries the link
+interface InvoicePayLinkRevoked extends InvoicePayLinkStatus { revokedCount }
+type PublicPayState = "payable" | "paid" | "processing" | "unavailable"
+interface PublicPayView { state; company { name, logoUrl, primaryColorHex, phone, email };
+                          invoice { invoiceNumber, issuedAt, dueDate, billToName, totalCents, paidCents, balanceCents, payableCents };
+                          payment { provider, mode, publishableKey, paymentMethodConfigurationId, currency } | null; expiresAt }
+interface PublicPayIntentInput { amountCents; payerName }      interface PublicPaySession { paymentIntentId; clientSecret; amountCents }
+interface PublicPayCompleteInput { paymentIntentId }           interface PublicPayResult { outcome; amountCents; reference; receivedAt;
+type PublicPayOutcome = "captured" | "failed" | "pending" | "not_charged"                    failureMessage; view: PublicPayView }
+describePublicPayOutcome(result)
+
+// shared/schema.ts
+accessTokens   // access_tokens: id, orgId, purpose, invoiceId FK, tokenHash (unique), expiresAt, createdByUserId / Label,
+               //   revokedAt, revokedByUserId / Label, createdAt; index on invoiceId. type AccessToken.
+paymentProviderAccounts += payLinkConfigurationId, processCardConfigurationId   (text, nullable)
+// shared/payment-methods.ts: PaymentProviderAccountSummary / Input += the two ids; PAYMENT_METHOD_CONFIGURATION_ID_PATTERN (/^pmc_.../)
+// shared/audit.ts: AuditAction += "pay_link_created" | "pay_link_revoked" ("Pay link created" / "Pay link revoked")
+
+// server (new files)
+// access-tokens-bootstrap.ts  bootstrapAccessTokens() - creates access_tokens (after bootstrapPaymentMethods); warns when APP_BASE_URL is unusable
+// app-base-url.ts             APP_BASE_URL_ENV, getAppBaseUrl(): string | null, describeAppBaseUrlProblem(): string | null
+// pay-link-token.ts           mintPayLinkToken(): { token, tokenHash }, hashPayLinkToken(token)   (32 random bytes base64url; SHA-256 hex)
+// rate-limit.ts               createRateLimiter({ max, windowMs }): { consume(key), isExhausted(key) }   (fixed window, in process)
+// public-pay-routes.ts        registerPublicPayRoutes(app) - the /pay header middleware and the four public routes
+// payment-methods-bootstrap.ts += the two payment_provider_accounts columns (it owns that table)
+// index.ts: redactSecrets also redacts the key `payLinkUrl`; bootstrapAccessTokens after bootstrapPaymentMethods
+
+// server/integrations/payments/types.ts (the port)
+createPaymentIntent(customer, { ..., paymentMethodConfigurationId?: string | null, allowRedirects?: boolean })
+// providers/stripe.ts: automatic_payment_methods { enabled: true } when allowRedirects, else { enabled: true, allow_redirects: "never" };
+//   payment_method_configuration when an id is given. Still no payment_method_types anywhere.
+// providers/fake.ts: an id that does not start "pmc_fake_" is refused as the provider refuses an unknown one; the two inputs are
+//   echoed into the fake intent's metadata (fakeAllowRedirects / fakePaymentMethodConfiguration).
+
+// server/storage.ts
+export findAccessTokenOrgId(tokenHash): Promise<string | null>          // the public routes' one unscoped read
+// IStorage
+getInvoicePayLinkStatus(invoiceId): Promise<InvoicePayLinkStatus | undefined>
+createInvoicePayLink(invoiceId, actor?): Promise<InvoicePayLinkCreated>   // refusals, pins the PDF, one access_tokens row, audit pay_link_created
+revokeInvoicePayLinks(invoiceId, actor?): Promise<InvoicePayLinkRevoked>  // every live link; audit pay_link_revoked only when something was live
+getPublicPayView(tokenHash): Promise<PublicPayView | undefined>
+getPublicPayDocument(tokenHash): Promise<{ document, invoiceNumber } | undefined>
+createPayLinkIntent(tokenHash, input): Promise<PublicPaySession>
+//   the name, payLinkPayableCentsTx, the amount compared, ensureProviderCustomer, provider.createPaymentIntent({ allowRedirects: true,
+//   paymentMethodConfigurationId: the account's pay-link id, description "Invoice <number>", metadata pestflowOrgId / pestflowFlow /
+//   pestflowInvoiceId / pestflowLocationId / pestflowAccountId / pestflowAccessTokenId / pestflowPayerName }). NO database write.
+completePayLinkPayment(tokenHash, input): Promise<PublicPayResult>
+//   retrievePaymentIntent; the metadata must name this org, this flow and THIS link's invoice (400 INTENT_MISMATCH); anything short of
+//   succeeded / processing is cancelled; recordPayLinkIntentTx; a unique-key race answers the other writer's row.
+// private: listLivePayLinksTx, describePayLinkBlockTx, describeInvoicePayLinksTx, readLivePayLinkTx (live AND the invoice issued),
+//   payLinkPayableCentsTx (total - every unreleased application - unsettled PENDING charges made for this invoice), buildPublicPayView,
+//   findPayLinkPaymentIdTx, recordPayLinkIntentTx (the ONE writer: an existing "paylink:<intent>" charge row answers its payment;
+//   else INSERT payments - CARD or ACH, collectedByLabel "Customer (pay link)", no user, no stored card, memo "Pay link, invoice <n> -
+//   name on card: <name>" - + payment_provider_charges WITH invoice_id and that key + one audit row signed "Customer (pay link)";
+//   CAPTURED -> applyPaymentTx for what the invoice can still take).
+handlePaymentProviderWebhook   // += the safety net keys on pay_link as well as process_card; with no charge row a pay-link intent is
+                               //    recorded by recordPayLinkIntentTx (outcome "recorded"); a PENDING one settles through settleCardChargeTx.
+createProcessCardIntent        // += paymentMethodConfigurationId: the account's process-card id
+setPaymentProviderAccount      // += the two ids (absent keeps, null / "" clears); in the audit snapshot
+getPaymentProviderAccount      // FIXED: orders the ACTIVE row first (was desc(status), which answered a disconnected row ahead of it)
+class PaymentChargeError       // code += PayLinkErrorCode
+
+// server/routes.ts (all three SEND_INVOICE, strict empty body)
+GET  /api/invoices/:id/pay-links            -> InvoicePayLinkStatus (404 unknown invoice)
+POST /api/invoices/:id/pay-links            -> 201 InvoicePayLinkCreated
+POST /api/invoices/:id/pay-links/revoke     -> InvoicePayLinkRevoked
+PUT  /api/payment-provider                  += payLinkConfigurationId?, processCardConfigurationId? (pmc_... or "" / null; else 400)
+// server/public-pay-routes.ts (NO session; 404 PAY_LINK_NOT_FOUND for every dead link; 429 over a limit)
+GET  /public/pay/:token             -> PublicPayView
+GET  /public/pay/:token/document    -> the stored invoice PDF (inline)
+POST /public/pay/:token/intent      { amountCents, payerName } -> 201 PublicPaySession
+POST /public/pay/:token/complete    { paymentIntentId } -> PublicPayResult
+
+// client
+// pages/pay-invoice.tsx (new): PayInvoicePage({ token }) - fetch with credentials "omit", no react-query, no useAuth; <Elements options=
+//   {{ mode: "payment", amount, currency, paymentMethodConfiguration? }}> + <PaymentElement> (no wallets option, no method list); Pay =
+//   elements.submit() -> POST intent -> stripe.confirmPayment({ return_url: <origin>/pay/<token>, billing name, redirect: "if_required" })
+//   -> POST complete; on a return from a redirect (?payment_intent=) it completes first and cleans the address; test ids page-pay-invoice,
+//   block-pay-company / -invoice / -form / -receipt / -paid / -processing / -unavailable / -dead / -error, text-pay-balance,
+//   link-pay-invoice-pdf, input-pay-name, field-pay-card, button-pay-confirm, alert-pay-failed, button-pay-print, badge-pay-test-mode.
+// App.tsx: a path starting /pay/ renders PayInvoicePage BEFORE the providers and the login gate.
+// components/invoice-pay-link.tsx (new): InvoicePayLinkControl({ invoiceId }) - button-invoice-pay-link in the modal's header, a popover
+//   (popover-invoice-pay-link): text-invoice-pay-link-status / -blocked, input-invoice-pay-link-url (the link just made, for a browser
+//   that refuses the clipboard), button-invoice-pay-link-copy, button-invoice-pay-link-revoke.
+// components/invoice-detail-dialog.tsx: the control beside the Sent stamp on an issued invoice for SEND_INVOICE; the footer unchanged.
+// components/payment-provider-settings-card.tsx: "Payment methods per form (optional)" - input-payment-provider-pay-link-configuration,
+//   input-payment-provider-process-card-configuration; the two ids in the status list.
+// components/process-card-dialog.tsx: Elements option paymentMethodConfiguration from the provider summary.
+```
+
+**Migration** (boot 1 prints, boot 2 is silent): `payment_provider_accounts.pay_link_configuration_id` and
+`.process_card_configuration_id` (nullable text, no backfill) and the table `access_tokens`. Additive - a server still on the old code
+keeps working against the migrated database. No permission was added (33 stay 33; the built-ins hold 5 / 17 / 32 / 33). One new env,
+`APP_BASE_URL` (PROJECT_MAP.md), needed only when a link is made.
+
+Verified on PORT=5001 against a COPY of the dev DB (`pestflow_verify`, dropped afterwards) with `PAYMENT_PROVIDER_FAKE_ALLOWED=1`:
+`npm run check` clean; boot 1 printed the two columns and the table, boot 2 only the serving line with every count unchanged by name
+across the 57 tables; 139 smoke assertions (`smoke44.ps1`: 135 on a boot with `APP_BASE_URL`, 4 on a boot without it; a second run on
+a fresh copy after the first found the provider-read defect above): the office routes as every role (403 for a technician, 401 with no
+session), no provider (409), the configuration ids (a bad one 400, kept when omitted, cleared by null or blank, in the audit snapshot,
+each one reaching ITS form's intent and not the other's), the office refusals (unknown / voided / draft / paid invoice, a body), the
+link (the URL's shape, 30 days, only the hash stored, the token in no table or audit row, one `pay_link_created` row, the PDF pinned,
+not stamped Sent, a second copy a new link, the response log redacting it), the public read with no session (the agreed keys and
+nothing else, no internal id, nothing of another invoice, the headers, the PDF, a technician's session changing nothing), one
+identical 404 for an unknown token, a malformed one, a revoked one, an expired one and a voided invoice on all four routes, the
+intent's refusals and that it writes nothing, the complete (captured, the receipt, CARD / CAPTURED / no user / "Customer (pay link)" /
+the name in the memo, the charge row naming the invoice, applied in full and signed the same, the invoice PAID, no provider id in any
+answer or audit row, the repeat), an intent completed through another invoice's link (400), a paid invoice's link (paid, no form, 409
+on an intent, the PDF still open, no new link), a decline, an unfinished 3-D Secure prompt, a never-attempted intent, a bank debit
+(ACH / PENDING, the page "processing" and refusing a second payment, settled and applied by the webhook), paid another way while the
+page was open (captured, unapplied, offered by the location's ledger), the webhook safety net (recorded once as "Customer (pay link)",
+a redelivery a duplicate, a late complete the same row, a failed event, another organization ignored), revoke (both links, one audit
+row, nothing written the second time, another invoice untouched), the three rate limits each from its own forwarded address, the page
+shell at `/pay/<token>` with its headers, the public log lines carrying `[token]` and no token or client secret anywhere in the log,
+Vite 200 on six client modules and three shared ones, no `<form>` / `wallets` / method list in the page, no session cookie and none
+of the app's queries on it. **Not rendered in a browser:** the public page (its layout, the logo, the colour, the receipt, the phone
+view), the Pay link popover and its clipboard copy, the two Settings fields - the Payment Element cannot be mounted by a script.
+**Never run against Stripe:** `payment_method_configuration` and the default `allow_redirects` on a real PaymentIntent, the form
+mounted with `paymentMethodConfiguration`, the browser's confirm from a page with no session, a wallet, a real redirect and its return
+to `/pay/<token>?payment_intent=…`, a real decline and 3-D Secure prompt on this page, and the webhook safety net with Stripe's own
+event (the dev database had no webhook delivery at all when this pass started; the owner's Pass 43 test did run the intent, the
+confirm and a saved card against his test account).
+
+Known limits, on purpose: the link cannot be shown again (copy a new one); PestFlow sends nothing (C6.3) and tracks no "viewed"; the
+full payable amount only - no partial payment from the page; no card is saved from it; the rate limits live in one process's memory
+(a restart clears them; more than one server needs a shared store) and the per-address ones key on `req.ip`, which trusts one proxy
+hop - on a server reached directly, with no proxy in front, a forged `X-Forwarded-For` dodges them (the per-link limit still holds);
+a browser that dies between the intent and its confirmation leaves an "Incomplete" PaymentIntent in the Stripe dashboard and nothing
+in PestFlow; the safety net needs the webhook connected; a failed bank debit that had been recorded PENDING becomes FAILED and the
+page offers the form again, but a debit RETURNED after it settled has no path (C6.4); voiding an invoice does not stamp its links
+revoked - they are dead because the invoice is; a method other than a card or a bank debit is recorded as CARD with the method's name
+as its reference (the dashboard configuration is the control); the logo is loaded from the URL in Organization Branding, so a broken
+URL shows no logo. Docs versus code, corrected by this pass: canon §13's Required fields (`customerId`, the real status words, the
+rollups) and V1 §1.8 (what exists: `access_tokens`, an unused `invoices.publicId`; no `locations.publicId`, no `customerVisible`).
+Left as found: `server/seed.ts` :67 ("Recurring auto-charge to a saved card."), V1 §1.4 (`payments.accountId` / `serviceRecordId` /
+`providerPaymentId`).
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -5416,3 +5568,46 @@ recommendation each, before any code; answered by number, with two follow-ups af
 | 7 | The existing whole-payment Refund, unchanged | **Agreed - "but partial refunds need to be on the roadmap"** (they are: C6.2e) |
 | 8 | `CHARGE_CARD`, no new permission | **Agreed** |
 | — | Follow-up after the PR was opened: "bank debits" in 3b means ACH - should ACH be on the roadmap? | **Yes - "definitely", the fees are much lower than a card's.** Added as row **C6.4**, unscheduled; bank debits stay off in the dashboard until it (or C6.2d's per-form configuration) is built |
+
+**Owner's decisions of 2026-12-08 for Pass 44** (the start of Pass 44, C6.2d the pay link - asked as numbered decisions with a
+recommendation each, before any code; his answer: "All as recommended. Proceed."):
+
+| # | Decision | Answer |
+|---|---|---|
+| 0a | Build C6.2d now; C5.5, C5.9 and C5.10 stay unscheduled | **Yes** |
+| 0b | Re-confirm the early outline (Part E, 2026-12-07, decision 6), refined by 1a, 1b, 2d and 8f below | **Confirmed** |
+| 1a | Where: a "Pay link" control in the invoice modal's HEADER (a popover: Copy, the expiry, Revoke) - not a ninth footer button, not a row menu (the rows have none) | **Yes** |
+| 1b | Each copy is a new link (a hashed token cannot be shown again); earlier links keep working; Revoke withdraws every live link of the invoice | **Yes** |
+| 1c | Who: `SEND_INVOICE` for copy and revoke, no new permission | **Yes** |
+| 1d | Copying pins the stored PDF and does NOT stamp the invoice Sent | **Yes** |
+| 2a | The page shows the company's name and logo and the Remit To phone / email | **Yes** |
+| 2b | The invoice's number, date, due date, Bill To name, total, paid, balance - no lines and no address on the page | **Yes** |
+| 2c | "View invoice (PDF)" - the stored document behind the same token (it prints the addresses and the lines) | **Yes** |
+| 2d | A paid invoice's link stops taking payment but shows "Paid in full" with the PDF until its 30 days end (refines "until paid") | **Yes** |
+| 2e | Unknown, expired, revoked and voided: one identical answer that names nothing | **Yes** |
+| 2f | A "Test mode" badge on the page in test mode | **Yes** |
+| 3a | The amount: what the invoice can still take (pending applications included), not editable, the server's figure | **Yes** |
+| 3b | Covered by a pending payment: "a payment is being processed", no pay button | **Yes** |
+| 3c | Paid another way while the page was open: applied as far as the invoice can take it, the rest unapplied on the location's account | **Yes** |
+| 4a | Applied to the invoice at once | **Yes** |
+| 4b | Collected by "Customer (pay link)", no user | **Yes** |
+| 4c | Name on card required, sent to the bank, and written into the payment's memo | **Yes** |
+| 4d | A decline or an unfinished 3-D Secure prompt is a FAILED payment row | **Yes** |
+| 4e | An on-page receipt with Print; no email from PestFlow and no email field until C6.3 (Stripe's own receipt email is the dashboard's "Successful payments" setting) | **Yes** |
+| 5 | "Save this card for future payments" on the public page | **Never this pass** (it fits C6.4, which needs a mandate anyway) |
+| 6 | Redirect-based methods allowed on this page (the provider's default), returning to `/pay/<token>`; "Process card" stays `allow_redirects: "never"` | **Yes** |
+| 7a | Two optional fields on Settings → Payments, "Pay link page" and "Process card"; blank = the account's default configuration | **Yes** |
+| 7b | The configuration id reaches the browser (the form must be mounted with it) - an exception to "no provider id in an API answer" | **Accepted** |
+| 7c | Process card: cards only. Pay link page: cards, Apple Pay, Google Pay; bank debits, buy-now-pay-later, Cash App Pay and Amazon Pay off until C6.4; Link the owner's call | **Yes** |
+| 8a | 32 random bytes, stored only as a SHA-256, in `access_tokens`; `invoices.publicId` stays unused | **Yes** |
+| 8b | The page at `/pay/<token>`; its data routes outside `/api` under `/public/pay/<token>` | **Yes** |
+| 8c | 30 days from each link's own creation | **Yes** |
+| 8d | Revocation from the popover; a voided invoice's links are dead by 2e | **Yes** |
+| 8e | In-process rate limits, no new dependency: 60 requests / 5 minutes and 20 unknown-token lookups / 15 minutes per address, 10 payment attempts / hour per link | **Yes** |
+| 8f | `APP_BASE_URL` required only when a link is created, with a boot warning - not a boot failure (softens "required") | **Yes** |
+| 8g | One log line per public request with the token replaced by `[token]` and no body | **Yes** |
+| 8h | no-referrer / no-store / noindex on the page and its routes | **Yes** |
+| 8i | No "customer viewed the link" tracking | **Not built** |
+| 9a | "Pay link created" / "Pay link revoked" on the invoice's History, never the token or its hash | **Yes** |
+| 9b | The payment's own rows signed "Customer (pay link)", the webhook's too | **Yes** |
+| 10 | The org's name, logo and primary colour; mobile first, one column, light, none of the app's chrome | **Yes** |

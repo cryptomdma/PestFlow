@@ -111,6 +111,36 @@ empty database as above; to check an existing one, compare
 - The safety net: with `stripe listen` forwarding (above), a card payment whose browser tab was closed right
   after the bank approved is still recorded when `payment_intent.succeeded` arrives. Without the webhook that
   payment exists only in the Stripe dashboard.
+- **The pay link (Pass 44).** Add `APP_BASE_URL=http://localhost:5000` to `.env` and restart (without it the
+  server boots with a warning and the popover says why no link can be made). Open an issued invoice with a
+  balance → **Pay link** in the modal's header (beside the status badge) → **Copy pay link**. Paste the address
+  into a private / incognito window - no login - and you should see the company, the invoice's number, dates,
+  Bill To name, total and balance, "View invoice (PDF)", a Name on card field and Stripe's form. Pay with
+  4242 4242 4242 4242: the page turns into a receipt, the invoice is Paid, and the payment is listed as Card,
+  Captured, collected by "Customer (pay link)" with the name in its memo. 4000 0000 0000 0002 is declined (a
+  Failed payment row; the form stays); 4000 0025 0000 3155 opens the bank's 3-D Secure test prompt. Reload a
+  paid invoice's link: "Paid in full". **Revoke** in the popover, reload: "This payment link is no longer
+  active". Each Copy is a new link; the address is shown once and cannot be recovered - copy another.
+  A link built on `localhost` only works on this machine; a customer needs `APP_BASE_URL` to be the public
+  address. Apple Pay / Google Pay need https and (Apple Pay) the domain registered in Stripe's dashboard
+  under Settings → Payments → Payment method domains, so neither shows on localhost.
+- **What to set in the Stripe dashboard for it (test mode first).** Settings → Payments → Payment methods:
+  create two configurations and paste each one's id (`pmc_…`) into PestFlow's Settings → Payments →
+  "Payment methods per form". *Process card*: Cards on, everything else off (Link and the wallets too).
+  *Pay link page*: Cards, Apple Pay and Google Pay on; bank debits (ACH), buy-now-pay-later, Cash App Pay and
+  Amazon Pay off until C6.4 builds ACH properly; Link as you prefer (off to start). A blank field uses the
+  account's default configuration. An id Stripe does not know makes that form's payment fail with "not
+  available right now" - check the id. Receipts: PestFlow emails nothing (C6.3); Settings → Business →
+  Customer emails → "Successful payments" makes Stripe email a receipt to the address on the account's Stripe
+  Customer (set when its first card was added - it can be stale or missing), and to our knowledge not
+  automatically in test mode - confirm both in your test.
+- The pay link's safety net is the same webhook: with `stripe listen` forwarding, a payment whose tab was
+  closed after the bank approved is recorded and applied when `payment_intent.succeeded` arrives.
+- The public routes' limits are per process (`PAY_LINK_RATE_LIMITS`, `shared/pay-link.ts`): 60 requests per 5
+  minutes and 20 dead links per 15 minutes per address, 10 payment attempts per hour per link; a restart
+  clears them. The address is `req.ip`, which trusts ONE proxy hop (`trust proxy`, `server/auth.ts`): on a
+  server reached directly, with no proxy in front, a caller can forge `X-Forwarded-For` and dodge the
+  per-address limits (the per-link limit still holds) - put it behind a proxy that sets the header.
 - The fake provider's "Process card" intent is confirmed the moment it is created, by the amount's last two
   digits: ..05 declined, ..55 3-D Secure left open, ..77 a bank debit still processing, ..33 never attempted,
   ..99 the request fails, anything else approved (the Pass 43 smoke test drives the two routes and the webhook

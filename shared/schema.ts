@@ -100,6 +100,13 @@ export const paymentProviderAccounts = pgTable("payment_provider_accounts", {
   webhookSecretEncrypted: text("webhook_secret_encrypted"),
   webhookSecretFingerprint: text("webhook_secret_fingerprint"),
   connectedAccountId: text("connected_account_id"),
+  // Pass 44 (C6.2d; the owner's decision 3c of Pass 43): the provider's own
+  // Payment Method Configuration per card form - which methods the form
+  // offers is decided in the provider's dashboard under that id, nothing is
+  // hidden or forced in code. Null = the account's default configuration.
+  // Not a secret (the browser's form is mounted with it).
+  payLinkConfigurationId: text("pay_link_configuration_id"),
+  processCardConfigurationId: text("process_card_configuration_id"),
   status: text("status").notNull().default("active"), // active | inactive
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -1308,6 +1315,32 @@ export const paymentProviderEvents = pgTable("payment_provider_events", {
   providerEvent: uniqueIndex("payment_provider_events_provider_event_uidx").on(table.provider, table.eventId),
 }));
 
+// Pass 44 (PLAN_ROADMAP_V2.md C6.2d; PLAN_BILLING_V1.md §1.8): a scoped,
+// expiring, single-purpose link for someone with NO login - today only
+// `PAY_INVOICE`, the "pay this invoice" page. The token itself is never
+// stored: `tokenHash` is its SHA-256 (hex), so the link can be handed out
+// once, at creation, and never shown again; a second copy is a second row.
+// A link is live while `revokedAt` is null and `expiresAt` is ahead; the
+// invoice's own state (paid, voided) is read at use, not stamped here.
+// Created by server/access-tokens-bootstrap.ts with org_id NOT NULL.
+export const accessTokens = pgTable("access_tokens", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  purpose: text("purpose").notNull(), // PAY_INVOICE
+  invoiceId: varchar("invoice_id").notNull().references(() => invoices.id),
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdByUserId: varchar("created_by_user_id"),
+  createdByLabel: text("created_by_label"),
+  revokedAt: timestamp("revoked_at"),
+  revokedByUserId: varchar("revoked_by_user_id"),
+  revokedByLabel: text("revoked_by_label"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  tokenHash: uniqueIndex("access_tokens_token_hash_uidx").on(table.tokenHash),
+  invoice: index("access_tokens_invoice_id_idx").on(table.invoiceId),
+}));
+
 // payment -> invoice, many-to-many. Application and release are explicit,
 // role-gated, audit-logged acts (D5). Release is not a delete: the row stays
 // with `released` set and a required reason, and the rollup sum skips it
@@ -1769,6 +1802,7 @@ export type InsertPayment = z.infer<typeof insertPaymentSchema>;
 export type PaymentApplication = typeof paymentApplications.$inferSelect;
 export type PaymentProviderCharge = typeof paymentProviderCharges.$inferSelect;
 export type PaymentProviderEvent = typeof paymentProviderEvents.$inferSelect;
+export type AccessToken = typeof accessTokens.$inferSelect;
 export type InsertPaymentApplication = z.infer<typeof insertPaymentApplicationSchema>;
 export type CreditMemo = typeof creditMemos.$inferSelect;
 export type InsertCreditMemo = z.infer<typeof insertCreditMemoSchema>;

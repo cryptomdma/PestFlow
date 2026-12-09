@@ -36,7 +36,8 @@ import type { Request } from "express";
 import { requirePermission } from "./auth";
 import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
-import { PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
+import { PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
+import { registerPublicPayRoutes } from "./public-pay-routes";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
 import { USER_STATUSES } from "@shared/users";
 import { HISTORY_REVERT_CODES, type RevertableAuditEntityType } from "@shared/audit";
@@ -1525,6 +1526,12 @@ export async function registerRoutes(
   // all MANAGE_PAYMENT_METHODS (support, manager, admin by default). Reads
   // are open: the last four is visible to every role (B18). Codes:
   // shared/payment-methods.ts.
+  const paymentMethodConfigurationIdSchema = z
+    .string()
+    .trim()
+    .refine((value) => value === "" || PAYMENT_METHOD_CONFIGURATION_ID_PATTERN.test(value), "A Payment Method Configuration id starts with pmc_ (copy it from the provider's dashboard)")
+    .nullable()
+    .optional();
   const paymentProviderAccountSchema = z
     .object({
       provider: z.string().trim().min(1),
@@ -1533,6 +1540,9 @@ export async function registerRoutes(
       secretKey: z.string().trim().min(1).optional(),
       webhookSecret: z.string().trim().nullable().optional(),
       connectedAccountId: z.string().trim().nullable().optional(),
+      // Pass 44 (C6.2d): the provider's Payment Method Configuration id per form; null or "" clears it.
+      payLinkConfigurationId: paymentMethodConfigurationIdSchema,
+      processCardConfigurationId: paymentMethodConfigurationIdSchema,
     })
     .strict();
   const confirmPaymentMethodSchema = z
@@ -1574,6 +1584,10 @@ export async function registerRoutes(
       res.status(500).json({ message: "The webhook could not be processed" });
     }
   });
+
+  // Pass 44 (C6.2d): the pay link's page headers and its four public data
+  // routes (/public/pay/:token...) - the other routes outside /api.
+  registerPublicPayRoutes(app);
 
   app.get("/api/payment-provider", async (req, res) => {
     res.json(await req.storage.getPaymentProviderAccount());
@@ -3911,6 +3925,42 @@ export async function registerRoutes(
     try {
       const validated = processCardCompleteSchema.parse(req.body ?? {});
       res.json(await req.storage.completeProcessCardPayment(req.params.locationId, validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 44 (PLAN_ROADMAP_V2.md C6.2d): the "pay this invoice" link, the
+  // office side - the invoice modal's "Pay link" control. SEND_INVOICE for
+  // all three (handing a customer a way to pay is sending the invoice;
+  // support / manager / admin by default). The POST is the ONE answer that
+  // carries the link (`payLinkUrl` - the response log prints it redacted);
+  // each call mints a new one, earlier ones keep working; revoke withdraws
+  // every live link of the invoice. Codes: shared/pay-link.ts. The page and
+  // its data routes are public: server/public-pay-routes.ts.
+  app.get("/api/invoices/:id/pay-links", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const status = await req.storage.getInvoicePayLinkStatus(req.params.id);
+    if (!status) return res.status(404).json({ message: "Invoice not found" });
+    res.json(status);
+  });
+
+  app.post("/api/invoices/:id/pay-links", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      z.object({}).strict().parse(req.body ?? {});
+      res.status(201).json(await req.storage.createInvoicePayLink(req.params.id, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/invoices/:id/pay-links/revoke", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      z.object({}).strict().parse(req.body ?? {});
+      res.json(await req.storage.revokeInvoicePayLinks(req.params.id, getAuditActor(req)));
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondPaymentError(res, e)) return;

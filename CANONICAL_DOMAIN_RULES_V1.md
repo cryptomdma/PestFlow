@@ -1578,6 +1578,13 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   abandoning the dialog writes nothing - and the answer is always read back from the provider, never taken
   from the browser. A decline, or a bank authentication prompt (3-D Secure) that was not completed, is a
   `FAILED` Payment.
+* A payment made by the customer through a **pay link** (Pass 44, C6.2d) is that same kind of Payment with two
+  differences: it **names the Invoice** the link was made for and is applied to it at once, for what the
+  Invoice can still take when the money arrives (anything it can no longer take - it was paid another way while
+  the page was open - stays unapplied on the Location's account); and it has **no user**: it is collected and
+  signed by "Customer (pay link)". The page charges exactly what the Invoice can still take - never an amount
+  from the browser, never more, never part. A pay link is a credential that is not a staff login (see
+  "Canonical rule - the pay link" below).
 * Cash, check and "other" post `PENDING`; a check confirms on clearance, cash only by a user with
   cash-handling authority. A pending payment may be applied and shows on the invoice; it **counts**
   only once confirmed.
@@ -1648,10 +1655,33 @@ initial charge - has nothing to attach and appends nothing ("omit on null"). A D
 follows the same rule and is not stored. The setting's value at first render is what the stored
 PDF keeps; the ticket's own report stays separately openable and follows the ticket.
 
+### Canonical rule — the pay link (PLAN_ROADMAP_V2.md C6.2d; PLAN_BILLING_V1.md §1.8; Pass 44)
+
+* A **pay link** lets someone with no login see ONE Invoice and pay it. It is the first customer-facing
+  boundary and it is not the staff login: nothing behind it reads a session, and it opens nothing but that
+  Invoice's page, its stored PDF and a payment for it.
+* It is an `access_tokens` row (purpose `PAY_INVOICE`, the Invoice, an expiry, who made it, who revoked it).
+  The token is 32 random bytes and is **never stored** - only its SHA-256 - so a link is shown once, when it
+  is made, and a second copy is a second row. The Invoice's `publicId` is not the address and stays unused.
+* The office makes one from an **issued** Invoice with a balance (`SEND_INVOICE`); PestFlow emails nothing -
+  the office pastes the link (email is C6.3). Making a link pins the Invoice's stored PDF and does **not**
+  stamp it Sent. A link is good for 30 days from its own creation; earlier links keep working; revoking
+  withdraws every live link of the Invoice. Created and revoked are rows on the Invoice's History
+  (`pay_link_created` / `pay_link_revoked`) that never carry the token or its hash.
+* The page shows the company (name, logo, colour, the Remit To phone and email), the Invoice's number, dates,
+  Bill To name, total, paid and balance, and the stored PDF. It shows no lines and no address of its own, and
+  no id of anything. Whoever holds the link reads what the PDF prints.
+* A link that is unknown, expired or revoked, and a link whose Invoice is voided (or a draft), all get **one
+  answer** that names nothing - a guesser learns nothing from the difference. A **paid** Invoice's link keeps
+  opening until it expires and says "paid"; it takes no payment.
+* The public routes are rate limited per address and per link, answer `no-store` / `no-referrer` /
+  `noindex`, and are logged with the token replaced.
+
 ### Required fields
 
 * id
-* accountId
+* customerId (this list said `accountId` until Pass 44; the column is the customer, and the account is reached
+  through the location)
 * locationId nullable in the column, set by every writing path — a manual invoice is refused
   without one (rule 1: the location is the customer record; PLAN_BILLING_V1.1 Pass 10). Null only
   on the two manual rows that predate that. Since Pass 13 (PLAN_ROADMAP_V2.md B6 / C2.3) the manual
@@ -1667,17 +1697,18 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
   Since Pass 42 (C6.2b) the snapshot also freezes the profile's `autoChargeOnFile` (false on a snapshot written
   before it, or with no profile) - what makes the invoice eligible for the batch charge prompt.
 * invoiceNumber
-* status (`draft` | `posted` | `sent` | `partially_paid` | `paid` | `void`)
-* subtotal
-* taxAmount nullable
-* totalAmount
-* balanceDue
+* publicId — a uuid minted with the row (V1 §1.8) and read by nothing: a pay link is addressed by its token,
+  not by this (Pass 44)
+* status (`DRAFT` | `OPEN` | `PARTIALLY_PAID` | `PAID` | `VOID` - derived from the amounts and never hand-set,
+  D5; "sent" is the `sentAt` stamp, not a status. Corrected in Pass 44: this list carried the pre-Phase-1
+  words `draft | posted | sent | partially_paid | paid | void`)
+* amountCents (the subtotal), taxCents nullable, totalAmountCents
+* amountPaidCents / balanceDueCents / pendingAppliedCents — the stored rollups, recomputed from the ledger
 * issuedAt nullable — when it became a receivable; null only while DRAFT
 * dueDate nullable
 * sentAt nullable
-* paidAt nullable
+* paidDate nullable
 * createdAt
-* updatedAt
 
 ---
 
@@ -1718,7 +1749,8 @@ Money collection or recorded payment event.
 * referenceNumber nullable
 * memo nullable
 * collectedByUserId / collectedByLabel nullable — the session actor at recording, the recorded
-  collection event
+  collection event; a payment the customer made through a pay link has no user and the label
+  "Customer (pay link)" (Pass 44)
 * confirmedBy* / confirmedAt, voidedBy* / voidedAt / voidReason, refundedBy* / refundedAt /
   refundReason — lifecycle stamps
 * proofAttachmentId — not built (check photo / cash signature from the historical plan)
@@ -1766,6 +1798,23 @@ nothing at all for an intent that was never attempted. Its `payment_provider_cha
 request key `process:<the provider's payment id>`, which is what makes the Payment single: the provider's
 webhook writes the same Payment from the same intent when the browser never reports back (signed by the user
 the metadata names), and whichever arrives second answers the first's row.
+
+**A pay-link payment (Pass 44, C6.2d).** The same two steps with no session, under the link's token:
+`POST /public/pay/:token/intent` creates the on-session intent for exactly what the Invoice can still take (the
+body's amount is only compared with the server's figure - a mismatch is refused and the page reloads) and
+**writes nothing**; the customer's browser confirms it, and may leave for another site and come back (redirect
+methods are left to the provider's default here, unlike "Process card"); `POST /public/pay/:token/complete`
+reads the intent back from the provider and writes the Payment. `collectedByUserId` is null and
+`collectedByLabel` is "Customer (pay link)"; `paymentMethodId` is null (a card is never saved from the public
+page); `memo` keeps the name typed on the page ("Pay link, invoice INV-… - name on card: …"). Its
+`payment_provider_charges` row **names the invoice** and carries the request key `paylink:<the provider's
+payment id>`; a `CAPTURED` payment is applied to that Invoice in the same transaction for as much as it can
+still take, a bank debit still settling is applied when the provider confirms it (and meanwhile the page asks
+for nothing), a decline is a `FAILED` row. The provider's webhook is the same safety net, writing the identical
+Payment signed the same way. Which payment methods each form offers is the provider dashboard's: the org's
+provider account carries an optional **Payment Method Configuration id per form** (`payLinkConfigurationId`,
+`processCardConfigurationId`; null = the account's default) that is sent with the intent and mounted with the
+form - nothing is hidden or forced in code.
 
 An Invoice's money comes to it only through **payment_applications** and **credit_applications**
 (paymentId or creditMemoId, invoiceId, amountCents, appliedBy / appliedAt, released + releasedBy /
@@ -1964,7 +2013,12 @@ the user who confirmed the list, and the outbox rows (`outbox_events`) are a job
 (C6.2c) a card keyed in for one payment writes ONE row when its Payment is written - `payment_captured`,
 `payment_failed`, or `payment_recorded` for a bank debit still settling - signed by the user who charged, also when
 the provider's webhook is the writer; a card saved with it writes its own `payment_method` `created` row; creating
-or abandoning the provider's intent writes nothing. There is no
+or abandoning the provider's intent writes nothing. Since Pass 44 (C6.2d) a pay link handed out or withdrawn is
+a row on the INVOICE - `pay_link_created` (the expiry and how many links are live) and `pay_link_revoked` (how
+many were withdrawn), signed by the user, never carrying the token or its hash - and a payment made through the
+link writes the same rows a keyed-in card does (`payment_captured` / `payment_failed` / `payment_recorded`, and
+`payment_applied` on the invoice) with **no user**: `userId` null and `actorLabel` "Customer (pay link)", also
+when the provider's webhook is the writer. Opening the page, the PDF or an intent writes nothing. There is no
 `account` entity: the account's facts are logged on the
 location whose primary flag moved or on the customer. `service_records`' content edits are D9's
 `ticket_edited`; a price change is Pass 8's `price_overridden`.

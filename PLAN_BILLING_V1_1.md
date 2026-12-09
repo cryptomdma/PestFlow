@@ -243,8 +243,14 @@ Balance card of the location's Invoices tab - a card keyed in for one payment th
 (an on-session intent created only when Charge is clicked; nothing is written for an abandoned dialog), read
 back from the provider and recorded CAPTURED or FAILED, always unapplied on the location's account (D4: the
 office applies it; an optional agreement designation as below), with "also save this card on file" offered
-unchecked. Still to come: the magic link (C6.2d), partial refunds (C6.2e); ACH is not captured as a stored
-instrument. The Record Payment
+unchecked. **Landed in Pass 44 (C6.2d, 2026-12-09):** the "pay this invoice" link - "Pay link" in the invoice
+modal's header (`SEND_INVOICE`) copies a link the office sends itself; the public page behind it (no login; the
+token is stored only hashed, 30 days, revocable) shows the invoice and takes the provider's form for exactly
+what the invoice can still take; the payment is collected by "Customer (pay link)", CAPTURED and applied to
+that invoice at once (what the invoice can no longer take stays unapplied at the location - D4); and
+Settings → Payments names a provider Payment Method Configuration per form, so what each form offers is
+decided in the provider's dashboard. Still to come: partial refunds (C6.2e), email delivery (C6.3), ACH as a
+designed instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:
 
