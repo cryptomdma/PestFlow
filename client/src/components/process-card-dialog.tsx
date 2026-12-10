@@ -85,8 +85,11 @@ export function ProcessCardDialog({
       amount: validAmount ? amountCents! : PLACEHOLDER_AMOUNT_CENTS,
       currency: PROCESS_CARD_CURRENCY,
       setupFutureUsage: saveCard ? ("off_session" as const) : null,
+      // Pass 44 (decision 7a): the dashboard configuration named for this form in Settings -> Payments - the server creates the intent
+      // with the same id, so the form and the intent agree on what is offered. Absent = the account's default.
+      ...(provider?.processCardConfigurationId ? { paymentMethodConfiguration: provider.processCardConfigurationId } : {}),
     }),
-    [validAmount, amountCents, saveCard],
+    [validAmount, amountCents, saveCard, provider?.processCardConfigurationId],
   );
 
   return (

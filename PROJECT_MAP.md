@@ -18,6 +18,15 @@ Mechanical reference only — stack, entry points, directories, environment. For
   since Pass 41: `POST /webhooks/payments/:providerAccountId`, the payment provider's webhook, registered in
   `server/routes.ts` before the SPA catch-all. It has no session; the signature over the raw body
   (`req.rawBody`, kept by `express.json`'s `verify`) is its credential.
+  Since Pass 44 (C6.2d) FOUR more, the pay link's public routes in `server/public-pay-routes.ts`:
+  `GET /public/pay/:token` (the page's data), `GET /public/pay/:token/document` (the stored invoice PDF),
+  `POST /public/pay/:token/intent` and `POST /public/pay/:token/complete`. No session either: the token's
+  SHA-256 finds the organization (`findAccessTokenOrgId`, `server/pay-link-token.ts`). Rate limited in process
+  (`server/rate-limit.ts`; the numbers are `PAY_LINK_RATE_LIMITS` in `shared/pay-link.ts`), answered
+  `no-store` / `no-referrer` / `noindex`, and logged by their own router with `[token]` in place of the token
+  (the `/api` response logger never sees them). The page itself is the client route `/pay/:token`
+  (`client/src/pages/pay-invoice.tsx`), which `App.tsx` renders BEFORE the login gate and which loads none of
+  the app's queries.
 
 ## Important directories
 - `server/` — backend app: `routes.ts` (every HTTP route, always via `req.storage`, never raw Drizzle),
@@ -44,7 +53,9 @@ Mechanical reference only — stack, entry points, directories, environment. For
   a provider id), the error codes, Pass 40 -, `payment-charges.ts` - charging an invoice to a card on file and the
   card icon: the refusal codes and the shapes the charge, its options read and the two icon reads answer, Pass 41
   -, `auto-charge.ts` - which card an invoice is charged to, which invoices the batch charge prompt offers, and
-  the shapes of its three routes and of the outbox job, Pass 42)
+  the shapes of its three routes and of the outbox job, Pass 42 -, `process-card.ts` - the keyed-in card, Pass 43
+  -, `pay-link.ts` - the "pay this invoice" link: the flow, the limits, the refusal codes and what the office
+  routes and the public page answer, Pass 44)
 - `script/` — build/util scripts
 
 ## Migration convention
@@ -62,7 +73,9 @@ indexes the way `db:push` does, and since Pass 41 also adds the three card colum
 grant to a built-in profile happen once; Pass 42 adds each new column in the bootstrap that OWNS its table -
 `agreements.payment_method_id` in `agreement-bootstrap.ts`, because bootstraps that run before the payment-methods
 one select every agreements column, with its foreign key added by `payment-methods-bootstrap.ts` once
-`payment_methods` exists), run in sequence on every server
+`payment_methods` exists; Pass 44's `access-tokens-bootstrap.ts` creates `access_tokens`, and the two
+configuration-id columns on `payment_provider_accounts` are added by `payment-methods-bootstrap.ts`, which owns
+that table), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.
@@ -82,6 +95,12 @@ Required env vars (see `.env`):
   characters or base64. Make one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
   Unset, the server boots and warns every time, and Settings → Payments cannot store a key (503
   `PAYMENT_CREDENTIALS_KEY_MISSING`). Changing it orphans the stored secrets - save the provider keys again.
+- `APP_BASE_URL` (Pass 44, C6.2d) - the address customers reach this server at, e.g. `https://app.example.com`
+  (`http://localhost:5000` on a dev machine): what a pay link starts with (`<APP_BASE_URL>/pay/<token>`). An
+  absolute http(s) address with no path (`server/app-base-url.ts`). Needed when a link is made, not at boot:
+  unset or unusable, the server boots and warns every time, and "Pay link" on an invoice is refused (409
+  `PAY_LINK_BASE_URL_MISSING`). It must be the address the CUSTOMER can open - a LAN or localhost address makes
+  links only the office can use.
 
 Optional (dev only):
 - `PAYMENT_PROVIDER_FAKE_ALLOWED=1` - lets Settings → Payments connect the `fake` provider

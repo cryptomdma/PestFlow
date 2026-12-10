@@ -41,6 +41,7 @@ import {
 import { formatCreditMemoReason, formatPaymentMethod, type InvoiceLocationBalance } from "@shared/payments";
 import type { AuditLog, Invoice, Location } from "@shared/schema";
 import { InvoiceDocumentActions, InvoiceSentStamp } from "@/components/invoice-document-actions";
+import { InvoicePayLinkControl } from "@/components/invoice-pay-link";
 import { InvoiceStatusBadge, isInvoiceOverdue } from "@/components/invoice-status-badge";
 import { RecordPaymentDialog } from "@/components/record-payment-dialog";
 import { ChargeCardDialog, useInvoiceChargeOptions } from "@/components/charge-card-dialog";
@@ -333,6 +334,8 @@ export function InvoiceDetailDialog({
               <DialogTitle data-testid="text-invoice-detail-title">{invoice ? `Invoice ${invoice.invoiceNumber}` : "Invoice"}</DialogTitle>
               {invoice ? <InvoiceStatusBadge invoice={invoice} /> : null}
               {invoice ? <InvoiceSentStamp invoice={invoice} className="text-xs text-muted-foreground" /> : null}
+              {/* Pass 44 (C6.2d, decision 1a): the pay link lives here, not in the footer. An issued invoice only; SEND_INVOICE. */}
+              {invoice && issued && canEditTerms ? <InvoicePayLinkControl invoiceId={invoice.id} /> : null}
             </div>
             <DialogDescription asChild>
               <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-sm">

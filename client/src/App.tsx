@@ -24,6 +24,8 @@ import Payments from "@/pages/payments";
 import Communications from "@/pages/communications";
 import Reports from "@/pages/reports";
 import Settings from "@/pages/settings";
+import PayInvoicePage from "@/pages/pay-invoice";
+import { PAY_LINK_PAGE_PREFIX } from "@shared/pay-link";
 
 function Router() {
   return (
@@ -88,6 +90,14 @@ function AppLayout() {
 }
 
 function App() {
+  // Pass 44 (C6.2d): the "pay this invoice" page is the one screen outside
+  // the login gate. It is decided HERE, before AppLayout, so the auth query
+  // (and every query behind it) never runs for a customer holding a link -
+  // the page talks only to the public /public/pay routes, by the token.
+  const [location] = useLocation();
+  if (location.startsWith(PAY_LINK_PAGE_PREFIX) && location.length > PAY_LINK_PAGE_PREFIX.length) {
+    return <PayInvoicePage token={location.slice(PAY_LINK_PAGE_PREFIX.length).split("/")[0]} />;
+  }
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>

@@ -229,6 +229,10 @@ export type AuditAction =
   | "payment_voided"
   | "payment_captured"
   | "payment_failed"
+  // Pass 44 (C6.2d): a "pay this invoice" link handed out / withdrawn, on the
+  // invoice. The snapshot carries the expiry and the count, never the token.
+  | "pay_link_created"
+  | "pay_link_revoked"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -294,6 +298,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   payment_voided: "Payment voided",
   payment_captured: "Card charged",
   payment_failed: "Card charge failed",
+  pay_link_created: "Pay link created",
+  pay_link_revoked: "Pay link revoked",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",

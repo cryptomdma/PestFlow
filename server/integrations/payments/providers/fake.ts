@@ -164,6 +164,13 @@ export function createFakePaymentProvider(credentials: PaymentProviderCredential
       if (cents === 99) {
         throw requestFailed("the payment intent request failed");
       }
+      // Pass 44 (C6.2d): the double knows no configuration but its own
+      // "pmc_fake_..." ids - any other id is refused as the provider refuses
+      // an unknown one, which is how the smoke test sees that the id saved in
+      // Settings reached the port for each form.
+      if (input.paymentMethodConfigurationId && !input.paymentMethodConfigurationId.startsWith("pmc_fake_")) {
+        throw requestFailed(`No such payment_method_configuration: '${input.paymentMethodConfigurationId}'`);
+      }
       counter += 1;
       const n = counter;
       const id = `pi_fake_${RUN_TAG}_${n}`;
@@ -184,7 +191,13 @@ export function createFakePaymentProvider(credentials: PaymentProviderCredential
         livemode,
         amountCents: input.amountCents,
         externalCustomerId: customer.externalCustomerId,
-        metadata: { ...(input.metadata ?? {}) },
+        // The two Pass 44 inputs are echoed beside the caller's metadata so a
+        // test can read what the port was asked for; no caller reads them.
+        metadata: {
+          ...(input.metadata ?? {}),
+          fakeAllowRedirects: input.allowRedirects ? "1" : "0",
+          fakePaymentMethodConfiguration: input.paymentMethodConfigurationId ?? "",
+        },
       };
       let intent: PaymentIntentResult;
       if (cents === 5) {

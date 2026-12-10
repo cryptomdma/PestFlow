@@ -188,9 +188,25 @@ export interface PaymentProvider {
   // excluded: which methods the form offers is the provider dashboard's
   // (owner, 2026-12-03), except that methods needing a redirect to another
   // site are not allowed on it (owner, 2026-12-07, decision 3d).
+  //
+  // Pass 44 (C6.2d, the pay-link page): two optional inputs. The
+  // `paymentMethodConfigurationId` names the provider-dashboard configuration
+  // whose methods the form offers (null / absent = the account's default) -
+  // still the dashboard's decision, never a method list in code.
+  // `allowRedirects` true leaves redirect-based methods to the provider's
+  // default (the customer's own browser may leave and come back - decision 6);
+  // absent or false keeps them off, as "Process card" asks.
   createPaymentIntent(
     customer: PaymentCustomerRef,
-    input: { amountCents: number; saveForFutureUse: boolean; idempotencyKey: string; description?: string | null; metadata?: Record<string, string> },
+    input: {
+      amountCents: number;
+      saveForFutureUse: boolean;
+      idempotencyKey: string;
+      description?: string | null;
+      metadata?: Record<string, string>;
+      paymentMethodConfigurationId?: string | null;
+      allowRedirects?: boolean;
+    },
   ): Promise<PaymentIntentRef>;
   retrievePaymentIntent(paymentIntentId: string): Promise<PaymentIntentResult>;
   /** Cancel a charge that did not complete (requires_action). Best effort: a charge the provider no longer holds open is not an error. */
