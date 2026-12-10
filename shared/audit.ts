@@ -226,6 +226,10 @@ export type AuditAction =
   | "payment_applied"
   | "payment_released"
   | "payment_refunded"
+  // Pass 45 (C6.2e): a refund that leaves part of the payment in place; the
+  // one that leaves nothing is "payment_refunded". The snapshot carries the
+  // payment_refunds row (amount, reason), never a provider id.
+  | "payment_partially_refunded"
   | "payment_voided"
   | "payment_captured"
   | "payment_failed"
@@ -295,6 +299,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   payment_applied: "Payment applied",
   payment_released: "Payment released",
   payment_refunded: "Payment refunded",
+  payment_partially_refunded: "Payment partially refunded",
   payment_voided: "Payment voided",
   payment_captured: "Card charged",
   payment_failed: "Card charge failed",

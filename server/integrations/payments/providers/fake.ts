@@ -52,6 +52,8 @@ const chargesByKey = new Map<string, ChargeResult>();
 const succeededCharges = new Map<string, number>();
 const cancelledCharges = new Set<string>();
 const refundsByKey = new Map<string, RefundResult>();
+// Pass 45: how much of each succeeded charge this process has refunded.
+const refundedByCharge = new Map<string, number>();
 // Pass 43: the "Process card" intents this process minted, and the tag that keeps their ids unique across restarts.
 const RUN_TAG = randomBytes(3).toString("hex");
 const processIntents = new Map<string, PaymentIntentResult>();
@@ -235,14 +237,36 @@ export function createFakePaymentProvider(credentials: PaymentProviderCredential
       }
     },
 
+    // Pass 45 (C6.2e): the double keeps a running refunded total per charge
+    // and refuses a refund past what is left, as the real provider does (a
+    // thrown request error). The refund's own amount picks the other
+    // outcomes: ..05 the bank refuses it (failed, with a reason), ..77 the
+    // provider is still processing it (pending - counted at once by the
+    // ledger), ..99 the request itself fails. The same key answers the same
+    // refund.
     async refund(externalChargeId, amountCents, idempotencyKey): Promise<RefundResult> {
       const known = refundsByKey.get(idempotencyKey);
       if (known) return known;
-      if (!succeededCharges.has(externalChargeId)) {
+      const chargedCents = succeededCharges.get(externalChargeId);
+      if (chargedCents === undefined) {
         throw requestFailed(`No such succeeded payment_intent: '${externalChargeId}'`);
       }
+      const alreadyRefunded = refundedByCharge.get(externalChargeId) ?? 0;
+      if (amountCents > chargedCents - alreadyRefunded) {
+        throw requestFailed(`Refund amount (${amountCents}) is greater than unrefunded amount on charge (${chargedCents - alreadyRefunded})`);
+      }
+      const cents = amountCents % 100;
+      if (cents === 99) {
+        throw requestFailed("the refund request failed");
+      }
       counter += 1;
-      const result: RefundResult = { externalRefundId: `re_fake_${counter}`, amountCents, status: "succeeded" };
+      let result: RefundResult;
+      if (cents === 5) {
+        result = { externalRefundId: `re_fake_${counter}`, amountCents, status: "failed", failureMessage: "The card's bank refused the refund." };
+      } else {
+        result = { externalRefundId: `re_fake_${counter}`, amountCents, status: cents === 77 ? "pending" : "succeeded" };
+        refundedByCharge.set(externalChargeId, alreadyRefunded + amountCents);
+      }
       refundsByKey.set(idempotencyKey, result);
       return result;
     },

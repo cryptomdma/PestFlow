@@ -220,6 +220,41 @@ export async function bootstrapPaymentMethods(): Promise<void> {
   }
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_events_provider_event_uidx ON payment_provider_events (provider, event_id)`);
 
+  // Pass 45 (PLAN_ROADMAP_V2.md C6.2e): the provider's refund id, one row
+  // per payment_refunds row the office sent to the provider (the table that
+  // row lives in is created by payments-bootstrap, which runs earlier).
+  // payment_provider_charges.provider_refund_id held the ONE refund a payment
+  // could have before this pass: each is carried over to the refund row the
+  // payments bootstrap wrote for that payment, once, and the old column is
+  // no longer written.
+  if (!(await tableExists("payment_provider_refunds"))) {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS payment_provider_refunds (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id varchar NOT NULL,
+        refund_id varchar NOT NULL CONSTRAINT payment_provider_refunds_refund_id_payment_refunds_id_fk REFERENCES payment_refunds(id),
+        provider text NOT NULL,
+        livemode boolean NOT NULL DEFAULT false,
+        provider_refund_id text NOT NULL,
+        created_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    console.log("[payment-methods-bootstrap] created table payment_provider_refunds");
+  }
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_provider_refunds_refund_uidx ON payment_provider_refunds (refund_id)`);
+  const carried = await db.execute(sql`
+    INSERT INTO payment_provider_refunds (org_id, refund_id, provider, livemode, provider_refund_id)
+    SELECT c.org_id, r.id, c.provider, c.livemode, c.provider_refund_id
+    FROM payment_provider_charges c
+    JOIN payment_refunds r ON r.payment_id = c.payment_id AND r.status = 'COMPLETED'
+    WHERE c.provider_refund_id IS NOT NULL
+      AND (SELECT count(*) FROM payment_refunds r2 WHERE r2.payment_id = c.payment_id) = 1
+      AND NOT EXISTS (SELECT 1 FROM payment_provider_refunds pr WHERE pr.refund_id = r.id)
+  `);
+  if (carried.rowCount) {
+    console.log(`[payment-methods-bootstrap] carried ${carried.rowCount} provider refund id(s) from payment_provider_charges to payment_provider_refunds`);
+  }
+
   // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; FB-023): the foreign key of the
   // agreement's own card. The COLUMN is added by agreement-bootstrap.ts (it
   // owns the table, and bootstraps that run before this one select every

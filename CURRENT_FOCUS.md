@@ -45,9 +45,9 @@ first half of the C6.2 row, split on the owner's decision of 2026-12-03) is merg
 per-agreement card, auto-charge and the outbox worker, C6.2b - that row split again on the owner's decision of
 2026-12-07) is merged (PR #114); Pass 43 ("Process card", C6.2c - a card keyed in for one payment from the
 location's Invoices tab) is merged (PR #115); Pass 44 (the "pay this invoice" link, C6.2d - the first page
-outside the login gate, and the per-form Payment Method Configuration ids) is pushed, awaiting merge; **next
-pass: 45, partial refunds** (C6.2e), unless the owner sequences C6.3 (email), C6.4 (ACH), C5.5, C5.9 or C5.10
-first. The roadmap
+outside the login gate, and the per-form Payment Method Configuration ids) is merged (PR #116); Pass 45 (partial
+refunds, C6.2e) is pushed, awaiting merge; **the next pass is the owner's to pick** - nothing is scheduled:
+C6.3 (email), C6.4 (ACH), C5.5, C5.9 and C5.10 are the open rows. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -2141,7 +2141,7 @@ keyed card in one click (the owner's choice). **Restart `npm run dev:full` after
 two routes; nothing is added to or dropped from the database, so a server still on the old code keeps working
 until then. Signatures and behavior are under "Shipped in Pass 43" at the end of `PLAN_ROADMAP_V2.md` Part D.
 
-Pass 44 (`feature/phase-6-pay-link`, 2026-12-09, C6.2d) pushed, awaiting merge. **A customer can pay an
+Pass 44 (`feature/phase-6-pay-link`, 2026-12-09, C6.2d) merged (PR #116). **A customer can pay an
 invoice from a link, with no login.** The session opened with the row's decisions as numbered questions (0 to
 10, each with a recommendation); the owner answered "All as recommended" (`PLAN_ROADMAP_V2.md` Part E, "Owner's
 decisions of 2026-12-08 for Pass 44"). **The office side:** an issued invoice's modal has **Pay link** in its
@@ -2183,14 +2183,52 @@ add `APP_BASE_URL=http://localhost:5000` to `.env` and restart `npm run dev:full
 restart runs the migration. Signatures and behavior are under "Shipped in Pass 44" at the end of
 `PLAN_ROADMAP_V2.md` Part D.
 
-Next up: **Pass 45** — partial refunds (`PLAN_ROADMAP_V2.md` Phase 6 table, C6.2e; the owner asked for it twice,
-"a small pass of its own after C6.2d"). The owner may sequence C6.3 (email delivery - the pay link is its
-natural first message), C6.4 (ACH), C5.5 (the org timezone), C5.9 (the password / invite flow, the sweep, the
-home address) or C5.10 (the workflow gates) ahead of it. Today the ledger refunds whole payments and a partial
-refund made in the Stripe dashboard is logged and not applied; the pass decides what a partial refund is in the
-ledger (a payment has one status and one set of refund stamps today) before it builds anything, so its handoff
-asks for numbered decisions first. The handoff prompt for Pass 45 is the last section of this file; the Pass 45
-session writes the next one.
+Pass 45 (`feature/phase-6-partial-refunds`, 2026-12-10, C6.2e) pushed, awaiting merge. **A payment can be
+refunded in part, any number of times, and a partial refund made in the Stripe dashboard is applied instead of
+only logged.** The session opened with the row's decisions as numbered questions (0 to 8, each with a
+recommendation); the owner answered "Agreed. Continue" (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of
+2026-12-10 for Pass 45"). **What a refund is:** its own row in the new `payment_refunds` table (amount, reason,
+who, when). The payment's amount is never edited; `payments.refundedCents` is the stored total; what the payment
+is still worth - amount less refunds, `paymentNetCents` - is what every reader now uses (the unapplied figure
+behind the location balances, the ledger panel, aging and the apply prompts; applying; the Payments tiles and
+the collections report; statements); the status turns REFUNDED only when nothing is left. **Where:** the
+existing **Refund** on the payment's row of the location's ledger panel (`REFUND_PAYMENT` - manager and admin),
+shown while anything is left; its dialog has an amount, defaulting to everything refundable, and a reason.
+Nothing was added to the invoice modal or the Payments screen. **Applied money (the owner's 2-B):** the office
+no longer releases first. The refund takes the unapplied part, and past it the dialog names the invoice it is
+taken from (with several invoices the office ticks which); that application is released whole and what the
+refund did not need is applied back, so the invoice reopens for exactly the refunded amount - a release, a
+refund and an application, each its own record. **A card** goes back through the provider: the refund row is
+written PENDING first (reserving the amount), the provider is asked keyed on that row, then the row is
+completed; a refusal leaves a FAILED row holding nothing and shows the provider's reason. **Cash, check,
+other** are a record, same table and dialog. **The dashboard:** `charge.refunded` carries a running total, so
+the webhook applies only what PestFlow does not already hold - signed "System", "Refunded at the payment
+provider", newest application first - and never counts PestFlow's own refund twice. **The row** reads
+"$100.00 - $20.00 refunded" with a "Partially refunded" label and a line per refund; History says "Payment
+partially refunded" ("Payment refunded" for the one that leaves nothing); a statement prints one line per
+refund; a live pay link of a reopened invoice offers the new balance. The provider's refund id lives in the new
+`payment_provider_refunds` and reaches no answer or audit row. **Migration:** two tables and one column,
+additive, plus a one-time row for any payment refunded whole before (the dev database has none); a server still
+on the old code keeps working. No new permission, no new env. **Verified** on PORT=5001 against a copy
+(dropped) with the fake provider: `npm run check` clean; boot 1 printed the two tables and the column, boot 2
+only the serving line with all 59 table counts unchanged; 123 smoke assertions as all four roles. **Not
+rendered in a browser** (the Refund dialog, the row's refund lines, the Payments and ticket-review wording) and
+**never run against Stripe** (a real partial refund, Stripe's own `charge.refunded`, a real refusal) - the
+owner's test with his test key, `DEV_NOTES.md` "Partial refunds (Pass 45)". **Restart `npm run dev:full` after
+the merge** - the restart runs the migration. Nine things beyond the numbered decisions are listed for the
+owner as B1-B9 under "Shipped in Pass 45" at the end of `PLAN_ROADMAP_V2.md` Part D, with the signatures (B3: a
+refused attempt is kept and shown nowhere; B9: a refund that fails later is not even logged unless the webhook
+also subscribes to that event).
+
+Next up: **the owner picks** - no row is scheduled. Open rows: C6.3 (email delivery - an email port and
+"Send to customer"; the pay link, the statement and a refund notice are its natural first messages), C6.4 (ACH
+- independent of C6.3; its "returned money" path is the same problem as a refund that fails late), C5.5
+(the org timezone), C5.9 (the password / invite flow, the client Technician sweep, FB022's home address) and
+C5.10 (the workflow gates). Also unplaced: FB-012 (collapse "Payments and credits" and "Balance by Days
+Invoiced" on the location's Invoices tab - the first of those grew in Pass 45; it has no roadmap row) and the
+Pass 41 leftovers on the C6.2e row (charging from other surfaces, disputes / chargebacks, tap to pay). The
+handoff prompt at the end of this file assumes **Pass 46 = C6.3, email delivery**, the recommendation, and
+says so in its first lines - the owner names another row to change it. That session writes the next one.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
 `PLAN_BILLING_V1_1_EXECUTION.md` — read it when a pass builds on a Phase 1 helper (its "Shipped in
@@ -2448,153 +2486,166 @@ pointer and that prompt.
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner
 pastes it verbatim to start the next session; it is also the last thing in the finishing session's
-final message. Written 2026-12-09, after Pass 44 was pushed as `feature/phase-6-pay-link`.
-Its file:line citations were grepped on the finished Pass 44 tree (after the docs were applied); they
+final message. Written 2026-12-10, after Pass 45 was pushed as `feature/phase-6-partial-refunds`.
+Its file:line citations were grepped on the finished Pass 45 tree (after the docs were applied); they
 drift, the names do not - grep the names before trusting a line. Its data figures are the dev database's
-on 2026-12-08 (the second dev machine, before Pass 44's migration ran on it); run the SQL.
+on 2026-12-10 (the second dev machine, before Pass 45's migration ran on it); run the SQL.
+**No row is scheduled after Pass 45.** This prompt assumes the recommendation, C6.3 (email delivery); the
+owner changes its first line to start another row, and the session then asks for that row's decisions the
+same way.
 
 ```
-Start Pass 45 — partial refunds (C6.2e)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.2e - grep `| C6.2e |`, :454; C6.2d :453 is the row Pass 44 built,
-C6.3 :455 email delivery, C6.4 :456 ACH - both unscheduled, mine to sequence): refund PART of a card payment
-through the provider, and apply a partial refund made in the Stripe dashboard instead of only logging it. I
-asked for this twice (Pass 42 decision 7, Pass 43 decision 7). Read the CLAUDE.md docs in order first, then
-OWNER_FEEDBACK.md (its review process applies at the start and end of the session). CURRENT_FOCUS.md's Pass 44
-entry and "Next up", "Shipped in Pass 44" (roadmap, grep "**Shipped in Pass 44**", :5260 - every signature;
-"Shipped in Pass 41" :4934 is the charge, the refund and the webhook, "Shipped in Pass 43" :5154 the keyed
-card) and Part E's "Owner's decisions of 2026-12-08 for Pass 44" (:5572, the end of the roadmap) are the ones
-that matter. C6.3, C6.4, C5.5 (org timezone, :438), C5.9 (the password / invite flow, the client Technician
-sweep, FB022's home address, :440) and C5.10 (the workflow gates, :441) are still unscheduled - say so and let
-me pick.
+Start Pass 46 — email delivery (C6.3)
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.3 - grep `| C6.3 |`, :455; C6.2e :454 is the row Pass 45 built,
+C6.4 :456 is ACH): an email port and "Send to customer". I have NOT scheduled this row - it is your
+recommendation from the end of Pass 45. If I changed the line above to another row (C6.4 ACH :456, C5.5 the
+org timezone :438, C5.9 the password / invite flow, the client Technician sweep and FB022's home address :440,
+C5.10 the workflow gates :441, or FB-012 from OWNER_FEEDBACK.md, which has no row), build THAT one and ask me
+its decisions the same way; decision 0 confirms the row either way. Read the CLAUDE.md docs in order first,
+then OWNER_FEEDBACK.md (its review process applies at the start and end of the session). CURRENT_FOCUS.md's
+Pass 45 entry (:2186) and "Next up" (:2223), "Shipped in Pass 45" (roadmap, grep "**Shipped in Pass 45**",
+:5412 - every signature and the list B1-B9 I have not answered yet; "Shipped in Pass 44" :5260 is the pay link,
+"Shipped in Pass 41" :4934 the charge and the webhook) and Part E's "Owner's decisions of 2026-12-10 for Pass
+45" (:5735, the end of the roadmap) are the ones that matter.
 
-Branch feature/phase-6-partial-refunds from origin/main. Confirm main contains the Pass 44 merge
-(feature/phase-6-pay-link) before branching.
+Branch feature/phase-6-email-delivery from origin/main (name it after the row if I picked another). Confirm
+main contains the Pass 45 merge (feature/phase-6-partial-refunds) before branching.
 
 Rules that matter most to me (unchanged):
 - Build exactly what I ask. Put any extra product decision, hidden option or vendor-setting override to me as a
   numbered question BEFORE building it, each with your recommendation, and wait for my answers before writing
-  code. Label them (decision 0, 1, 2a ...) - I answer by number.
-- I control payment methods in the Stripe dashboard (since Pass 44 through a Payment Method Configuration id
-  per form on Settings -> Payments). Do not hide or force one in code.
-- The invoice modal is crowded - Process card went to the location's Balance card and Pay link to the modal's
-  header for that reason. Offer a placement off the footer before adding a button to it.
-- Keep the pass to partial refunds. Email (C6.3) and ACH (C6.4) are their own passes.
+  code. Label them (decision 0, 1, 2a ...) - I answer by number. What you add beyond my answers, list at the
+  end as B1, B2 ... so I can accept or change each.
+- I control payment methods in the Stripe dashboard (a Payment Method Configuration id per form on Settings ->
+  Payments). Do not hide or force one in code. The same goes for a mail vendor's dashboard settings.
+- The invoice modal is crowded - Process card went to the location's Balance card, Pay link to the modal's
+  header, and refunds stayed on the ledger panel for that reason. Offer a placement off the footer before
+  adding a button to it.
+- Keep the pass to its row. ACH (C6.4) is its own pass.
+
+Open from Pass 45, answer or leave (they are in "Shipped in Pass 45"): B3 - a refund the provider refused is
+kept in payment_refunds and shown nowhere; B9 - a refund that fails AFTER it looked done is logged only if the
+webhook endpoint also subscribes to refund.failed / charge.refund.updated, which Settings does not list. If my
+hands-on test of Pass 45 found defects they are in OWNER_FEEDBACK.md - review them first.
 
 Decisions already made (do not ask again):
-- A card charge counts at once (CAPTURED), is never voided or hand-confirmed. TODAY it is refunded WHOLE through
-  the provider after its applications are released (REFUND_PAYMENT, a reason required) - this pass changes the
-  "whole". No provider id on a screen, an API answer or History - the provider's ids live in
-  payment_provider_charges.
-- A FULL refund made in the provider's dashboard marks the payment REFUNDED and releases its applications,
-  signed "System" (Pass 41, decision 9b); a partial one is recorded in payment_provider_events and NOT applied.
-- Payments, applications and audit rows are append-only: a correction is a new record, never an edit.
-- A payment made through a pay link is collected and signed by "Customer (pay link)" and has no user; a keyed
-  card (Process card) names no invoice. Both refund like any card payment today.
+- "Send" today stamps the invoice sentAt and pins its PDF; nothing is delivered (the screens say "there is no
+  email delivery yet"). A pay link is copied by the office and pasted into its own message; copying does not
+  mark the invoice Sent (Pass 44, 1d). Statements and service reports are stored documents with Open / Download.
+- PestFlow sends no receipt and no refund notice today (Pass 44 decision 4e, Pass 45 decision 8).
+- No provider id on a screen, an API answer or History; a vendor's ids live in their own provider-side table.
+  Secrets are stored encrypted (PAYMENT_CREDENTIALS_KEY) and shown as a fingerprint only.
+- A keyless vendor is verified through a repo-side test double behind the same port, accepted only under an env
+  flag and never in production (the payments "fake" provider is the precedent).
+- Payments, refunds, applications and audit rows are append-only: a correction is a new record, never an edit.
 
-Decisions to put to me, with recommendations:
-(1) What a partial refund IS in the ledger. A payment has ONE status and ONE set of refund stamps today
-    (refundedBy* / refundedAt / refundReason). Options: a `payment_refunds` table (one row per refund: amount,
-    reason, who, when, the provider's refund id beside it as payment_provider_charges keeps the charge's) with
-    the payment's value = amount less its refunds and REFUNDED only when nothing is left; or a single
-    refundedCents column. Recommend one and say what every reader of a payment's value must then change
-    (paymentHoldsValue / paymentCountsAsPaid, the location balances, aging, statements, the Payments tiles and
-    the collections report, the ledger panel's unapplied figure).
-(2) Applied money. Today a refund is refused while any of the payment is applied ("release first"). For a
-    partial refund: only up to the UNAPPLIED part (the office releases first, as today), or release
-    automatically from the invoices - and then which invoice, and does it reopen?
-(3) Which payments: card only, or cash / check too (their refund is a record with no provider)? A pending bank
-    debit? More than one partial refund on a payment - up to what total?
-(4) Where: the payment's row on the location ledger panel (`button-refund-payment`) gains an amount, defaulting
-    to the whole? The Payments screen? Who: REFUND_PAYMENT (manager and admin today), or a limit by amount?
-(5) The provider's side: the port's refund already takes an amount (refund(externalChargeId, amountCents,
-    idempotencyKey)); a failed or pending refund at the provider - what does the ledger show?
-(6) The dashboard: a partial refund made in Stripe - apply it now (the webhook's charge.refunded carries the
-    running total, so the difference from what PestFlow knows is the new refund), signed "System"? What if it
-    exceeds the unapplied part?
-(7) What the customer and the office see: the invoice modal's applications list, the statement, History
-    ("Payment partially refunded"?), the pay-link page for an invoice reopened by a refund.
-(8) The receipt / notice: none from PestFlow until C6.3 - say what Stripe sends on a refund.
+Decisions to put to me, with recommendations (C6.3):
+(1) The vendor and the port: Resend, Amazon SES, Postmark or plain SMTP behind one email port - which first,
+    and what the port's shape is (send one message with attachments; a delivery / bounce webhook or not).
+    Where its key lives (Settings -> a card like Payments, encrypted, or .env) and who may set it.
+(2) The sender: the From name and address, Reply-To (the org's Remit To email?), and what I must set up at the
+    vendor and in DNS (SPF / DKIM / a verified domain) before a message can leave - say it step by step.
+(3) The recipient: which address an invoice goes to (the billing profile's contact? the location's primary
+    contact? the customer's email? - say what the data holds today and what is missing), whether the office can
+    edit or add addresses at send time, CC / BCC, and what happens when there is none.
+(4) What "Send to customer" sends for an invoice: the PDF attached, the pay link in the body (a new link per
+    send - Pass 44 mints one per copy), both, and the wording - a fixed template, or one I can edit in Settings.
+(5) Where the button goes (the modal's footer is full): replace today's "Send" stamp, sit in the header beside
+    Pay link, or a small "Send" popover that offers "Email" and "Mark sent"? Does an email stamp sentAt?
+(6) Batch: Batch Invoice's "Send All" and the invoice-on-finalize "send" option - do they email now, and what
+    about the invoices with no address (skipped and listed?).
+(7) Statements and service reports by email: this pass, or a later one.
+(8) The outbox: every message through outbox_events (retries, a visible "queued / sent / failed" state) or
+    sent in the request; what the office sees when a message fails or bounces; a log of what was sent to whom.
+(9) Receipts and notices: a payment receipt (pay link, Process card, charge on file) and a refund notice
+    (Pass 45) - now, later, or left to Stripe's own emails.
+(10) History and permission: an audit row per message ("Invoice emailed to ..."), SEND_INVOICE or a new
+    permission, and whether an address may appear in History.
+(11) Local development: how I test without sending real mail (the vendor's test mode, a catch-all address, the
+    test double) and what DEV_NOTES.md must say.
 
-Ground truth (Pass 44's tree; grep the names):
-- The refund today: server/storage.ts refundPayment :14305 (the manual instruments; hands a card payment to
-  refundCardPayment :14796, which refuses while applied, calls provider.refund for the WHOLE amount and then
-  markCardPaymentRefundedTx :14744 - status REFUNDED, the stamps, the provider's refund id onto
-  payment_provider_charges.provider_refund_id, audit payment_refunded), voidPayment :14242 (a card payment is
-  refused: 409 PAYMENT_CHARGE_PROVIDER_BACKED), releasePaymentApplication :13988; the webhook's refund branch in
-  handlePaymentProviderWebhook :14868 (the "charge_refunded" comment :14976; a partial is finish("ignored", ...)
-  at :14987); server/routes.ts POST /api/payments/:id/refund :4138 (REFUND_PAYMENT; body { reason }).
-- The value of a payment: shared/payments.ts paymentHoldsValue :42, paymentCountsAsPaid :49; storage
-  sumInvoiceApplicationsTx :13599, recomputeInvoiceRollupTx :13635, appliedCentsByPaymentTx :13658,
-  getLocationLedgerSummary :16177 (the unapplied sources). Every reader that sums payments by status must be
-  found by grep before a refund can be partial - inventory them first.
-- The port: server/integrations/payments/types.ts RefundResult :86, WebhookEvent refundedCents / fullyRefunded
-  :107, refund :214; providers/stripe.ts refund :291 (and the charge.refunded mapping :331); providers/fake.ts
-  refund :238 (webhook fields amountRefunded / refunded :286) - extend the fake for whatever the port gains.
-- Schema: shared/schema.ts payments :1211 (refundedAt :1258, refundReason), paymentProviderCharges :1279
-  (providerRefundId - ONE per charge today), paymentApplications :1348, accessTokens :1326 (Pass 44).
-- Pass 44, which a refund can now meet: storage createInvoicePayLink :15399, payLinkPayableCentsTx :15499,
-  createPayLinkIntent :15573, recordPayLinkIntentTx :15640, completePayLinkPayment :15709 (a pay-link payment is
-  applied to its invoice at once - refunding it needs a release first, as any applied payment does);
-  settleCardChargeTx :14537, chargeInvoiceWithStoredCard :14599, recordProcessCardIntentTx :15153,
-  PaymentChargeError :1360, requirePaymentProviderTx :4962; server/public-pay-routes.ts registerPublicPayRoutes
-  :118 (the four routes outside /api besides the webhook); server/index.ts redactSecrets :71, the /api gate :119.
-- Client: components/location-ledger-panel.tsx `button-refund-payment` :648 (the only refund button),
-  components/invoice-detail-dialog.tsx (the applications list; `button-invoice-pay-link` in its header through
-  components/invoice-pay-link.tsx), pages/payments.tsx (the Payments screen - no refund there), pages/
-  pay-invoice.tsx (the public page).
-- Permissions: shared/permissions.ts REFUND_PAYMENT :115 (33 permissions; the built-ins hold 5 / 17 / 32 / 33); a
-  later-added permission is granted to the seeded built-ins ONCE - add it to SEEDED_PROFILE_GRANTS
-  (server/role-profile-bootstrap.ts :21).
-- DB (run the SQL; figures of 2026-12-08, before my restart): payments 57 (16 CARD - my own tests against my
-  Stripe TEST account; none REFUNDED partially, by definition), 2 invoices with a balance, payment_methods 7
-  active (test mode), 56 public tables - 57 with access_tokens once the Pass 44 server has booted on it,
-  payment_provider_events 0 (no webhook has ever been delivered on this machine).
+Ground truth (Pass 45's tree; grep the names):
+- "Send" today: server/storage.ts batchSendInvoices :11871 (sentAt :11887, getOrCreateInvoiceDocument first);
+  server/routes.ts POST /api/invoices/batch-send :3661 (SEND_INVOICE); client components/
+  invoice-document-actions.tsx (the modal's Send / Open / Download; "There is no email delivery yet" :67, :102),
+  components/invoice-on-finalize-prompt.tsx :28, components/statement-dialog.tsx :102, components/
+  location-ledger-panel.tsx :733, pages/settings.tsx :2758, shared/invoice-on-finalize.ts :29 - every one of
+  these strings must change with the pass.
+- Documents: shared/schema.ts documents :1544 (the stored PDFs - invoices, statements, service reports);
+  server/routes.ts GET /api/invoices/:id/document :4253, GET /api/statements/:id/document :4350; server/documents/
+  (invoice-pdf.ts, statement-pdf.ts, service-report-pdf.ts).
+- The outbox: shared/schema.ts outboxEvents :1713; server/integrations/outbox/index.ts recordOutboxEvent :14;
+  server/jobs/outbox-worker.ts (handlers map :45 - one handler today, payments:charge_invoice; OUTBOX_MAX_ATTEMPTS
+  :29; startOutboxWorker :158). server/integrations/ holds the ports (payments is the only one built; accounting,
+  crm and inventory are type files).
+- Addresses in the data: shared/schema.ts customers.email :14, contacts :40 (email :47, role, isPrimary,
+  locationId), organizations.remitToEmail :1642, billingProfiles :217 (as far as I read it has NO email of its
+  own - PLAN_BILLING_V1.md :263 names a `billingEmail?` override that was never built; confirm by grep).
+- The pay link, which an email would carry: server/storage.ts createInvoicePayLink :15743 (each call mints a new
+  link, the address is returned once), shared/pay-link.ts, APP_BASE_URL (server/app-base-url.ts).
+- Pass 45, which an email may report on: server/storage.ts refundPayment :14608, prepareRefundTx :14421,
+  releaseForRefundTx :14501, completeRefundTx :14551, refundCardPayment :15089, handlePaymentProviderWebhook
+  :15166 (the charge_refunded branch :15274 on); shared/payments.ts paymentNetCents :68, planRefundRelease :149;
+  shared/schema.ts payments.refundedCents :1267, paymentRefunds :1323, paymentProviderRefunds :1353;
+  server/routes.ts POST /api/payments/:id/refund :4163, GET .../refund-options :4144; client components/
+  refund-payment-dialog.tsx, components/location-ledger-panel.tsx `button-refund-payment` :676.
+- Permissions: shared/permissions.ts SEND_INVOICE :64, REFUND_PAYMENT :115 (33 permissions; the built-ins hold
+  5 / 17 / 32 / 33); a later-added permission is granted to the seeded built-ins ONCE - add it to
+  SEEDED_PROFILE_GRANTS (server/role-profile-bootstrap.ts :21).
+- DB (run the SQL; figures of 2026-12-10, before my restart): payments 59 (18 CARD, all CAPTURED - my own tests
+  against my Stripe TEST account; none refunded), 57 public tables - 59 with payment_refunds and
+  payment_provider_refunds once the Pass 45 server has booted on it, payment_provider_events 0 (no webhook has
+  ever been delivered on this machine), no invoice with a balance.
+- An older finding, not fixed: an invoice that is PAID with no application behind it (INV-002 and INV-000015 at
+  location 687b485c, $470.00 together) is paid on the ledger and owed on a statement.
 - Docs versus code, left as found: server/seed.ts :67 "Recurring auto-charge to a saved card." (the template does
   not set the flag); V1 §1.4 lists payments.accountId / serviceRecordId / providerPaymentId (the code has
   customerId / appointmentId and the provider id in payment_provider_charges). Fix what your pass touches; list
   the rest.
-- What I have NOT confirmed yet when you read this, unless I say otherwise: Pass 44 was never rendered in a
-  browser (the public pay page, the Pay link popover and its clipboard copy, the two Settings fields) and never
-  ran against Stripe (a Payment Method Configuration id and the default redirects on a real PaymentIntent, the
-  form on a page with no session, a wallet, a real redirect and its return, the webhook with Stripe's own
-  event); the per-address rate limits trust one proxy hop (DEV_NOTES.md). If my hands-on test found defects they
-  are in OWNER_FEEDBACK.md - review them first.
+- What I have NOT confirmed yet when you read this, unless I say otherwise: Pass 45 was never rendered in a
+  browser (the Refund dialog, the row's refund lines) and never ran against Stripe (a real partial refund,
+  Stripe's own charge.refunded event, a real refusal); the same still stands for Pass 44 (the public pay page,
+  the configuration ids on a real intent).
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
-only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 44's kit is in its
-session's scratchpad on this machine - find it by searching for smoke44.ps1 under
+only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 45's kit is in its
+session's scratchpad on this machine - find it by searching for smoke45.ps1 under
 C:\Users\solar\AppData\Local\Temp\claude: boot.ps1 (-Name bootN [-BaseUrl http://localhost:5001] - without
 -BaseUrl the boot has no APP_BASE_URL; DATABASE_URL rewritten to pestflow_verify, PORT=5001,
 PAYMENT_PROVIDER_FAKE_ALLOWED=1; run it with run_in_background and wait for the notification - a foreground
 call piped into anything hangs on the detached server's handles; re-point the $S line of boot.ps1, stop.ps1,
-counts.ps1 and the smoke at the new scratchpad), stop.ps1 (walks the 5001 tree to the saved root, refuses the
-5000 owner's tree), counts.ps1 (every public table's count by name - diff two snapshots with Compare-Object),
-smoke44.ps1 (helpers: Login / Api per role with a WebRequestSession, Send - one request, the error stream
-rewound, the headers returned -, Pub - a request with NO session from a forwarded address -, Sql, Sha, Hook - a
-signed webhook delivery to the fake provider -, NewInvoice, NewLink; never send a Connection header, PowerShell
-5.1 refuses it), insert.cjs, apply-spec.cjs (a marker-delimited doc patcher - the Edit tool also works on these
-CRLF docs, multi-line included), feedback.cjs (moves an OWNER_FEEDBACK item to the Archive). The copy recipe:
-docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d
+counts.ps1 and the smoke at the new scratchpad), stop.ps1 (-Name bootN is REQUIRED - it walks the 5001 tree to
+that boot's saved root and refuses the 5000 owner's tree; never start the next boot in the same step as a
+stop), counts.ps1 (every public table's count by name - diff two snapshots with Compare-Object), smoke45.ps1
+(helpers: Login / Api per role with a WebRequestSession, Send - one request, the error stream rewound -, Pub -
+a request with NO session from a forwarded address -, Sql, Hook - a signed webhook delivery to the fake
+provider -, NewInvoice, CardPay - a captured card payment applied to a fresh invoice through a pay link; never
+send a Connection header, PowerShell 5.1 refuses it), range.cjs (replace a block of a CRLF source file between
+two anchor lines from a block file), docs.cjs (before / append / tail on a CRLF doc - the Edit tool also works
+on these docs, multi-line included), feedback.cjs (moves an OWNER_FEEDBACK item to the Archive). The copy
+recipe: docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d
 postgres -q -c 'CREATE DATABASE pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q -v
 ON_ERROR_STOP=1 -f /tmp/verify.sql"; DROP DATABASE and rm the file at the end; re-create the copy from the file
 between smoke runs rather than re-running on a used one. Traps met so far: audit_logs' columns are before_json /
 after_json / user_id / actor_label; the copy carries my Stripe provider row beside the fake one - the smoke
 makes every provider row inactive on the copy before connecting the fake; a new column on a table that an
 EARLIER bootstrap selects whole must be added by the bootstrap that owns the table, its foreign key later; the
-fake provider's intents and charges live in one process's memory - a restart forgets them, so a test that
-spans boots must not carry an intent across; the public routes' rate limits are per process and per forwarded
-address - give each section of a smoke its own X-Forwarded-For. My own `npm run dev:full` holds port 5000 -
-never stop it.
+fake provider's intents, charges and refunded totals live in one process's memory - a restart forgets them;
+the public routes' rate limits are per process and per forwarded address - give each section of a smoke its
+own X-Forwarded-For; a partly paid invoice's status is PARTIALLY_PAID, not OPEN; an invoice created inside a
+"wrote nothing" check writes an audit row - make fixtures before taking the count. My own `npm run dev:full`
+holds port 5000 - never stop it.
 
 Verify as every pass: npm run check; double boot on the copy (boot 1 prints each new column / table / grant, boot
 2 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all four
-roles through the fake provider (a partial refund, a second one, one past the limit, the whole remainder, the
-applied-money rule you and I settle, a dashboard partial refund through the webhook, every reader of a
-payment's value agreeing afterwards, no provider id in any answer or audit row; never commit a key); a Vite 200
-on every touched client module; state plainly what was not rendered and what never ran against Stripe. Docs to
-carry: the C6.2e row (as built, decision by decision), a "Shipped in Pass 45" record, Part E (my answers under
-their numbers), canon §13 / §14 / §17, PLAN_BILLING_V1_1.md D5, DEV_NOTES.md (how to test it with my test key),
-OWNER_FEEDBACK.md, CURRENT_FOCUS's Pass 45 entry and "Next up".
+roles through the vendor's test double (a message for an invoice with the PDF and the pay link, one with no
+address, a vendor refusal, the batch, whatever we settle for retries and the log; no vendor id or key in any
+answer, audit row or log; never commit a key); a Vite 200 on every touched client module; state plainly what
+was not rendered and what never reached a real mailbox. Docs to carry: the C6.3 row (as built, decision by
+decision), a "Shipped in Pass 46" record, Part E (my answers under their numbers), the canon sections the pass
+touches (§13 Invoice, §17 AuditLog, the integrations section), PLAN_BILLING_V1_1.md, PROJECT_MAP.md (the env
+vars and the port), DEV_NOTES.md (how to set the vendor up and test it), OWNER_FEEDBACK.md, CURRENT_FOCUS's
+Pass 46 entry and "Next up".
 
 Working agreement as always: one pass, one branch, update CURRENT_FOCUS and the roadmap's pass table at the end,
 replace the handoff prompt at the end of CURRENT_FOCUS.md with the one for the next pass, push, open the PR and

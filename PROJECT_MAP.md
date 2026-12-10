@@ -75,7 +75,9 @@ grant to a built-in profile happen once; Pass 42 adds each new column in the boo
 one select every agreements column, with its foreign key added by `payment-methods-bootstrap.ts` once
 `payment_methods` exists; Pass 44's `access-tokens-bootstrap.ts` creates `access_tokens`, and the two
 configuration-id columns on `payment_provider_accounts` are added by `payment-methods-bootstrap.ts`, which owns
-that table), run in sequence on every server
+that table; Pass 45's `payment_refunds` table and `payments.refunded_cents` are in `payments-bootstrap.ts`, which
+owns `payments`, with a one-time row for each payment refunded whole before it, and `payment_provider_refunds` is
+in `payment-methods-bootstrap.ts` beside `payment_provider_charges`), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.

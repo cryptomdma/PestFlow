@@ -56,6 +56,112 @@ export function isProviderBackedPaymentMethod(method: string): boolean {
   return method === "CARD" || method === "ACH";
 }
 
+// ---------------------------------------------------------------------------
+// Pass 45 (PLAN_ROADMAP_V2.md C6.2e): partial refunds. A payment's amount
+// never changes; each refund is its own payment_refunds row, and the payment
+// carries their total (`refundedCents`). What the payment is still worth -
+// what can be applied, what sits on the location's account, what a report
+// counts - is amount less refunds, and EVERY reader takes it from here.
+// ---------------------------------------------------------------------------
+
+/** What a payment is still worth: its amount less everything refunded from it. */
+export function paymentNetCents(payment: { amountCents: number; refundedCents?: number | null }): number {
+  return Math.max(payment.amountCents - (payment.refundedCents ?? 0), 0);
+}
+
+/** A payment that counted, was refunded in part, and still holds the rest - a label on the row, not a status. */
+export function isPartiallyRefunded(payment: { status: string; amountCents: number; refundedCents?: number | null }): boolean {
+  return paymentHoldsValue(payment.status) && (payment.refundedCents ?? 0) > 0;
+}
+
+/** Only money that counted can be refunded: a CONFIRMED cash / check / other payment (a record of a refund made outside the app) or a CAPTURED card charge (through the provider). */
+export function paymentIsRefundable(payment: { status: string; amountCents: number; refundedCents?: number | null }): boolean {
+  return paymentCountsAsPaid(payment.status) && paymentNetCents(payment) > 0;
+}
+
+export const PAYMENT_REFUND_STATUSES = ["PENDING", "COMPLETED", "FAILED"] as const;
+export type PaymentRefundStatus = (typeof PAYMENT_REFUND_STATUSES)[number];
+
+/** Whether a refund row holds its amount: a PENDING one reserves it while the provider is asked, a COMPLETED one returned it, a FAILED one never did. */
+export function refundHoldsAmount(status: string): boolean {
+  return status === "PENDING" || status === "COMPLETED";
+}
+
+/** POST /api/payments/:id/refund body. */
+export interface RefundPaymentInput {
+  reason: string;
+  /** Omitted = everything still refundable. */
+  amountCents?: number | null;
+  /**
+   * The invoices the office agreed to take the money from, in order, when the
+   * refund is more than the payment's unapplied part. Each named application
+   * is released whole and what the refund does not need is applied back to
+   * the same invoice. The request is refused when these do not cover it.
+   */
+  releaseFromInvoiceIds?: string[];
+  /** The client's key for this request (one per dialog open); a repeat answers the first and refunds nothing. */
+  idempotencyKey?: string | null;
+}
+
+/** One completed refund as the ledger panel lists it under its payment. Dates are ISO strings. */
+export interface PaymentRefundInfo {
+  id: string;
+  paymentId: string;
+  amountCents: number;
+  reason: string;
+  refundedByLabel: string | null;
+  refundedAt: string;
+}
+
+/** GET /api/payments/:id/refund-options - what the Refund dialog opens with (REFUND_PAYMENT). */
+export interface PaymentRefundOptions {
+  paymentId: string;
+  method: string;
+  status: string;
+  amountCents: number;
+  refundedCents: number;
+  /** amount - refunded: the most this dialog can refund. 0 when the payment is not refundable. */
+  refundableCents: number;
+  /** The part of that not applied to any invoice - refundable without touching one. */
+  unappliedCents: number;
+  /** True for a card payment: the money goes back to the card through the provider. */
+  throughProvider: boolean;
+  /** Why nothing can be refunded, in words; null when something can. */
+  blockedReason: string | null;
+  /** The payment's live applications, newest first - what a larger refund is taken from. */
+  applications: Array<{ applicationId: string; invoiceId: string; invoiceNumber: string; amountCents: number; appliedAt: string }>;
+}
+
+/** One step of a refund's plan: an application released whole, and what goes back on the same invoice. */
+export interface RefundReleaseStep {
+  invoiceId: string;
+  releasedCents: number;
+  reappliedCents: number;
+}
+
+/**
+ * What a refund of `amountCents` does to the payment's applications. Pure, so
+ * the dialog shows exactly what the server will do. The refund takes the
+ * unapplied part first; the rest comes from `applications` in the order
+ * given - each released whole, the last one's surplus applied back.
+ * `shortCents` > 0 means the applications given do not cover it.
+ */
+export function planRefundRelease(input: {
+  amountCents: number;
+  unappliedCents: number;
+  applications: Array<{ invoiceId: string; amountCents: number }>;
+}): { steps: RefundReleaseStep[]; shortCents: number } {
+  let needed = Math.max(input.amountCents - Math.max(input.unappliedCents, 0), 0);
+  const steps: RefundReleaseStep[] = [];
+  for (const application of input.applications) {
+    if (needed <= 0) break;
+    const taken = Math.min(application.amountCents, needed);
+    steps.push({ invoiceId: application.invoiceId, releasedCents: application.amountCents, reappliedCents: application.amountCents - taken });
+    needed -= taken;
+  }
+  return { steps, shortCents: needed };
+}
+
 export const CREDIT_MEMO_STATUSES = ["ISSUED", "VOIDED"] as const;
 export type CreditMemoStatus = (typeof CREDIT_MEMO_STATUSES)[number];
 
@@ -190,7 +296,9 @@ export interface PaymentListRow {
   method: string;
   status: string;
   amountCents: number;
-  /** Unreleased applications to invoices; amount - applied is what sits on the location balance. */
+  /** Pass 45: refunded so far; amount - refunded is what the payment is still worth. */
+  refundedCents: number;
+  /** Unreleased applications to invoices; amount - refunded - applied is what sits on the location balance. */
   appliedCents: number;
   checkNumber: string | null;
   referenceNumber: string | null;
@@ -256,6 +364,8 @@ export interface CollectionsInput {
   status: string;
   method: string;
   amountCents: number;
+  /** Pass 45: refunded so far (0 when omitted). */
+  refundedCents?: number;
   /** ISO instant. */
   receivedAt: string;
   collectedByUserId: string | null;
@@ -280,7 +390,7 @@ export interface CollectionsTotals {
   confirmedCents: number;
   confirmedCount: number;
   totalCents: number;
-  /** Voided / refunded payments in the range: listed so the count is honest, never summed - they hold no value. */
+  /** Voided / refunded payments in the range: listed so the count is honest, never summed - they hold no value. Since Pass 45 the cents also carry the refunded PART of a payment that still holds the rest (which is not counted here: it is counted above, for what is left of it). */
   excludedCount: number;
   excludedCents: number;
 }
@@ -317,11 +427,12 @@ function emptyBucket(key: string, label: string): CollectionsBucket {
 }
 
 function addToBucket(bucket: CollectionsBucket, row: CollectionsInput): void {
+  const netCents = paymentNetCents(row);
   if (row.status === "PENDING") {
-    bucket.pendingCents += row.amountCents;
+    bucket.pendingCents += netCents;
     bucket.pendingCount += 1;
   } else {
-    bucket.confirmedCents += row.amountCents;
+    bucket.confirmedCents += netCents;
     bucket.confirmedCount += 1;
   }
   bucket.totalCents = bucket.pendingCents + bucket.confirmedCents;
@@ -330,7 +441,9 @@ function addToBucket(bucket: CollectionsBucket, row: CollectionsInput): void {
 /**
  * Group what was collected in a range by day, collector and method, pending
  * against confirmed. Only PENDING and CONFIRMED rows carry value; VOIDED and
- * REFUNDED ones are counted in `excluded` and nowhere else. The caller supplies
+ * REFUNDED ones are counted in `excluded` and nowhere else. A payment refunded
+ * in PART (Pass 45) counts for what is left of it, on the day it was received,
+ * and the refunded part joins the excluded cents. The caller supplies
  * rows already limited to the range - this function does not re-filter, so the
  * range on the result is a label, not a fence.
  */
@@ -346,11 +459,13 @@ export function summarizeCollections(rows: CollectionsInput[], range: { received
       totals.excludedCents += row.amountCents;
       continue;
     }
+    const netCents = paymentNetCents(row);
+    totals.excludedCents += row.amountCents - netCents;
     if (row.status === "PENDING") {
-      totals.pendingCents += row.amountCents;
+      totals.pendingCents += netCents;
       totals.pendingCount += 1;
     } else {
-      totals.confirmedCents += row.amountCents;
+      totals.confirmedCents += netCents;
       totals.confirmedCount += 1;
     }
 
@@ -401,6 +516,7 @@ export interface UnappliedSource {
   /** Payment method for a payment source; the reason code for a credit memo. */
   label: string;
   amountCents: number;
+  /** Pass 45: for a payment, amount less refunds less unreleased applications. */
   unappliedCents: number;
   designatedAgreementId: string | null;
   /** The visit a payment was collected at, when the field recorded it (D5 owner review). Null for office-recorded money and credit memos. */

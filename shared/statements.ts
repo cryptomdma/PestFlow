@@ -124,6 +124,8 @@ export interface StatementPaymentInput {
   amountCents: number;
   receivedAt: string | Date;
   refundedAt: string | Date | null;
+  /** Pass 45 (C6.2e): the payment's completed refunds, each with its own amount and date. Omitted = none on record (a REFUNDED payment then falls back to `refundedAt`, whole). */
+  refunds?: Array<{ amountCents: number; refundedAt: string | Date }>;
 }
 
 export interface StatementCreditMemoInput {
@@ -167,7 +169,8 @@ export interface StatementLedgerInput {
  * PAYMENT_ON_ACCOUNT a payment received in the period with money still unapplied at the period's end: no
  *                    balance change, the amount rides in the on-account figure.
  * CREDIT_ON_ACCOUNT  a credit memo issued in the period with value still unapplied at the period's end: the same.
- * PAYMENT_REFUNDED   a payment refunded in the period: informational (only unapplied money is ever refunded).
+ * PAYMENT_REFUNDED   one refund of a payment made in the period (Pass 45: a payment can have several, each of part
+ *                    of it): informational - the balance moves only through the applications a refund released.
  */
 export type StatementLineKind = "INVOICE" | "PAYMENT_APPLIED" | "CREDIT_APPLIED" | "PAYMENT_ON_ACCOUNT" | "CREDIT_ON_ACCOUNT" | "PAYMENT_REFUNDED";
 
@@ -330,10 +333,27 @@ function describePaymentSource(payment: StatementPaymentInput): string {
   return method;
 }
 
-/** Whether a payment still held value at `cutoff`: PENDING and CONFIRMED do; a REFUNDED one did until it was refunded; VOIDED never did. */
+/** The payment's refunds as dated amounts. A payment refunded whole with no refund rows on record (an input built without them) is one refund of everything at `refundedAt`. */
+function refundsOf(payment: StatementPaymentInput): Array<{ amountCents: number; at: number }> {
+  if (payment.refunds?.length) {
+    return payment.refunds.map((refund) => ({ amountCents: refund.amountCents, at: instant(refund.refundedAt) })).filter((refund) => !Number.isNaN(refund.at));
+  }
+  if (payment.status === "REFUNDED" && payment.refundedAt) return [{ amountCents: payment.amountCents, at: instant(payment.refundedAt) }];
+  return [];
+}
+
+/** What a payment was still worth at `cutoff`: its amount less every refund made before then (Pass 45). */
+function paymentNetAt(payment: StatementPaymentInput, cutoff: number): number {
+  let refunded = 0;
+  for (const refund of refundsOf(payment)) {
+    if (refund.at < cutoff) refunded += refund.amountCents;
+  }
+  return Math.max(payment.amountCents - refunded, 0);
+}
+
+/** Whether a payment still held value at `cutoff`: PENDING and CONFIRMED do, for what is left of them; a REFUNDED one did until its last refund; VOIDED never did. */
 function paymentHeldValueAt(payment: StatementPaymentInput, cutoff: number): boolean {
-  if (paymentHoldsValue(payment.status)) return true;
-  if (payment.status === "REFUNDED" && payment.refundedAt) return instant(payment.refundedAt) >= cutoff;
+  if (paymentHoldsValue(payment.status) || payment.status === "REFUNDED") return paymentNetAt(payment, cutoff) > 0;
   return false;
 }
 
@@ -476,7 +496,7 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
     if (!atLocation(payment.locationId)) continue;
     const receivedAt = instant(payment.receivedAt);
     if (inPeriod(receivedAt) && paymentHeldValueAt(payment, toEnd)) {
-      const unapplied = unappliedAsOfEnd("payment", payment.id, payment.amountCents);
+      const unapplied = unappliedAsOfEnd("payment", payment.id, paymentNetAt(payment, toEnd));
       if (unapplied > 0) {
         lines.push({
           kind: "PAYMENT_ON_ACCOUNT",
@@ -493,14 +513,15 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
         });
       }
     }
-    if (payment.status === "REFUNDED" && payment.refundedAt) {
-      const refundedAt = instant(payment.refundedAt);
+    // One line per refund (Pass 45): "$20.00 of Card $100.00".
+    for (const refund of refundsOf(payment)) {
+      const refundedAt = refund.at;
       if (inPeriod(refundedAt)) {
         lines.push({
           kind: "PAYMENT_REFUNDED",
           date: dayOf(refundedAt),
           at: new Date(refundedAt).toISOString(),
-          description: `Payment refunded - ${describePaymentSource(payment)} ${formatCents(payment.amountCents)} received ${dayOf(receivedAt)}`,
+          description: `Payment refunded - ${formatCents(refund.amountCents)} of ${describePaymentSource(payment)} ${formatCents(payment.amountCents)} received ${dayOf(receivedAt)}`,
           reference: payment.checkNumber ?? payment.referenceNumber ?? null,
           invoiceId: null,
           invoiceNumber: null,
@@ -580,7 +601,7 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
   const sources: AgingOnAccountInput[] = [];
   for (const payment of ledger.payments) {
     if (!atLocation(payment.locationId) || instant(payment.receivedAt) >= toEnd || !paymentHeldValueAt(payment, toEnd)) continue;
-    const unapplied = unappliedAsOfEnd("payment", payment.id, payment.amountCents);
+    const unapplied = unappliedAsOfEnd("payment", payment.id, paymentNetAt(payment, toEnd));
     if (unapplied <= 0) continue;
     // A payment refunded after the period's end was confirmed money on account at that end.
     sources.push({ customerId: payment.customerId, locationId: payment.locationId, status: paymentHoldsValue(payment.status) ? payment.status : "CONFIRMED", unappliedCents: unapplied });

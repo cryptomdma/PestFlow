@@ -36,7 +36,7 @@ import { can, PERMISSIONS, rolesWithPermission } from "@shared/permissions";
 import { REOPEN_REASON_OTHER, REOPEN_REASON_OTHER_LABEL, describeReopenReason, isOtherReopenReason, type ReopenTicketRequest } from "@shared/ticket-reopen";
 import { isTicketFinalized } from "@shared/ticket-status";
 import { formatApplicationAreas, formatTargetPests } from "@shared/material-lists";
-import { CASH_CONFIRM_NOTE, formatPaymentMethod, formatPaymentStatus, mayConfirmPayment, needsCashAuthority, paymentHoldsValue, type LocationLedgerSummary } from "@shared/payments";
+import { CASH_CONFIRM_NOTE, formatPaymentMethod, formatPaymentStatus, mayConfirmPayment, needsCashAuthority, paymentHoldsValue, paymentNetCents, isPartiallyRefunded, type LocationLedgerSummary } from "@shared/payments";
 import type { AppointmentInvoiceStatus } from "@shared/invoice-detail";
 import { CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, FileText, MapPin, Pencil, RotateCcw } from "lucide-react";
 import type { Appointment, Customer, Invoice, Location, Payment, ProductApplication, Service, ServiceRecord, ServiceType, Technician } from "@shared/schema";
@@ -123,15 +123,17 @@ function VisitCollectionsBlock({ appointmentId, locationId }: { appointmentId: s
   });
 
   const live = (visitPayments ?? []).filter((payment) => paymentHoldsValue(payment.status));
-  const collectedCents = live.reduce((sum, payment) => sum + payment.amountCents, 0);
-  const pendingCents = live.filter((payment) => payment.status === "PENDING").reduce((sum, payment) => sum + payment.amountCents, 0);
+  // Pass 45 (C6.2e): a payment refunded in part is collected money for what is left of it.
+  const collectedCents = live.reduce((sum, payment) => sum + paymentNetCents(payment), 0);
+  const pendingCents = live.filter((payment) => payment.status === "PENDING").reduce((sum, payment) => sum + paymentNetCents(payment), 0);
 
   const describeApplication = (payment: Payment) => {
     if (!ledger || !paymentHoldsValue(payment.status)) return "";
     const unapplied = unappliedById.get(payment.id) ?? 0;
-    if (unapplied >= payment.amountCents) return " - on the location balance, not yet applied";
+    const netCents = paymentNetCents(payment);
+    if (unapplied >= netCents) return " - on the location balance, not yet applied";
     if (unapplied <= 0) return " - applied to the invoice";
-    return ` - ${formatCents(payment.amountCents - unapplied)} applied, ${formatCents(unapplied)} on the location balance`;
+    return ` - ${formatCents(netCents - unapplied)} applied, ${formatCents(unapplied)} on the location balance`;
   };
 
   // Full width, one line per payment. A failed read is reported as a failed
@@ -168,6 +170,7 @@ function VisitCollectionsBlock({ appointmentId, locationId }: { appointmentId: s
                     <Badge variant="secondary" className={`text-xs ${paymentStatusClass(payment.status)}`}>{formatPaymentStatus(payment.status)}</Badge>
                     <span className="text-xs text-muted-foreground">
                       {new Date(payment.receivedAt).toLocaleString()}{payment.collectedByLabel ? ` by ${payment.collectedByLabel}` : ""}
+                      {isPartiallyRefunded(payment) ? ` - ${formatCents(payment.refundedCents)} refunded` : ""}
                       {describeApplication(payment)}
                       {payment.status === "VOIDED" && payment.voidReason ? ` - voided: ${payment.voidReason}` : ""}
                       {payment.memo ? ` - ${payment.memo}` : ""}

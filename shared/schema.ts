@@ -1257,6 +1257,14 @@ export const payments = pgTable("payments", {
   refundedByLabel: text("refunded_by_label"),
   refundedAt: timestamp("refunded_at"),
   refundReason: text("refund_reason"),
+  // Pass 45 (C6.2e): how much of this payment has been refunded - a stored
+  // rollup of its payment_refunds rows (every row that is not FAILED),
+  // recomputed in the transaction that writes one, the way an invoice's paid
+  // and balance figures are kept. `amountCents` above never changes: the
+  // payment's value is amountCents - refundedCents (shared/payments.ts
+  // paymentNetCents), and its status turns REFUNDED - with the four stamps
+  // above, the last refund's - only when nothing is left.
+  refundedCents: integer("refunded_cents").notNull().default(0),
   // Pass 41 (C6.2a): a CARD payment names the card on file it was charged to
   // (PestFlow's own id - display fields only behind it) and, when the charge
   // did not go through, why. The provider's payment and refund ids are NOT
@@ -1292,6 +1300,66 @@ export const paymentProviderCharges = pgTable("payment_provider_charges", {
   payment: uniqueIndex("payment_provider_charges_payment_uidx").on(table.paymentId),
   idempotency: uniqueIndex("payment_provider_charges_idempotency_uidx").on(table.orgId, table.idempotencyKey),
   providerPayment: index("payment_provider_charges_provider_payment_idx").on(table.provider, table.providerPaymentId),
+}));
+
+// Pass 45 (PLAN_ROADMAP_V2.md C6.2e): one row per refund of a payment -
+// append-only like the rest of the ledger. A payment can be refunded in
+// parts, each its own row with its own amount, reason, actor and date; the
+// payment's `refundedCents` is the sum of the rows that are not FAILED.
+//   PENDING   written BEFORE the provider is asked for a card refund - it
+//             reserves the amount, so two requests cannot jointly refund
+//             more than the payment holds; the provider call is keyed on
+//             this row's id, so a retry is one refund.
+//   COMPLETED the money went back (the provider accepted it - "pending" on
+//             its side counts at once - or, for cash / check / other, the
+//             office recorded a refund made outside the app; or the provider
+//             reported a refund made in its dashboard, signed "System").
+//   FAILED    the provider refused. Kept as the record of the attempt; it
+//             holds nothing and the payment is untouched.
+// No provider id is here - this row is returned and audited whole; the
+// provider's refund id lives in payment_provider_refunds below.
+// `idempotencyKey` is the client's key for the request (a repeat answers the
+// first and refunds nothing). Created by server/payments-bootstrap.ts.
+export const paymentRefunds = pgTable("payment_refunds", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  paymentId: varchar("payment_id").notNull().references(() => payments.id),
+  amountCents: integer("amount_cents").notNull(),
+  status: text("status").notNull().default("PENDING"),
+  reason: text("reason").notNull(),
+  refundedByUserId: varchar("refunded_by_user_id"),
+  refundedByLabel: text("refunded_by_label"),
+  failureMessage: text("failure_message"),
+  idempotencyKey: text("idempotency_key"),
+  // The invoices the office agreed to take the money from, in order, when
+  // the refund is more than the payment's unapplied part (decision 2-B) -
+  // on the row so whoever completes it (the request, or the provider's
+  // webhook arriving first) releases exactly what the dialog said.
+  releaseFromInvoiceIds: jsonb("release_from_invoice_ids").$type<string[]>(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+}, (table) => ({
+  payment: index("payment_refunds_payment_id_idx").on(table.paymentId),
+  idempotency: uniqueIndex("payment_refunds_idempotency_uidx").on(table.orgId, table.idempotencyKey),
+}));
+
+// Pass 45 (C6.2e): the provider side of a card refund the office made - 1:1
+// with its payment_refunds row, holding the provider's refund id, which must
+// never reach a read or an audit snapshot. (payment_provider_charges'
+// `providerRefundId` held the one refund a payment could have before this
+// pass; it is no longer written.) A refund the provider REPORTS (made in its
+// dashboard) has no row here: the event carries a running total, not an id.
+// No route, projection or audit row selects from this table.
+export const paymentProviderRefunds = pgTable("payment_provider_refunds", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  refundId: varchar("refund_id").notNull().references(() => paymentRefunds.id),
+  provider: text("provider").notNull(),
+  livemode: boolean("livemode").notNull().default(false),
+  providerRefundId: text("provider_refund_id").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  refund: uniqueIndex("payment_provider_refunds_refund_uidx").on(table.refundId),
 }));
 
 // Pass 41 (C6.2a): the provider's webhook deliveries, deduplicated. One row
@@ -1801,6 +1869,7 @@ export type Payment = typeof payments.$inferSelect;
 export type InsertPayment = z.infer<typeof insertPaymentSchema>;
 export type PaymentApplication = typeof paymentApplications.$inferSelect;
 export type PaymentProviderCharge = typeof paymentProviderCharges.$inferSelect;
+export type PaymentRefund = typeof paymentRefunds.$inferSelect;
 export type PaymentProviderEvent = typeof paymentProviderEvents.$inferSelect;
 export type AccessToken = typeof accessTokens.$inferSelect;
 export type InsertPaymentApplication = z.infer<typeof insertPaymentApplicationSchema>;

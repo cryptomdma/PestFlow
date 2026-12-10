@@ -24,10 +24,14 @@ import {
   mayConfirmPayment,
   needsCashAuthority,
   isProviderBackedPaymentMethod,
+  isPartiallyRefunded,
   paymentCountsAsPaid,
   paymentHoldsValue,
+  paymentIsRefundable,
   type LocationLedgerSummary,
+  type PaymentRefundInfo,
 } from "@shared/payments";
+import { RefundPaymentDialog } from "@/components/refund-payment-dialog";
 import type { Agreement, CreditApplication, CreditMemo, Invoice, Payment, PaymentApplication } from "@shared/schema";
 import { RecordPaymentDialog } from "@/components/record-payment-dialog";
 import { AddFeeAdjustmentDialog } from "@/components/add-fee-adjustment-dialog";
@@ -506,6 +510,17 @@ export function LocationLedgerPanel({
   );
   const { data: locationPayments } = useQuery<Payment[]>({ queryKey: ["/api/payments/by-location", locationId], enabled: !!locationId });
   const { data: locationCredits } = useQuery<CreditMemo[]>({ queryKey: ["/api/credit-memos/by-location", locationId], enabled: !!locationId });
+  // Pass 45 (C6.2e): every completed refund of this location's payments, listed under its payment's row.
+  const { data: locationRefunds } = useQuery<PaymentRefundInfo[]>({ queryKey: ["/api/payment-refunds/by-location", locationId], enabled: !!locationId });
+  const refundsByPayment = useMemo(() => {
+    const map = new Map<string, PaymentRefundInfo[]>();
+    for (const refund of locationRefunds ?? []) {
+      const list = map.get(refund.paymentId) ?? [];
+      list.push(refund);
+      map.set(refund.paymentId, list);
+    }
+    return map;
+  }, [locationRefunds]);
 
   const unappliedById = useMemo(() => new Map((summary?.sources ?? []).map((source) => [source.id, source.unappliedCents])), [summary]);
   const agreementNameById = useMemo(() => new Map((agreements ?? []).map((agreement) => [agreement.id, agreement.agreementName])), [agreements]);
@@ -528,27 +543,27 @@ export function LocationLedgerPanel({
   const [feeOpen, setFeeOpen] = useState(false);
   const [statementOpen, setStatementOpen] = useState(false);
   const [applySource, setApplySource] = useState<{ kind: "payment" | "credit_memo"; id: string; label: string; unappliedCents: number } | null>(null);
-  const [reasonAct, setReasonAct] = useState<{ kind: "void_payment" | "refund_payment" | "void_credit"; id: string; label: string } | null>(null);
+  const [reasonAct, setReasonAct] = useState<{ kind: "void_payment" | "void_credit"; id: string; label: string } | null>(null);
+  // Pass 45: a refund has its own dialog (an amount, and the invoice it is taken from when the money is applied).
+  const [refundTarget, setRefundTarget] = useState<{ payment: Payment; label: string } | null>(null);
 
   const confirmMutation = useConfirmPaymentMutation();
 
   const reasonMutation = useMutation({
-    mutationFn: async ({ kind, id, reason }: { kind: "void_payment" | "refund_payment" | "void_credit"; id: string; reason: string }) => {
-      const path = kind === "void_payment" ? `/api/payments/${id}/void` : kind === "refund_payment" ? `/api/payments/${id}/refund` : `/api/credit-memos/${id}/void`;
+    mutationFn: async ({ kind, id, reason }: { kind: "void_payment" | "void_credit"; id: string; reason: string }) => {
+      const path = kind === "void_payment" ? `/api/payments/${id}/void` : `/api/credit-memos/${id}/void`;
       const response = await apiRequest("POST", path, { reason });
       return response.json();
     },
     onSuccess: (_result, variables) => {
       invalidateInvoiceViews();
-      toast({ title: variables.kind === "refund_payment" ? "Payment refunded" : variables.kind === "void_payment" ? "Payment voided" : "Credit memo voided" });
+      toast({ title: variables.kind === "void_payment" ? "Payment voided" : "Credit memo voided" });
       setReasonAct(null);
     },
     onError: (error: Error) => toast({ title: "Unable to complete", description: getApiErrorMessage(error), variant: "destructive" }),
   });
 
-  const reasonCopy = reasonAct?.kind === "refund_payment"
-    ? { title: `Refund ${reasonAct.label}?`, description: "Records that the money was returned to the customer. Only an unapplied, confirmed payment can be refunded - release it from any invoice first.", confirm: "Record Refund" }
-    : reasonAct?.kind === "void_payment"
+  const reasonCopy = reasonAct?.kind === "void_payment"
       ? { title: `Void ${reasonAct.label}?`, description: "For a payment recorded in error. It must hold no applications - release them first. The record stays, marked voided.", confirm: "Void Payment" }
       : { title: `Void ${reasonAct?.label ?? "credit memo"}?`, description: "It must hold no applications - release them first. The record stays, marked voided.", confirm: "Void Credit Memo" };
 
@@ -615,23 +630,35 @@ export function LocationLedgerPanel({
               const live = paymentHoldsValue(payment.status);
               const label = `${formatPaymentMethod(payment.method)} payment of ${formatCents(payment.amountCents)}`;
               const mayConfirm = mayConfirmPayment(payment, authority);
+              // Pass 45 (C6.2e): the amount never changes; refunds are listed under it and "Partially refunded" is a label, not a status.
+              const partial = isPartiallyRefunded(payment);
+              const refunds = refundsByPayment.get(payment.id) ?? [];
+              const untouched = unapplied === payment.amountCents && payment.refundedCents === 0;
               return (
                 <div key={payment.id} className="flex items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2" data-testid={`row-payment-${payment.id}`}>
                   <div className="min-w-0 text-sm">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium">{formatPaymentMethod(payment.method)}{payment.checkNumber ? ` #${payment.checkNumber}` : ""}{payment.referenceNumber ? ` (${payment.referenceNumber})` : ""}</span>
                       <span className="font-semibold">{formatCents(payment.amountCents)}</span>
+                      {partial ? <span className="text-xs text-muted-foreground" data-testid={`text-payment-refunded-${payment.id}`}>- {formatCents(payment.refundedCents)} refunded</span> : null}
                       <Badge variant="secondary" className={`text-xs ${paymentStatusClass(payment.status)}`}>{formatPaymentStatus(payment.status)}</Badge>
+                      {partial ? <Badge variant="outline" className="text-xs" data-testid={`badge-payment-partially-refunded-${payment.id}`}>Partially refunded</Badge> : null}
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Received {formatDate(payment.receivedAt)}{payment.collectedByLabel ? ` by ${payment.collectedByLabel}` : ""}
                       {live ? ` - ${formatCents(unapplied)} unapplied` : ""}
                       {payment.designatedAgreementId ? ` - for ${agreementNameById.get(payment.designatedAgreementId) ?? "an agreement"}` : ""}
                       {payment.status === "VOIDED" && payment.voidReason ? ` - voided: ${payment.voidReason}` : ""}
-                      {payment.status === "REFUNDED" && payment.refundReason ? ` - refunded: ${payment.refundReason}` : ""}
+                      {payment.status === "REFUNDED" && payment.refundReason && refunds.length <= 1 ? ` - refunded: ${payment.refundReason}` : ""}
                       {payment.status === "FAILED" && payment.failureMessage ? ` - not charged: ${payment.failureMessage}` : ""}
                       {payment.memo ? ` - ${payment.memo}` : ""}
                     </p>
+                    {/* Each refund on its own line - a payment refunded once, whole, keeps the one-line "refunded: reason" above. */}
+                    {partial || refunds.length > 1 ? refunds.map((refund) => (
+                      <p key={refund.id} className="text-xs text-muted-foreground" data-testid={`row-refund-${refund.id}`}>
+                        Refunded {formatCents(refund.amountCents)} on {formatDate(refund.refundedAt)}{refund.refundedByLabel ? ` by ${refund.refundedByLabel}` : ""}: {refund.reason}
+                      </p>
+                    )) : null}
                     {needsCashAuthority(payment, authority) ? (
                       <p className="text-xs text-muted-foreground">{CASH_CONFIRM_NOTE}</p>
                     ) : null}
@@ -643,12 +670,14 @@ export function LocationLedgerPanel({
                     {live && unapplied > 0 && canApply ? (
                       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setApplySource({ kind: "payment", id: payment.id, label, unappliedCents: unapplied })} data-testid={`button-apply-payment-${payment.id}`}>Apply</Button>
                     ) : null}
-                    {/* Pass 41: a CAPTURED card charge refunds like a CONFIRMED payment - through the provider, back to the card. */}
-                    {paymentCountsAsPaid(payment.status) && unapplied === payment.amountCents && canRefund ? (
-                      <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setReasonAct({ kind: "refund_payment", id: payment.id, label })} data-testid={`button-refund-payment-${payment.id}`}>Refund</Button>
+                    {/* Pass 41: a CAPTURED card charge refunds like a CONFIRMED payment - through the provider, back to the card.
+                        Pass 45: whenever something is left to refund, applied or not - the dialog names the invoice it is taken from. */}
+                    {paymentIsRefundable(payment) && canRefund ? (
+                      <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setRefundTarget({ payment, label })} data-testid={`button-refund-payment-${payment.id}`}>Refund</Button>
                     ) : null}
-                    {/* A card charge is refunded, never voided - except an attempt still pending, which the server voids only when it never reached the provider. */}
-                    {live && unapplied === payment.amountCents && canVoid && (!isProviderBackedPaymentMethod(payment.method) || payment.status === "PENDING") ? (
+                    {/* A card charge is refunded, never voided - except an attempt still pending, which the server voids only when it never reached the provider.
+                        A payment refunded in part is not voided either: the rest is refunded. */}
+                    {live && untouched && canVoid && (!isProviderBackedPaymentMethod(payment.method) || payment.status === "PENDING") ? (
                       <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setReasonAct({ kind: "void_payment", id: payment.id, label })} data-testid={`button-void-payment-${payment.id}`}>Void</Button>
                     ) : null}
                   </div>
@@ -733,6 +762,7 @@ export function LocationLedgerPanel({
         onCreated={(invoice) => onOpenInvoice?.(invoice.id)}
       />
       <ApplySourceDialog source={applySource} invoices={invoices} onOpenChange={(open) => !open && setApplySource(null)} />
+      <RefundPaymentDialog payment={refundTarget?.payment ?? null} label={refundTarget?.label ?? ""} onOpenChange={(open) => !open && setRefundTarget(null)} />
       <ReasonDialog
         title={reasonCopy.title}
         description={reasonCopy.description}

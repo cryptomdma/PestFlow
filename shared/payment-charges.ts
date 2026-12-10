@@ -43,6 +43,10 @@ export const PAYMENT_CHARGE_ERROR_CODES = {
   REFUND_UNAVAILABLE: "PAYMENT_CHARGE_REFUND_UNAVAILABLE",
   /** 502: the provider did not complete the refund. */
   REFUND_FAILED: "PAYMENT_CHARGE_REFUND_FAILED",
+  /** 409 (Pass 45): the refund is more than the payment's unapplied part and the request did not name invoices that cover the rest. */
+  REFUND_NEEDS_RELEASE: "PAYMENT_CHARGE_REFUND_NEEDS_RELEASE",
+  /** 409 (Pass 45): the same request key was already used for a different refund. */
+  REFUND_KEY_REUSED: "PAYMENT_CHARGE_REFUND_KEY_REUSED",
 } as const;
 export type PaymentChargeErrorCode = (typeof PAYMENT_CHARGE_ERROR_CODES)[keyof typeof PAYMENT_CHARGE_ERROR_CODES];
 

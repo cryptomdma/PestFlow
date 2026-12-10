@@ -77,6 +77,7 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 - [ ] **FB-012 — Collapsible sections**
   - Add minimize/expand arrows to "Payments and Credits" and "Balance by Days Invoiced".
   - Default view: minimized.
+  > **Review (2026-12-10):** ACCEPTED — not built in Pass 45 (partial refunds, C6.2e), which worked in the "Payments and credits" card: a payment refunded in part now lists each refund on its own line under its row, so the card grows faster than before and the case for collapsing it is stronger. Small and self-contained (two cards, a remembered open / closed state is the one question). It has no roadmap row yet; noted under "Next up" in `CURRENT_FOCUS.md` as an unscheduled item for the owner to place.
 
 ## Cancel / Reschedule
 
