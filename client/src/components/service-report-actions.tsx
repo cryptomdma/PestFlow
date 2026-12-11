@@ -9,8 +9,9 @@ import { Download, FileText } from "lucide-react";
 // tab (GET /api/service-records/:id/report answers inline, rendering and
 // storing it on the first request), Download asks the same route for an
 // attachment named the way the route names it. No Mark Sent and no Email:
-// the report carries no sent stamp and no delivery exists until C6.3, so the
-// office delivers the PDF itself.
+// the report carries no sent stamp and is not emailed on its own (Pass 46,
+// C6.3, emails invoices only - a visit invoice's PDF may carry the report),
+// so the office delivers the PDF itself.
 
 export function serviceReportUrl(record: Pick<ServiceRecord, "id">, download = false): string {
   return `/api/service-records/${record.id}/report${download ? "?download=1" : ""}`;

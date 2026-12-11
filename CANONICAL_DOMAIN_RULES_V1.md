@@ -263,6 +263,10 @@ Billing information used by a location or inherited from the account context.
 * templateId (the org template the row was created from, if any)
 * billingName
 * billingAddress fields
+* billingEmail (Pass 46, C6.3) - where this profile's invoices are emailed: one address, stored lower-cased;
+  null = the primary contact of the location the profile bills, then the customer's email (§13, "emailing an
+  invoice"). It is read when a message is sent, not frozen into the invoice's snapshot; the org's profile
+  templates do not carry it.
 * defaultPaymentMethodId (Pass 40, C6.1 - the card on file this profile charges and shows, one of its
   ACCOUNT's active cards (see "Card on file" below); null = the account's default card; refused 400
   `BILLING_PROFILE_PAYMENT_METHOD_UNKNOWN` for another account's card, a removed one or an unknown id;
@@ -1643,8 +1647,8 @@ the server's two reads and by the customer screen and the Reports page alike.
 
 A **statement** is a customer-facing document generated on request from the ledger as it stands
 and stored like an invoice's PDF (`documents`, kind STATEMENT, one row per generation, never
-re-rendered in place; a scheduled monthly statement is a later Settings toggle and delivery is
-C6.3). Three variants: a **location statement** rolls up one Location's ledger over two inclusive
+re-rendered in place; a scheduled monthly statement is a later Settings toggle and emailing one is
+C6.3b - Pass 46 emails invoices only). Three variants: a **location statement** rolls up one Location's ledger over two inclusive
 UTC days - the opening balance (invoices issued before the period less the confirmed applications
 and credits made before it), the period's invoices, applications and money received in date
 order, the closing balance, and the aging strip as of the period's end; an **account statement**
@@ -1677,8 +1681,9 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
 * It is an `access_tokens` row (purpose `PAY_INVOICE`, the Invoice, an expiry, who made it, who revoked it).
   The token is 32 random bytes and is **never stored** - only its SHA-256 - so a link is shown once, when it
   is made, and a second copy is a second row. The Invoice's `publicId` is not the address and stays unused.
-* The office makes one from an **issued** Invoice with a balance (`SEND_INVOICE`); PestFlow emails nothing -
-  the office pastes the link (email is C6.3). Making a link pins the Invoice's stored PDF and does **not**
+* The office makes one from an **issued** Invoice with a balance (`SEND_INVOICE`) and pastes it where it likes;
+  since Pass 46 an emailed Invoice carries a link of its own, minted the same way when the message is sent (the
+  rule below). Making a link pins the Invoice's stored PDF and does **not**
   stamp it Sent. A link is good for 30 days from its own creation; earlier links keep working; revoking
   withdraws every live link of the Invoice. Created and revoked are rows on the Invoice's History
   (`pay_link_created` / `pay_link_revoked`) that never carry the token or its hash.
@@ -1690,6 +1695,36 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
   opening until it expires and says "paid"; it takes no payment.
 * The public routes are rate limited per address and per link, answer `no-store` / `no-referrer` /
   `noindex`, and are logged with the token replaced.
+
+### Canonical rule — emailing an invoice (PLAN_ROADMAP_V2.md C6.3; Pass 46)
+
+* An **issued** Invoice can be emailed to the customer (`SEND_INVOICE`): **Send** in the invoice modal's
+  header, "Email all" after a batch, "Generate & Send" at finalization. A DRAFT or a VOID Invoice is never
+  emailed. Statements, service reports, receipts and refund notices are not emailed (C6.3b, C6.3c).
+* **Who it goes to** follows the Bill To rule: the resolved BillingProfile's `billingEmail`; else the primary
+  Contact of the Location that profile bills - the Invoice's own Location when it has an override profile,
+  otherwise the Account's primary Location; else the Customer's email; else nobody. It is never the service
+  Location's Contact when the Account pays. One send may be addressed by hand (several addresses, a CC) for that
+  message only; the batch uses the default and **skips and lists** an Invoice with no address.
+* **What it carries**: the Invoice's stored PDF - the same pinned document Open and the pay link show - and,
+  when the Invoice can take one, a NEW pay link in the body. The words are a fixed template with an optional
+  note from the office above them.
+* **A message is a record** (`email_messages`): what it was about, to whom, by whom, when, and its state -
+  `QUEUED`, `SENT` (the vendor accepted it), `DELIVERED`, `BOUNCED`, `COMPLAINED` (marked as spam), `FAILED`
+  (it never left). The row's facts are never edited; only the state moves forward. The body is not stored (it
+  carries the pay link), and the vendor's message id lives in `email_provider_messages`, never on a screen, an
+  API answer or History.
+* **Sending is a job**: the message is written `QUEUED` with one `outbox_events` job and the request answers
+  at once. A vendor refusal is final; a network fault or the vendor's own error is retried, and a message whose
+  retries run out is `FAILED`. A retry never sends twice and never mints a second link.
+* **"Sent" means accepted by the vendor.** `sentAt` is stamped when the vendor takes the first message - not
+  when it is queued - and never moves or clears afterwards: a later message does not re-date it, a bounce does
+  not remove it (the bounce shows beside it). The office can still stamp an Invoice Sent by hand ("Mark as sent
+  without emailing") for one delivered on paper; that stamp emails nothing.
+* **The sender is the organization's**: a From name and address, a Reply-To (the Remit To email unless
+  overridden), on the org's email provider account (Settings → Email). The vendor's key is stored encrypted and
+  shown as a fingerprint only. While the account's **test redirect** is set, every message goes to that one
+  address instead of its recipients and says so.
 
 ### Required fields
 
@@ -1720,7 +1755,8 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
 * amountPaidCents / balanceDueCents / pendingAppliedCents — the stored rollups, recomputed from the ledger
 * issuedAt nullable — when it became a receivable; null only while DRAFT
 * dueDate nullable
-* sentAt nullable
+* sentAt nullable — set once: when the email vendor accepts the Invoice's first message, or by the manual
+  "Mark as sent without emailing" (Pass 46)
 * paidDate nullable
 * createdAt
 
@@ -2065,7 +2101,17 @@ whose `after` snapshot carries the `payment_refunds` row (amount, reason, who; n
 does not hold) beside the payment with its new `refundedCents`; the applications a refund releases and applies
 back write `payment_released` (reason "Refunded $X - <the refund's reason>") and `payment_applied` on the invoice,
 signed by whoever refunded; a refund the provider reports is signed "System". A refund the provider refused
-writes no audit row - the `FAILED` `payment_refunds` row is its record. There is no
+writes no audit row - the `FAILED` `payment_refunds` row is its record. Since Pass 46 (C6.3) an emailed invoice
+writes on the INVOICE: `invoice_emailed` when the vendor accepts a message (who it was addressed to, the CC,
+whether it carried a pay link, where the test redirect sent it, and the Sent stamp when this message set it),
+signed by the user who sent it - also though the outbox worker is the writer; `invoice_email_failed` when a
+message never left or the vendor reports it failed, `invoice_email_bounced` and `invoice_email_complained` when
+the vendor reports it back - those three signed "System", with the vendor's reason; and `invoice_marked_sent`
+for the manual stamp, signed by the user (before Pass 46 the stamp wrote nothing). A message "delivered" writes
+no row, and queuing one writes none (the `email_messages` row is its record). None carries the vendor's message
+id, the message body or the pay link. The org's email provider account (`email_provider_account`: `created` /
+`update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
+per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the
 location whose primary flag moved or on the customer. `service_records`' content edits are D9's
 `ticket_edited`; a price change is Pass 8's `price_overridden`.
@@ -2413,6 +2459,12 @@ Do not collapse:
 * billing profile, invoice, and payment
 * flag and hold
 * account notes and location notes
+* the domain and a vendor: the payment provider (Pass 40) and the email provider (Pass 46) are reached only
+  through their ports (`server/integrations/payments/`, `server/integrations/email/`), built per organization
+  from that organization's own account row; a vendor's id lives in its own provider-side table
+  (`payment_provider_*`, `email_provider_messages`) and reaches no screen, API answer or History; a vendor's
+  secret is stored encrypted and shown as a fingerprint; and what a vendor's own dashboard decides (payment
+  methods, a sender domain's verification) is not hidden, forced or re-checked in code
 
 ## 3. Audit everything important
 

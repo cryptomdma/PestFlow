@@ -42,6 +42,7 @@ import { formatCreditMemoReason, formatPaymentMethod, type InvoiceLocationBalanc
 import type { AuditLog, Invoice, Location } from "@shared/schema";
 import { InvoiceDocumentActions, InvoiceSentStamp } from "@/components/invoice-document-actions";
 import { InvoicePayLinkControl } from "@/components/invoice-pay-link";
+import { InvoiceSendControl } from "@/components/invoice-send-control";
 import { InvoiceStatusBadge, isInvoiceOverdue } from "@/components/invoice-status-badge";
 import { RecordPaymentDialog } from "@/components/record-payment-dialog";
 import { ChargeCardDialog, useInvoiceChargeOptions } from "@/components/charge-card-dialog";
@@ -61,8 +62,9 @@ import { Ban, CalendarDays, CreditCard, DollarSign, FileCheck, MapPin, User } fr
 // Void follows the SERVER, not the old row: voidInvoiceTx voids a PAID invoice
 // too, releasing its applications back to the location (the recorded
 // void-and-re-enter correction path), so Void is offered on every non-void
-// invoice behind a confirm that names what it will release. There is no Email
-// button: "send" is still the sentAt stamp and the pinned PDF (Pass 10).
+// invoice behind a confirm that names what it will release. Since Pass 46
+// (C6.3) "Send" is in the header beside Pay link: it emails the PDF, and its
+// dialog holds the manual "Mark as sent without emailing" the footer had.
 //
 // Pass 11b (C2.1b) added its reach: every line with a ticket behind it links
 // to that ticket on Service Ticket Review (?recordId=), and an invoice with
@@ -336,6 +338,8 @@ export function InvoiceDetailDialog({
               {invoice ? <InvoiceSentStamp invoice={invoice} className="text-xs text-muted-foreground" /> : null}
               {/* Pass 44 (C6.2d, decision 1a): the pay link lives here, not in the footer. An issued invoice only; SEND_INVOICE. */}
               {invoice && issued && canEditTerms ? <InvoicePayLinkControl invoiceId={invoice.id} /> : null}
+              {/* Pass 46 (C6.3, decision 5a): Send - the email dialog, with the manual stamp inside it - sits here too; the footer's Mark Sent is gone. */}
+              {invoice && issued && canEditTerms ? <InvoiceSendControl invoice={invoice} /> : null}
             </div>
             <DialogDescription asChild>
               <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-sm">

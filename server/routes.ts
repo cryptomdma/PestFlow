@@ -31,6 +31,9 @@ import {
 import { BATCH_CHARGE_MAX_INVOICES } from "@shared/auto-charge";
 import { AgreementPaymentMethodError } from "./storage";
 import { kickOutboxWorker } from "./jobs/outbox-worker";
+import { findEmailProviderAccountOrgId } from "./storage";
+import { EmailProviderError } from "./integrations/email/index";
+import { BATCH_EMAIL_MAX_INVOICES, EMAIL_ADDRESS_MAX, EMAIL_LOG_MAX_LIMIT, EMAIL_MAX_RECIPIENTS, EMAIL_NOTE_MAX, normalizeEmailAddress } from "@shared/email";
 import { ZodError, z } from "zod";
 import type { Request } from "express";
 import { requirePermission } from "./auth";
@@ -468,6 +471,24 @@ export async function registerRoutes(
       // (storage refuses any other, 400 BILLING_PROFILE_PAYMENT_METHOD_UNKNOWN);
       // null = the account's default card.
       defaultPaymentMethodId: z.string().trim().min(1).nullable().optional(),
+      // Pass 46 (C6.3): where the profile's invoices are emailed - one
+      // address, stored lower-cased; blank / null = none.
+      billingEmail: z
+        .string()
+        .trim()
+        .max(EMAIL_ADDRESS_MAX)
+        .nullable()
+        .optional()
+        .transform((value, ctx) => {
+          if (value === undefined) return undefined;
+          if (!value) return null;
+          const address = normalizeEmailAddress(value);
+          if (!address) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Billing email is not an email address" });
+            return z.NEVER;
+          }
+          return address;
+        }),
     })
     .strict();
   const updateBillingProfileSchema = billingProfileWriteSchema.partial();
@@ -679,6 +700,12 @@ export async function registerRoutes(
   const respondPaymentError = (res: any, e: unknown): boolean => {
     if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError) && !(e instanceof PaymentChargeError)) return false;
     res.status(e.status).json({ code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) });
+    return true;
+  };
+  // Pass 46 (C6.3): an email configuration gap, rule refusal or vendor failure - a status and a code.
+  const respondEmailError = (res: any, e: unknown): boolean => {
+    if (!(e instanceof EmailProviderError)) return false;
+    res.status(e.status).json({ code: e.code, message: e.message });
     return true;
   };
   const cancellationFeeTypeSchema = z.enum(["NONE", "FLAT", "PERCENT_CONTRACT", "PERCENT_REMAINING", "MANUAL"]);
@@ -1583,6 +1610,90 @@ export async function registerRoutes(
       console.error("Payment webhook error:", e);
       res.status(500).json({ message: "The webhook could not be processed" });
     }
+  });
+
+  // Pass 46 (C6.3): the email vendor's webhook - delivered / bounced /
+  // complained / failed for a message PestFlow sent. Outside /api for the
+  // same reason as the payments one above, and answered the same way: its
+  // credential is the signature, verified against that account's stored
+  // signing secret over the RAW body. Unknown id 404, a bad signature 400,
+  // no signing secret stored 409; a verified delivery is answered 200
+  // whatever it did (moved a message, a duplicate, ignored, unmatched).
+  app.post("/webhooks/email/:providerAccountId", async (req, res) => {
+    try {
+      const orgId = await findEmailProviderAccountOrgId(req.params.providerAccountId);
+      if (!orgId) return res.status(404).json({ message: "Unknown email provider account" });
+      const rawBody = req.rawBody;
+      if (!Buffer.isBuffer(rawBody)) return res.status(400).json({ message: "A JSON body is required" });
+      const result = await createOrgScopedStorage(orgId).handleEmailProviderWebhook(req.params.providerAccountId, rawBody, req.headers);
+      res.json({ received: true, ...result });
+    } catch (e: any) {
+      if (respondEmailError(res, e)) return;
+      if (respondPaymentError(res, e)) return;
+      console.error("Email webhook error:", e);
+      res.status(500).json({ message: "The webhook could not be processed" });
+    }
+  });
+
+  // Pass 46 (C6.3): Settings -> Email. The read is open like the payment
+  // provider's (it answers no secret - connected, the sender, whether a
+  // webhook secret is stored); the writes are MANAGE_SETTINGS.
+  const emailProviderAccountSchema = z
+    .object({
+      provider: z.string().trim().min(1),
+      apiKey: z.string().trim().max(500).optional(),
+      webhookSecret: z.string().trim().max(500).nullable().optional(),
+      fromName: z.string().trim().max(100).nullable().optional(),
+      fromAddress: z.string().trim().min(1, "A From address is required").max(EMAIL_ADDRESS_MAX),
+      replyTo: z.string().trim().max(EMAIL_ADDRESS_MAX).nullable().optional(),
+      redirectTo: z.string().trim().max(EMAIL_ADDRESS_MAX).nullable().optional(),
+    })
+    .strict();
+
+  app.get("/api/email-provider", async (req, res) => {
+    res.json(await req.storage.getEmailProviderAccount());
+  });
+
+  app.put("/api/email-provider", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const validated = emailProviderAccountSchema.parse(req.body);
+      res.json(await req.storage.setEmailProviderAccount(validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/email-provider", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      res.json(await req.storage.disconnectEmailProviderAccount(getAuditActor(req)));
+    } catch (e: any) {
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // The org's recent messages (decision 8c) - SEND_INVOICE, since it lists
+  // customer addresses beside what was sent. ?problems=1 keeps the bounced,
+  // complained and failed ones.
+  app.get("/api/email-messages", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const limit = Number(req.query.limit);
+    res.json(
+      await req.storage.listEmailMessages({
+        problemsOnly: req.query.problems === "1",
+        limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, EMAIL_LOG_MAX_LIMIT) : undefined,
+      }),
+    );
+  });
+
+  // Who a location's invoices are emailed to by default - what the finalize
+  // prompt names before the invoice exists (decision 6b).
+  app.get("/api/locations/:locationId/invoice-email-recipient", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getLocationInvoiceEmailRecipient(req.params.locationId);
+    if (!data) return res.status(404).json({ message: "Location not found" });
+    res.json(data);
   });
 
   // Pass 44 (C6.2d): the pay link's page headers and its four public data
@@ -3661,10 +3772,73 @@ export async function registerRoutes(
   app.post("/api/invoices/batch-send", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
     try {
       const invoiceIds = z.array(z.string()).min(1).parse(req.body.invoiceIds);
-      const data = await req.storage.batchSendInvoices(invoiceIds);
+      const data = await req.storage.batchSendInvoices(invoiceIds, getAuditActor(req));
       res.json(data);
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 46 (PLAN_ROADMAP_V2.md C6.3): email delivery for invoices, all
+  // SEND_INVOICE. /batch-send above is now the MANUAL stamp only ("Mark as
+  // sent without emailing"). The batch POST names invoices only - the server
+  // resolves each one's address - writes one message and one outbox job per
+  // invoice that has an address and answers at once; the worker sends them.
+  // The GET is that batch's progress, polled by the dialog. Registered
+  // before /api/invoices/:id.
+  const batchEmailSchema = z
+    .object({
+      batchKey: z.string().uuid(),
+      invoiceIds: z.array(z.string().trim().min(1)).min(1).max(BATCH_EMAIL_MAX_INVOICES),
+    })
+    .strict();
+  const sendInvoiceEmailSchema = z
+    .object({
+      to: z.array(z.string().trim().min(1).max(EMAIL_ADDRESS_MAX)).min(1, "Enter at least one address to send to").max(EMAIL_MAX_RECIPIENTS),
+      cc: z.array(z.string().trim().min(1).max(EMAIL_ADDRESS_MAX)).max(EMAIL_MAX_RECIPIENTS).optional(),
+      note: z.string().max(EMAIL_NOTE_MAX).nullable().optional(),
+      includePayLink: z.boolean().optional(),
+      idempotencyKey: z.string().uuid(),
+    })
+    .strict();
+
+  app.post("/api/invoices/batch-email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = batchEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.enqueueBatchEmail(validated, getAuditActor(req));
+      if (data.queued > 0) kickOutboxWorker();
+      res.json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/invoices/batch-email/:batchKey", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getBatchEmailProgress(req.params.batchKey);
+    if (!data) return res.status(404).json({ message: "Batch email not found" });
+    res.json(data);
+  });
+
+  app.get("/api/invoices/:id/email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getInvoiceEmailOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Invoice not found" });
+    res.json(data);
+  });
+
+  // 202: the message is queued, not sent - the dialog reads its state back.
+  app.post("/api/invoices/:id/email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = sendInvoiceEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.sendInvoiceEmail(req.params.id, validated, getAuditActor(req));
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
   });
@@ -4278,8 +4452,8 @@ export async function registerRoutes(
   // answering its info plus the figures it printed. The gate is
   // GENERATE_INVOICE (support+): a statement is a customer-facing billing
   // document the office produces, the same act as "Add fee / adjustment",
-  // and no closer permission exists (SEND_INVOICE is the sent stamp, which a
-  // statement does not have until delivery arrives with C6.3). The reads -
+  // and no closer permission exists (SEND_INVOICE is sending an invoice - by
+  // email since Pass 46 - and a statement is not emailed yet). The reads -
   // the lists, the info and the bytes - are open like every document and
   // ledger read here. The period is two inclusive UTC calendar days, like
   // every other date-only value in this repo.

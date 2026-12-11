@@ -44,6 +44,8 @@ is reachable only via two manual routes and the nightly billing run.
     finalized Service Records, then present for issue. Never create a second.
   - Else create one (respecting the D1 idempotency index).
 - Per the owner's notes: **prompt the reviewer on finalization** — Generate / Generate & Send / Later.
+  (Since Pass 46, C6.3, "Generate & Send" emails the invoice to the address on file, which the prompt names;
+  until then "send" was the `sentAt` stamp.)
   Settings: `invoiceOnFinalize = PROMPT | AUTO_DRAFT | OFF` (default `PROMPT`).
 - Schedule-driven agreement billing is untouched: the nightly run remains the only source of agreement
   revenue. This wiring applies to billable (COD / per-service) work only. Agreement-covered services
@@ -259,7 +261,16 @@ when nothing is left. The office refunds from the payment's row on the location'
 first: a refund past the unapplied part releases the application the dialog names, whole, and applies back
 what it did not need, so the invoice reopens for exactly the refunded amount (three records, none edited). A
 partial refund made in the provider's dashboard is applied the same way, signed "System", newest application
-first. Still to come: email delivery (C6.3), ACH as a designed instrument (C6.4). The Record Payment
+first. **Landed in Pass 46 (C6.3, 2026-12-11):** email delivery for invoices - an email port with Resend
+behind it and the org's account on Settings → Email (the key encrypted under the same master key, a From
+name and address, Reply-To, a test redirect); **Send** in the invoice modal's header emails the stored PDF
+with a new pay link to the Bill To's address (the billing profile's new `billingEmail`, else the billed
+location's primary contact, else the customer's email), editable per message; every message is a row in
+`email_messages` sent through the outbox worker, and the invoice is stamped Sent when the vendor accepts
+it; "Email all" after a batch and "Generate & Send" at finalization use the same path and skip, by name, an
+invoice with no address; the vendor's webhook marks a message delivered, bounced or failed. Still to come:
+statements, service reports, receipts and refund notices by email (C6.3b, C6.3c), ACH as a designed
+instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:
 

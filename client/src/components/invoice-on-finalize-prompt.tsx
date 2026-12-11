@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import type { BatchEmailEnqueueResult, EmailProviderAccountSummary, InvoiceEmailRecipient } from "@shared/email";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -24,8 +25,11 @@ import { ApplyLocationBalancePrompt } from "@/components/apply-location-balance-
 // Generate / Generate & Send / Later - and both places a ticket can be
 // finalized (Service Ticket Review and the location's Services tab) answer with
 // this one prompt. Generate is the existing generate route, which adopts a
-// DRAFT rather than creating a second invoice; "send" today stamps sentAt (the
-// same thing Batch Invoice's "Send All" does) - there is no email delivery yet.
+// DRAFT rather than creating a second invoice. Since Pass 46 (C6.3, decision
+// 6b) "Generate & Send" EMAILS the invoice - its PDF and a pay link - to the
+// address on file for the visit's Bill To, which the prompt names before the
+// click; with no address or no email provider it is disabled and says why
+// (the invoice can still be generated and sent from its own Send dialog).
 
 /** Mirrors FinalizeServiceRecordResult (server/storage.ts). */
 export interface FinalizeServiceRecordResponse {
@@ -36,12 +40,14 @@ export interface FinalizeServiceRecordResponse {
 export interface InvoiceOnFinalizePromptState {
   serviceRecordId: string;
   outcome: FinalizationInvoicingOutcome<Invoice>;
+  /** Pass 46: the visit's location - whose Bill To decides where "Generate & Send" emails the invoice. */
+  locationId?: string | null;
 }
 
 /** The prompt to open for a finalize response, or null when there is nothing to ask. */
 export function getInvoiceOnFinalizePrompt(result: FinalizeServiceRecordResponse): InvoiceOnFinalizePromptState | null {
   if (result.invoicing?.action !== "PROMPT") return null;
-  return { serviceRecordId: result.record.id, outcome: result.invoicing };
+  return { serviceRecordId: result.record.id, outcome: result.invoicing, locationId: result.record.locationId };
 }
 
 /** Toast copy for a finalize response that does not open the prompt. */
@@ -93,6 +99,21 @@ export function InvoiceOnFinalizePrompt({ prompt, onClose }: { prompt: InvoiceOn
   // is something to suggest.
   const [balanceInvoice, setBalanceInvoice] = useState<Invoice | null>(null);
 
+  // Pass 46 (C6.3, 6b): where "Generate & Send" would email the invoice -
+  // the server's default recipient for the visit's location - and whether an
+  // email provider is connected at all.
+  const locationId = prompt?.locationId ?? draft?.locationId ?? null;
+  const { data: recipient } = useQuery<InvoiceEmailRecipient>({ queryKey: ["/api/locations", locationId, "invoice-email-recipient"], enabled: !!prompt && canSend && !!locationId });
+  const { data: emailProvider } = useQuery<EmailProviderAccountSummary>({ queryKey: ["/api/email-provider"], enabled: !!prompt && canSend });
+  const sendBlockedReason = !canSend
+    ? null
+    : emailProvider && !emailProvider.configured
+      ? "no email provider is connected (Settings -> Email)"
+      : !locationId || (recipient && !recipient.address)
+        ? "no email address is on file for this visit's Bill To"
+        : null;
+  const sendReady = canSend && !!emailProvider?.configured && !!recipient?.address;
+
   const generateMutation = useMutation({
     mutationFn: async ({ serviceRecordId, send }: { serviceRecordId: string; send: boolean }) => {
       const response = await apiRequest("POST", `/api/invoices/generate-from-service-record/${serviceRecordId}`, {});
@@ -103,7 +124,10 @@ export function InvoiceOnFinalizePrompt({ prompt, onClose }: { prompt: InvoiceOn
       // The invoice exists from here on, so a failed send must not read as a
       // failed generate.
       try {
-        await apiRequest("POST", "/api/invoices/batch-send", { invoiceIds: [invoice.id] });
+        const queued = (await (await apiRequest("POST", "/api/invoices/batch-email", { batchKey: crypto.randomUUID(), invoiceIds: [invoice.id] })).json()) as BatchEmailEnqueueResult;
+        if (queued.queued === 0) {
+          return { invoice, sent: false, sendError: queued.skipped[0]?.reason ?? "It was not emailed." };
+        }
         return { invoice, sent: true, sendError: null as string | null };
       } catch (err) {
         return { invoice, sent: false, sendError: getApiErrorMessage(err) };
@@ -113,11 +137,11 @@ export function InvoiceOnFinalizePrompt({ prompt, onClose }: { prompt: InvoiceOn
       invalidateInvoiceViews();
       const amount = formatCents(invoice.totalAmountCents);
       if (sendError) {
-        toast({ title: `Invoice ${invoice.invoiceNumber} issued, but not marked sent`, description: sendError, variant: "destructive" });
+        toast({ title: `Invoice ${invoice.invoiceNumber} issued, but not emailed`, description: `${sendError} Open the invoice and use Send.`, variant: "destructive" });
       } else {
         toast({
-          title: sent ? `Invoice ${invoice.invoiceNumber} issued and marked sent` : `Invoice ${invoice.invoiceNumber} issued`,
-          description: draft ? `${amount}. The draft was issued in place - no second invoice.` : `${amount} for the whole visit.`,
+          title: sent ? `Invoice ${invoice.invoiceNumber} issued and queued for email` : `Invoice ${invoice.invoiceNumber} issued`,
+          description: `${draft ? `${amount}. The draft was issued in place - no second invoice.` : `${amount} for the whole visit.`}${sent && recipient?.address ? ` Emailing ${recipient.address}; it is marked Sent once the email provider accepts it.` : ""}`,
         });
       }
       onClose();
@@ -149,7 +173,11 @@ export function InvoiceOnFinalizePrompt({ prompt, onClose }: { prompt: InvoiceOn
               )}
               {canGenerate ? (
                 <p className="text-sm">
-                  {canSend ? "Generate & Send also marks it sent. " : ""}
+                  {sendReady ? (
+                    <span data-testid="text-finalize-send-recipient">Generate &amp; Send also emails it, with its PDF and a pay link, to {recipient?.address}. </span>
+                  ) : sendBlockedReason ? (
+                    <span data-testid="text-finalize-send-blocked">Generate &amp; Send is unavailable: {sendBlockedReason}. Generate, then send it from the invoice. </span>
+                  ) : null}
                   Later leaves the visit on the ready-to-bill list, where Generate and Batch Invoice still pick it up.
                 </p>
               ) : (
@@ -163,7 +191,7 @@ export function InvoiceOnFinalizePrompt({ prompt, onClose }: { prompt: InvoiceOn
           {canGenerate ? (
             <Button
               type="button"
-              variant={canSend ? "secondary" : "default"}
+              variant={sendReady ? "secondary" : "default"}
               onClick={() => prompt && generateMutation.mutate({ serviceRecordId: prompt.serviceRecordId, send: false })}
               disabled={isPending}
             >
@@ -174,7 +202,9 @@ export function InvoiceOnFinalizePrompt({ prompt, onClose }: { prompt: InvoiceOn
             <Button
               type="button"
               onClick={() => prompt && generateMutation.mutate({ serviceRecordId: prompt.serviceRecordId, send: true })}
-              disabled={isPending}
+              disabled={isPending || !sendReady}
+              title={sendBlockedReason ? `Unavailable: ${sendBlockedReason}` : undefined}
+              data-testid="button-finalize-generate-send"
             >
               {isPending && generateMutation.variables?.send ? "Generating..." : "Generate & Send"}
             </Button>

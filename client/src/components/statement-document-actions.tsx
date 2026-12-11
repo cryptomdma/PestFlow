@@ -6,7 +6,8 @@ import { Download, FileText } from "lucide-react";
 // InvoiceDocumentActions pattern (Pass 10): Open shows the PDF in a new tab
 // (GET /api/statements/:id/document answers inline), Download asks the same
 // route for an attachment. No Mark Sent: a statement carries no sent stamp
-// and no delivery exists until C6.3, so the office delivers the PDF itself.
+// and is not emailed yet (Pass 46, C6.3, emails invoices only; statements
+// are a later row), so the office delivers the PDF itself.
 
 export function statementDocumentUrl(statement: Pick<StatementInfo, "id">, download = false): string {
   return `/api/statements/${statement.id}/document${download ? "?download=1" : ""}`;

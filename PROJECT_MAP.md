@@ -34,13 +34,18 @@ Mechanical reference only — stack, entry points, directories, environment. For
   `db.ts` (connection pool), `*-bootstrap.ts` (idempotent schema/seed scripts, one per feature area,
   run on every boot), `jobs/` (background work started in `server/index.ts`: `billing-run.ts`, the nightly
   billing run, and since Pass 42 `outbox-worker.ts`, the in-process poller that drains `outbox_events` - today
-  the batch card charge's `charge_invoice` jobs), `documents/`
+  the batch card charge's `charge_invoice` jobs and, since Pass 46, each email message's `send_message` job), `documents/`
   (PDF/HTML rendering), `integrations/` (the vendor ports - PLAN_BILLING_V1.md §0.4: `payments/types.ts` the
   port the domain imports, `payments/index.ts` the factory, `payments/providers/stripe.ts` the ONLY file that
   imports the `stripe` SDK, `payments/providers/fake.ts` the smoke test's double, `payments/credentials.ts` the
   encryption at rest; `outbox/index.ts` is `recordOutboxEvent`, whose rows `jobs/outbox-worker.ts` drains since
   Pass 42; `accounting/`, `crm/`, `inventory/` are types only - Pass 40, C6.1; the port's
-  `charge` / `cancelCharge` / `refund` / `handleWebhook` are implemented in both adapters since Pass 41, C6.2a)
+  `charge` / `cancelCharge` / `refund` / `handleWebhook` are implemented in both adapters since Pass 41, C6.2a;
+  since Pass 46, C6.3, `email/` is the second port built: `email/types.ts` the port (`send` - accepted, refused
+  for good, or thrown to be retried - and `handleWebhook`), `email/index.ts` the factory,
+  `email/providers/resend.ts` the ONLY file that knows Resend's API (plain `fetch`, no SDK and no new
+  dependency), `email/providers/fake.ts` the smoke test's double; the key and the webhook secret are encrypted
+  by `payments/credentials.ts` under the same master key)
 - `client/` — frontend app (`src/pages/`, `src/components/`, `src/lib/`)
 - `shared/` — schema, types, and cross-cutting constants shared by both client and server
   (`schema.ts`, `permissions.ts` - the permission list and the `can()` registry -, `role-profiles.ts`,
@@ -55,7 +60,9 @@ Mechanical reference only — stack, entry points, directories, environment. For
   -, `auto-charge.ts` - which card an invoice is charged to, which invoices the batch charge prompt offers, and
   the shapes of its three routes and of the outbox job, Pass 42 -, `process-card.ts` - the keyed-in card, Pass 43
   -, `pay-link.ts` - the "pay this invoice" link: the flow, the limits, the refusal codes and what the office
-  routes and the public page answer, Pass 44)
+  routes and the public page answer, Pass 44 -, `email.ts` - email delivery: the message states, who an
+  invoice is emailed to, the shapes the Settings card, the Send dialog and the batch answer, the refusal codes
+  and the invoice email's fixed template (`buildInvoiceEmail`), Pass 46)
 - `script/` — build/util scripts
 
 ## Migration convention
@@ -77,7 +84,9 @@ one select every agreements column, with its foreign key added by `payment-metho
 configuration-id columns on `payment_provider_accounts` are added by `payment-methods-bootstrap.ts`, which owns
 that table; Pass 45's `payment_refunds` table and `payments.refunded_cents` are in `payments-bootstrap.ts`, which
 owns `payments`, with a one-time row for each payment refunded whole before it, and `payment_provider_refunds` is
-in `payment-methods-bootstrap.ts` beside `payment_provider_charges`), run in sequence on every server
+in `payment-methods-bootstrap.ts` beside `payment_provider_charges`; Pass 46's `email-bootstrap.ts` creates
+`email_provider_accounts`, `email_messages` and `email_provider_messages`, and `billing_profiles.billing_email`
+is added by `billing-profile-bootstrap.ts`, which owns that table), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.
@@ -97,6 +106,9 @@ Required env vars (see `.env`):
   characters or base64. Make one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
   Unset, the server boots and warns every time, and Settings → Payments cannot store a key (503
   `PAYMENT_CREDENTIALS_KEY_MISSING`). Changing it orphans the stored secrets - save the provider keys again.
+  Since Pass 46 (C6.3) the SAME key encrypts the email provider's API key and webhook signing secret (Settings →
+  Email) - the name is narrower than its use; there is no second key - and, briefly, the pay link of an email
+  that is waiting to be retried.
 - `APP_BASE_URL` (Pass 44, C6.2d) - the address customers reach this server at, e.g. `https://app.example.com`
   (`http://localhost:5000` on a dev machine): what a pay link starts with (`<APP_BASE_URL>/pay/<token>`). An
   absolute http(s) address with no path (`server/app-base-url.ts`). Needed when a link is made, not at boot:
@@ -108,6 +120,13 @@ Optional (dev only):
 - `PAYMENT_PROVIDER_FAKE_ALLOWED=1` - lets Settings → Payments connect the `fake` provider
   (`server/integrations/payments/providers/fake.ts`, an in-process double with no network) so a smoke test can
   drive the SetupIntent / confirm / remove paths without a Stripe key. Refused in production.
+- `EMAIL_PROVIDER_FAKE_ALLOWED=1` (Pass 46, C6.3) - lets Settings → Email connect the `fake` email provider
+  (`server/integrations/email/providers/fake.ts`, an in-process double that mails nothing; the first
+  recipient's mailbox name picks the outcome - `refuse…`, `throw…`, `flaky…`, anything else accepted). Refused
+  in production. With it, `EMAIL_FAKE_OUTBOX_DIR=<a folder>` makes the double write each accepted message there
+  as a JSON file (who, the body, each attachment's name / size / SHA-256) - how a smoke test reads what would
+  have been mailed. The email provider itself has NO env var: its key, sender and test redirect are per
+  organization, in Settings → Email.
 
 ## Local startup
 1. `docker compose up -d`

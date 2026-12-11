@@ -452,7 +452,10 @@ zones from C4.1b, and only the last exists by then.
 | C6.2c (**Pass 43**) — **done** (`feature/phase-6-process-card`, 2026-12-07; see "Shipped in Pass 43" at the end of Part D) | **"Process card"** - a card keyed in for ONE payment. As built, decision by decision (Part E, "Owner's decisions of 2026-12-07 for Pass 43"): **(0)** the early outline re-confirmed - the Payment Element on a server-created ON-SESSION PaymentIntent, "also save this card on file" unchecked, `CHARGE_CARD`, MOTO not pursued. **(1a) where** - CHANGED by the owner: NOT the invoice modal ("too much on the invoice modal") but a **Process card** button on the Balance card of the location's Invoices tab, beside Record Payment. **(1a-i)** the payment names no invoice: it always lands UNAPPLIED on the location's account and the office applies it from the payment's row (the existing Apply). **(1a-ii)** an optional "For agreement" designation, as Record Payment has (D4 intent). **(1b)** the amount opens at the location's open balance and is free - less or more. **(2a) nothing is written when the dialog opens or closes**: the Payment Element mounts from the amount alone (Stripe's "collect the details, then create the intent" flow) and the server creates the intent only when Charge is clicked (`POST /api/locations/:locationId/card-payments/intent`), writing nothing. **(2b)** after the browser confirms, `POST .../card-payments/complete { paymentIntentId }` reads the intent BACK from the provider (the body carries nothing about the money) and writes the payment - CAPTURED, counted at once; an intent that was never attempted records nothing and is cancelled. **(2c) the safety net** - a `payment_intent.succeeded` / `.payment_failed` webhook about a Process card intent with no payment records it from the intent's metadata, signed by the user who charged; both writers key on the intent (`payment_provider_charges.idempotency_key` = `process:<intent>`, unique per org - the existing index, so no migration), so they can never write it twice. **(2d)** a decline is a FAILED row; each attempt is its own intent. **(3a)** no `wallets` option and no `payment_method_types` anywhere - the Stripe dashboard decides what the form offers. **(3b)** the owner turns off bank debits, buy-now-pay-later, Cash App Pay and Amazon Pay in the dashboard. **(3c)** a per-form Payment Method Configuration id - not now, moved to C6.2d. **(3d)** `allow_redirects: "never"` on the intent (methods that leave the page never appear here). **(3e)** a bank debit that gets through is recorded as method `ACH`, PENDING until the webhook settles it. **(4) 3-D Secure** - the bank's prompt opens in the office browser; completed = CAPTURED, not completed = the intent cancelled and a FAILED `authentication_required` row. **(5) "also save this card on file"** - cardholder name always shown and sent to the bank, required only when the box is ticked; nickname only when ticked; saved only if the charge succeeds; the account's default only when it is its first card; never attached to a profile or agreement; the box needs `MANAGE_PAYMENT_METHODS` as well (403 `PROCESS_CARD_SAVE_FORBIDDEN`). **(6)** an unsaved card leaves `payments.payment_method_id` null and the reference "Visa •••• 4242" read back from the provider, nothing else; the charge sits under the account's provider Customer. **(7)** the existing Refund, unchanged. **(8)** `CHARGE_CARD`, no new permission. No schema change, no new env, no route outside `/api`. | Process CC (keyed) | C6.2a |
 | C6.2d (**Pass 44**) — **done** (`feature/phase-6-pay-link`, 2026-12-09; see "Shipped in Pass 44" at the end of Part D) | **The "pay this invoice" link** (`access_tokens`, V1 §1.8) - the first page outside the login gate. As built, decision by decision (Part E, "Owner's decisions of 2026-12-08 for Pass 44" - all as recommended): **(1a) where** - a **Pay link** control in the invoice modal's HEADER (beside the status badge and the Sent stamp; the footer is unchanged), a popover with Copy, the live links and Revoke. **(1b)** each copy is a NEW link (the token is stored only hashed, so none can be shown twice); earlier links keep working; Revoke withdraws every live link of the invoice. **(1c)** `SEND_INVOICE` for all of it, no new permission. **(1d)** making a link pins the stored PDF and does NOT stamp the invoice Sent. **(2a-2c) the page** - the company's name, logo and Remit To phone / email; the invoice's number, date, due date, Bill To name, total, paid, balance; "View invoice (PDF)" - the stored document behind the same token; no lines, no address and no id of its own. **(2d)** a paid invoice's link keeps opening until it expires and says "Paid in full"; it takes nothing. **(2e)** unknown, malformed, expired, revoked and a voided invoice get ONE identical 404 that names nothing. **(2f)** a "Test mode" badge. **(3a) the amount** - what the invoice can still take (total less every unreleased application, pending included), the server's figure, not editable. **(3b)** covered by a pending payment: "a payment is being processed", no form. **(3c)** paid another way while the page was open: the payment is applied as far as the invoice can take it and the rest stays unapplied on the location's account. **(4a)** applied to the invoice at once. **(4b)** collected by "Customer (pay link)", no user. **(4c)** "Name on card" required, sent to the bank and kept in the payment's memo. **(4d)** a decline or an unfinished 3-D Secure prompt is a FAILED payment row. **(4e)** an on-page receipt with Print; no email, no email field. **(5)** no "save this card" on the public page. **(6)** redirect-based methods allowed here (the provider's default), returning to `/pay/<token>`; "Process card" keeps `allow_redirects: "never"`. **(7a-7c)** two optional fields on Settings → Payments, "Pay link page" and "Process card" - the provider's Payment Method Configuration id per form (`pmc_…`; blank = the account's default), sent with the intent and mounted with the form; the id reaches the browser (7b, accepted). **(8a)** 32 random bytes, only the SHA-256 stored, in `access_tokens` (purpose `PAY_INVOICE`); `invoices.publicId` stays unused. **(8b)** the page at `/pay/<token>`, its data at `/public/pay/<token>` (+ `/document`, `/intent`, `/complete`) - four more routes outside `/api`. **(8c)** 30 days from each link's own creation. **(8e)** in-process limits, no dependency: 60 requests / 5 min and 20 dead links / 15 min per address, 10 payment attempts / hour per link; 429. **(8f)** `APP_BASE_URL` needed when a link is made, not at boot (a warning, then 409 `PAY_LINK_BASE_URL_MISSING`). **(8g)** one log line per public request with `[token]` and no body; the one `/api` answer carrying a link prints it `[redacted]`. **(8h)** no-store / no-referrer / noindex on the page and its routes. **(8i)** no "viewed" tracking. **(9a)** `pay_link_created` / `pay_link_revoked` on the invoice's History, never the token. **(9b)** the payment's rows signed "Customer (pay link)", the webhook's too. **(10)** the org's name, logo and colour; mobile first, one column, light. Also fixed: the provider read answered a disconnected row ahead of the connected one when an org had both. | magic link | C6.2a, C6.2c (the on-session PaymentIntent) |
 | C6.2e (**Pass 45**) — **done** (`feature/phase-6-partial-refunds`, 2026-12-10; see "Shipped in Pass 45" at the end of Part D) | **Partial refunds** (owner, decision 7 of Pass 42 and of Pass 43). As built, decision by decision (Part E, "Owner's decisions of 2026-12-10 for Pass 45" - all as recommended): **(1a) what a partial refund is** - a row of the new `payment_refunds` table (amount, reason, who, when); the payment's `amountCents` never changes, its value is amount less refunds, and its status turns `REFUNDED` only when nothing is left. **(1b)** `payments.refundedCents`, the stored total of those rows, recomputed in the transaction that writes one. **(1c)** the provider's refund id in its own table, `payment_provider_refunds` - the refund row is returned and audited whole with no provider id. **(1d)** the collections report and the Payments tiles count a partly refunded payment for what is left of it, on the day it was received; the refunded part joins the "voided or refunded" excluded cents. **(2) applied money: 2-B** - a refund takes the payment's unapplied part first; when it needs more, the Refund dialog names the invoice(s) it is taken from (one application: stated; several: the office picks), each named application is released whole and what the refund does not need is applied back to the same invoice, which reopens for exactly the refunded amount - a release, a refund and an application, each its own record; a request that needs applied money and names no invoice covering it is refused (409 `PAYMENT_CHARGE_REFUND_NEEDS_RELEASE`). **(3a)** a card payment through the provider; a confirmed cash / check / other payment as a record, same table and dialog. **(3b)** a pending bank debit or an unconfirmed manual payment is not refundable (unchanged). **(3c)** any number of refunds, each its own reason, up to the payment's amount; one cent more is refused. **(4a) where** - the existing **Refund** on the payment's row of the location ledger panel, shown whenever something is left to refund; its dialog has an amount, defaulting to everything refundable; nothing added to the invoice modal. **(4b)** no refund on the Payments screen. **(4c)** `REFUND_PAYMENT` (manager and admin), no limit by amount. **(5a)** the refund row is written `PENDING` first (it reserves the amount), the provider is asked keyed on that row's id, then the row is completed. **(5b)** the provider refuses: the row stays `FAILED` holding nothing, the payment is untouched, the dialog shows the provider's reason. **(5c)** "pending" at the provider counts at once. **(5d)** a refund that fails after it looked done is not reversed (a known limit). **(6a)** a partial refund made in the provider's dashboard is APPLIED by the webhook, signed "System", reason "Refunded at the payment provider" - its amount is the event's running total less what PestFlow already knows, so a refund PestFlow sent is never counted twice. **(6b)** when it exceeds the unapplied part, applications are released newest first and what is left of the last one is applied back. **(7a)** the ledger row shows "- $20.00 refunded", a "Partially refunded" label (not a status) and each refund on its own line. **(7b)** the invoice modal's applications list is unchanged in shape. **(7c)** a statement prints one line per refund ("Payment refunded - $20.00 of Card $100.00"). **(7d)** History: "Payment partially refunded", and "Payment refunded" for the one that leaves nothing. **(7e)** a live pay link of an invoice a refund reopened offers the form for the new balance. **(8)** no receipt from PestFlow (C6.3). Still unowned from Pass 41: charging from surfaces other than the invoice modal, the location's Balance card and the two batch doors, disputes / chargebacks, tap to pay in the field (the "Note for field payments"). | — | C6.2a |
-| C6.3 | **Email delivery**: an email port (Resend / SES) + outbox; "Send to customer" in the modal sends the PDF to the billing contact; batch send emails; statements and service reports by email. | Send to customer (email) | C2.1a, C2.5, C3.5 |
+| C6.3 (**Pass 46**) — **done** (`feature/phase-6-email-delivery`, 2026-12-11; see "Shipped in Pass 46" at the end of Part D) | **Email delivery** - the port, the Settings card, "Send to customer" for an invoice, the batch, the log. Cut to that on the owner's decision 0; statements and service reports are C6.3b, receipts and notices C6.3c, the other leftovers C6.3d. As built, decision by decision (Part E, "Owner's decisions of 2026-12-11 for Pass 46" - all as recommended): **(1a) the vendor** - Resend first, behind one email port (`server/integrations/email/`), called with `fetch` - no SDK, no new dependency. **(1b) the port** - `send(message)` answers accepted (the vendor's id) or refused (final), and THROWS for what is worth a retry; `handleWebhook(rawBody, headers)` answers delivered / bounced / complained / failed. **(1c) the bounce webhook** - `POST /webhooks/email/:providerAccountId` outside `/api`, the signature verified against that account's stored signing secret over the raw body; optional to connect - without a signing secret a message stops at Sent. **(1d) the key** - Settings → **Email**, a card shaped like Payments, its own table `email_provider_accounts` (the API key and the webhook secret encrypted with a fingerprint beside each, never answered), `MANAGE_SETTINGS` to write, an open read that carries no secret. **(1e)** the same `PAYMENT_CREDENTIALS_KEY` encrypts them - no second env key. **(2a) From** - a From name and a required From address on the card (never defaulted from the Remit To email; the domain must be verified at the vendor). **(2b) Reply-To** - the org's Remit To email, with an optional override on the card. **(2c)** the owner's setup at the vendor and in DNS is `DEV_NOTES.md` "Email (Pass 46)". **(2d)** PestFlow does not check the domain; the vendor's refusal is the failure reason. **(3a) `billing_profiles.billing_email`** - nullable, on the billing profile form (V1's never-built `billingEmail?`). **(3b) the default recipient** follows the Bill To rule: the profile's billing email; else the primary contact of the location the profile bills (the invoice's own location when it has an override profile, otherwise the account's primary location); else the customer's email - never the service location's contact when the account pays. **(3c)** the dialog's To is prefilled, editable, takes several addresses, and an edit is for that message only. **(3d)** a CC field, empty by default; no BCC and no "copy the office" setting. **(3e)** no address: a single send opens with To empty; the batch skips the invoice and lists it. **(4a)** the stored PDF is always attached. **(4b) the pay link** - in the body, a NEW link per message, a checked "Include a pay link" box; left out with the reason when the invoice is paid, no payment provider is connected or `APP_BASE_URL` is unset; minted when the message is sent, never in the outbox or the log. **(4c)** a fixed template, plain text and simple HTML, no logo (`shared/email.ts` `buildInvoiceEmail`). **(4d)** an optional note, printed above the template's words. **(5a) the button** - **Send** in the invoice modal's HEADER beside Pay link; the footer's "Mark Sent" is gone (one button shorter); the dialog lists what was already sent and holds "Mark as sent without emailing". **(5b) the stamp** - `sentAt` is set when the vendor ACCEPTS the message, not when it is queued; a later send does not move it ("Send again"); a bounce does not remove it. **(6a) "Send All"** became **"Email all"**: one message per generated invoice to its default address with the pay link; the result lists queued / sent / failed / skipped for want of an address. **(6b) "Generate & Send"** on the finalize prompt emails the default address, which the prompt names before the click; with no address or no provider it is disabled and says why. **(6c)** the nightly billing run's invoices are emailed by nothing automatic (C6.3d). **(7)** statements and service reports: later (C6.3b). **(8a) the outbox** - every message, a single send included, is one `outbox_events` job (port `email`, `send_message`); the request answers 202 "queued"; a network fault, a 5xx or a rate limit retries on the existing schedule (5 attempts), a vendor refusal is final. **(8b) the log** - `email_messages` (what it was about, To / CC, subject, who, when, the state QUEUED / SENT / DELIVERED / BOUNCED / COMPLAINED / FAILED and the reason), the vendor's message id in `email_provider_messages`; the body is not stored. **(8c)** per invoice the list is in the Send dialog with a "Sending..." / "Email bounced" / "Email failed" mark beside the button; org-wide a recent-messages list on the Email card with a failed-only filter. **(9)** receipts and refund notices: later (C6.3c); nothing set in code for the vendor's own. **(10a) History** on the invoice - `invoice_emailed` (To / CC, pay link yes / no, signed by the sender), `invoice_email_failed` and `invoice_email_bounced` (signed System), `invoice_marked_sent` (the manual stamp, which wrote nothing before). **(10b)** addresses appear in History. **(10c)** `SEND_INVOICE` to send, `MANAGE_SETTINGS` for the card; no new permission (33 still). **(11a)** a fake email provider behind the same port, accepted only under `EMAIL_PROVIDER_FAKE_ALLOWED=1` and never in production. **(11b)** the owner's hands-on test with Resend's test addresses is in `DEV_NOTES.md`. **(11c) the test redirect** - "send every message to this address instead" on the Email card, with a "Test redirect on" badge. Also from this session: the owner accepted Pass 45's B3 and B9 as they stand. | Send to customer (email) | C2.1a, C6.2d (the pay link an email carries), C6.2b (the outbox worker) |
+| C6.3b | **Statements and service reports by email** (owner, decision 7 of Pass 46: later). The port, the log (`email_messages.kind`) and the outbox job are built for any document, so each is a Send dialog on its document's actions and a template of its own. To decide: who a statement goes to (the Bill To rule of C6.3 fits an account statement; a location statement may want the location's contact), whether a service report goes to the SERVICE location's contact rather than the payer (it is about the visit, not the bill), and whether either stamps anything (neither document has a sent stamp today). | statements / service reports by email | C6.3, C2.5, C3.5 |
+| C6.3c | **Receipts and refund notices** (owner, decision 9 of Pass 46: later; Pass 44 decision 4e and Pass 45 decision 8 before it). A payment receipt (pay link, Process card, charge on file, and cash / check - which is why it should be PestFlow's own message, not the vendor's) and a refund notice. To decide: automatic or a button, per payment or per day, and what the pay-link page's "email me a receipt" would need (the page collects no address today). | — | C6.3 |
+| C6.3d | **Email leftovers** (from Pass 46's decisions): an "Email unsent invoices" door on the Invoices screen for the nightly billing run's invoices, like "Charge cards on file" (6c); the invoice email's wording editable in Settings (4c); a BCC / "copy the office on everything" setting (3d). Unscheduled - the owner sequences it. | — | C6.3 |
 | C6.4 | **ACH (bank account) payments** (owner, 2026-12-07, after Pass 43: "those should definitely be in the roadmap, as the fees are often much closer to 0%"; unscheduled - the owner sequences it). Stripe's name for it is "ACH Direct Debit" / "US bank account" - the "bank debits" Pass 43's decision 3b turns off in the dashboard for now, because until this row exists a bank debit is only tolerated (recorded `ACH`, PENDING until the webhook), not designed for. To decide and build: a **bank account on file** (`payment_methods.type = ach` is named and never captured; the capture is Stripe's own bank-link / micro-deposit verification and needs the customer's authorization - a mandate - on record); charging it from the invoice, the batch list and auto-charge beside a card (which one an invoice prefers when an account has both); the **settlement delay** - a debit takes days, so the payment is PENDING and the invoice is not paid until the provider confirms; a debit that **fails or is returned AFTER it looked paid** (insufficient funds, a dispute up to 60 days later) - today nothing reverses a CAPTURED payment except a refund, so this needs a "returned" path that releases the applications and reopens the invoice; where the customer enters bank details (the pay-link page, C6.2d, is the natural place - the office should not key in a bank account read over the phone without the mandate); the wording on screens that say "card". Turning bank debits back on in the dashboard for a given form is the per-form Payment Method Configuration id of C6.2d. | ACH | C6.2d (the pay-link page and the per-form configuration), C6.2a |
 
 ### Phase 7 — Compensation engine (V1's "Phase 2.5")
@@ -5529,6 +5532,163 @@ location, $470.00 together - how they came to be was not traced) is paid on the 
 `server/seed.ts` :67 ("Recurring auto-charge to a saved card."), V1 §1.4 (`payments.accountId` / `serviceRecordId` /
 `providerPaymentId`).
 
+**Owner, 2026-12-11 (the start of Pass 46), on Pass 45's open items:** **B3 - agreed** (a refund the provider refused stays in
+`payment_refunds` and is shown nowhere else) and **B9 - agreed** (a refund that fails after it looked done is logged only when the
+webhook endpoint also subscribes to that event). B1, B2 and B4-B8 were not answered and stand as built.
+
+**Shipped in Pass 46** (`feature/phase-6-email-delivery`, 2026-12-11) — the C6.3 row as built: PestFlow emails an invoice. An
+email port with Resend behind it, the org's account on Settings → Email, **Send** in the invoice modal's header, "Email all" after a
+batch, "Generate & Send" on the finalize prompt, a message log, and the vendor's bounce webhook. The owner's decisions are in Part E
+("Owner's decisions of 2026-12-11 for Pass 46" - all as recommended). Signatures:
+
+```ts
+// shared/schema.ts
+billingProfiles += billingEmail          // billing_email text NULL - where the profile's invoices are emailed
+emailProviderAccounts                    // email_provider_accounts: id, orgId, provider (resend | fake), apiKeyEncrypted / Fingerprint,
+                                         //   webhookSecretEncrypted / Fingerprint, fromName, fromAddress, replyTo, redirectTo,
+                                         //   status (active | inactive), createdAt, updatedAt; unique (orgId, provider)
+emailMessages                            // email_messages: id, orgId, kind (INVOICE), invoiceId FK, documentId FK, toAddresses / ccAddresses (jsonb),
+                                         //   subject, note, includePayLink, payLinkIncluded, payLinkEncrypted (only while QUEUED), status, failureMessage,
+                                         //   redirectedTo, batchKey, idempotencyKey (unique per org), sentByUserId / Label, createdAt, sentAt, statusAt
+emailProviderMessages                    // email_provider_messages: id, orgId, messageId FK (unique), provider, providerMessageId, createdAt
+// types EmailProviderAccount, EmailMessageRow, EmailProviderMessage
+
+// shared/email.ts (new)
+EMAIL_MESSAGE_STATUSES                   // QUEUED | SENT | DELIVERED | BOUNCED | COMPLAINED | FAILED
+EMAIL_OUTBOX_PORT = "email"; EMAIL_SEND_EVENT_TYPE = "send_message"; interface SendEmailJobPayload { messageId }
+EMAIL_ERROR_CODES                        // EMAIL_PROVIDER_NOT_CONFIGURED (409), _UNSUPPORTED, _KEY_INVALID, _KEY_REQUIRED, _FROM_INVALID (400),
+                                         //   EMAIL_ADDRESS_INVALID, EMAIL_NO_RECIPIENT, EMAIL_TOO_MANY_RECIPIENTS (400), EMAIL_INVOICE_NOT_FOUND (404),
+                                         //   EMAIL_INVOICE_NOT_ISSUED, EMAIL_REQUEST_KEY_REUSED (409), EMAIL_PROVIDER_REQUEST_FAILED (502),
+                                         //   EMAIL_WEBHOOK_SECRET_MISSING (409), EMAIL_WEBHOOK_SIGNATURE_INVALID (400)
+EMAIL_MAX_RECIPIENTS = 10; EMAIL_NOTE_MAX = 2000; BATCH_EMAIL_MAX_INVOICES = 500
+normalizeEmailAddress(value); parseEmailAddressList(text): { addresses, invalid }
+interface EmailProviderAccountSummary / EmailProviderAccountInput
+interface InvoiceEmailRecipient { address; source: BILLING_PROFILE | PRIMARY_CONTACT | CUSTOMER | null; sourceLabel }
+interface EmailMessageInfo               // one message as the office reads it - no vendor id, no body
+interface InvoiceEmailOptions { blockedReason; providerConfigured; fromLabel; replyTo; redirectTo; defaultTo; payLinkBlockedReason; messages }
+interface SendInvoiceEmailInput { to; cc?; note?; includePayLink?; idempotencyKey }
+interface BatchEmailInput / BatchEmailEnqueueResult { batchKey; queued; skipped[] } / BatchEmailProgress
+buildInvoiceEmail(input): { subject, text, html }     // the fixed template (decision 4c); invoiceEmailSubject(orgName, invoiceNumber)
+// shared/audit.ts: AuditEntityType += "email_provider_account"; AuditAction += "invoice_emailed" | "invoice_email_failed" |
+//   "invoice_email_bounced" | "invoice_email_complained" | "invoice_marked_sent"
+
+// server/integrations/email/ (new)
+// types.ts      interface EmailProvider { name; send(message: OutgoingEmail): Promise<EmailSendResult>; handleWebhook(rawBody, headers) }
+//               EmailSendResult = { outcome: "accepted", externalMessageId } | { outcome: "refused", reason }; a THROW = retry
+//               EmailWebhookEvent { eventId, eventType, kind: delivered | bounced | complained | failed | other, externalMessageId, reason }
+//               class EmailProviderError(status, code, message)
+// index.ts      createEmailProvider(credentials); isSupportedEmailProvider; fakeEmailProviderAllowed() (EMAIL_PROVIDER_FAKE_ALLOWED=1, never production)
+// providers/resend.ts   POST https://api.resend.com/emails with an Idempotency-Key; 5xx / 429 rate limit / 409 concurrent = thrown, every other
+//               4xx = refused with Resend's message; webhooks verified the Svix way (svix-id / svix-timestamp / svix-signature, 5 minutes)
+// providers/fake.ts     the first recipient's mailbox picks the outcome (refuse* / throw* / flaky*); EMAIL_FAKE_OUTBOX_DIR writes each accepted message
+
+// server/storage.ts
+getEmailProviderAccount(); setEmailProviderAccount(input, actor); disconnectEmailProviderAccount(actor)
+getLocationInvoiceEmailRecipient(locationId): InvoiceEmailRecipient | undefined
+getInvoiceEmailOptions(invoiceId): InvoiceEmailOptions | undefined
+sendInvoiceEmail(invoiceId, input, actor): EmailMessageInfo            // writes the message QUEUED + its outbox job; stamps nothing
+enqueueBatchEmail(input, actor): BatchEmailEnqueueResult; getBatchEmailProgress(batchKey)
+listEmailMessages({ problemsOnly?, limit? }): EmailMessageInfo[]
+runSendEmailJob(payload, lastAttempt): SendEmailJobResult              // the worker's handler: PDF, pay link, template, send, stamp, History
+handleEmailProviderWebhook(providerAccountId, rawBody, headers): { outcome }
+batchSendInvoices(invoiceIds, actor)                                   // was (invoiceIds); the MANUAL stamp - writes invoice_marked_sent when it stamps
+findEmailProviderAccountOrgId(id)                                      // the email webhook route's only unscoped read
+// private: summarizeEmailProviderAccount, readActiveEmailProviderAccountTx, buildEmailProvider, resolveInvoiceEmailRecipientTx (the Bill To rule),
+//   describeInvoiceEmailBlock, enqueueInvoiceEmailTx, failEmailMessage, emailProviderAccountAuditSnapshot, formatEmailSender
+
+// server/routes.ts
+POST   /webhooks/email/:providerAccountId        // outside /api; 404 unknown account, 400 bad signature, 409 no secret, else 200 { received, outcome }
+GET    /api/email-provider                       // open; never a secret
+PUT    /api/email-provider                       // MANAGE_SETTINGS; { provider, apiKey?, webhookSecret?, fromName?, fromAddress, replyTo?, redirectTo? }
+DELETE /api/email-provider                       // MANAGE_SETTINGS
+GET    /api/email-messages?problems=1&limit=     // SEND_INVOICE
+GET    /api/locations/:locationId/invoice-email-recipient   // SEND_INVOICE
+GET    /api/invoices/:id/email-options           // SEND_INVOICE
+POST   /api/invoices/:id/email                   // SEND_INVOICE; 202 with the queued message
+POST   /api/invoices/batch-email                 // SEND_INVOICE; { batchKey, invoiceIds }
+GET    /api/invoices/batch-email/:batchKey       // SEND_INVOICE
+POST   /api/invoices/batch-send                  // unchanged address, now the manual stamp only; passes the actor
+// PATCH / POST /api/billing-profiles take billingEmail (one address, stored lower-cased; null clears)
+
+// server/jobs/outbox-worker.ts: handler `email:send_message` -> runSendEmailJob(payload, attempts >= OUTBOX_MAX_ATTEMPTS)
+// server/integrations/outbox/index.ts: OutboxPort += "email"
+// server/email-bootstrap.ts (new): the three tables. server/billing-profile-bootstrap.ts: billing_profiles.billing_email
+
+// client
+// components/invoice-send-control.tsx (new)       InvoiceSendControl({ invoice }) - the header's Send button, its dialog, the state mark;
+//                                                 EmailMessageLine({ message, showInvoice? })
+// components/email-provider-settings-card.tsx (new)  EmailProviderSettingsCard - Settings -> Email
+// components/invoice-detail-dialog.tsx            mounts InvoiceSendControl beside InvoicePayLinkControl
+// components/invoice-document-actions.tsx         Open / Download only; "Mark Sent" removed
+// components/batch-invoice-dialog.tsx             "Email all" + its queued / sent / failed / skipped block
+// components/invoice-on-finalize-prompt.tsx       names the recipient; "Generate & Send" emails through batch-email; the prompt state gains locationId
+// pages/customer-detail.tsx                       "Billing Email" on the billing profile form
+// pages/settings.tsx                              the Email card after Payments; the Invoicing on Finalization wording
+```
+
+Behavior. **The account.** One row per org and provider. The API key and the webhook signing secret are write-only, encrypted under
+`PAYMENT_CREDENTIALS_KEY` (503 `PAYMENT_CREDENTIALS_KEY_MISSING` without it), fingerprinted for the audit row; a Save with no key
+keeps the stored one, a first save or a save after a disconnect needs one. From address required and stored lower-cased; Reply-To
+and the test redirect optional. A disconnect clears the secrets and keeps the row inactive. **Who gets it.**
+`resolveInvoiceEmailRecipientTx` reads the CURRENT billing profile (not the invoice's snapshot - an address corrected today is where
+today's message goes): its billing email; else the primary contact of the location it bills; else the customer's email; else none.
+**Sending.** `POST /api/invoices/:id/email` validates the addresses (at most 10 across To and CC), refuses a draft or a voided
+invoice and an org with no provider, writes the message `QUEUED` with one outbox job in one transaction and answers 202. The request
+key makes a double click one message; the same key for another invoice is 409. **The worker** renders or reads the stored PDF,
+mints the pay link when asked and possible (in the sender's name - `pay_link_created` on History as from "Pay link"), builds the
+template, and calls the port with the request key `email-<message id>`. **Accepted:** the message is `SENT`, the vendor's id is
+written to `email_provider_messages`, the invoice is stamped Sent if it was not, and History gets `invoice_emailed` signed by the
+sender - all in one transaction. **Refused:** the message is `FAILED` with the vendor's reason, nothing is stamped, History gets
+`invoice_email_failed` signed System naming who asked. **Thrown:** the job is retried (30 s, 2 min, 4.5 min, 8 min); the link it
+minted is kept ENCRYPTED on the message row so the retry sends the same body and mints no second link, and cleared when the message
+is sent or fails; on the fifth attempt the message is given its `FAILED` answer. **The batch** (`enqueueBatchEmail`) takes invoice
+ids only, resolves each address on the server, skips and names a draft, a void, an unknown id and an invoice with no address, and
+is idempotent on its batch key. **The webhook** moves a message forward with one conditional UPDATE - SENT to DELIVERED; SENT or
+DELIVERED to BOUNCED / COMPLAINED; SENT to FAILED - so a redelivery changes nothing; delivered writes no History row, the other three
+do. **The test redirect** replaces To and CC with the one address, prefixes the subject "[Test redirect]" and says in the body who
+the message was for; the log keeps both. **The manual stamp** survives as "Mark as sent without emailing" in the Send dialog and now
+writes `invoice_marked_sent`.
+
+Verified on a copy of the dev database with the FAKE email provider and the fake payment provider (second dev machine, PowerShell):
+`npm run check` clean; boot 1 printed `added column billing_profiles.billing_email` and `created table email_provider_accounts` /
+`email_messages` / `email_provider_messages`; boot 2 printed only the serving line and all 62 table counts were unchanged by name; a
+133-assertion API smoke test as all four roles (the gates; the account's refusals writing nothing; the key encrypted and never
+answered; a message with the stored PDF byte for byte, the pay link - which opens the pay page -, a CC and a note; the request key;
+a second send without a link, the stamp not moving; a paid invoice; the recipient rule at each of its four steps; an invoice with
+no address in the batch and then sent to a typed one; a vendor refusal; a failed request retried and accepted with ONE link; the
+retries running out; the batch with a voided and an unknown invoice, and its repeat; the webhook - bad signature, unknown account,
+delivered, duplicate, bounced, complained, failed, ignored, unmatched, no secret; the test redirect; the manual stamp; disconnect;
+no vendor id, key, secret or pay link in any answer, audit row, outbox row or log) and a Vite 200 on every touched client module.
+**Not rendered in a browser** (the Send dialog, the Email card, the batch block, the finalize prompt, the billing email field) and
+**no message ever reached a real mailbox**: the Resend adapter (`providers/resend.ts` - the request, the error mapping, the Svix
+signature check) was written from Resend's documentation and has never been run against Resend.
+
+Beyond the numbered decisions, for the owner to accept or change (B1-B12): **B1** the pay link of a message waiting to be retried
+is kept encrypted on its `email_messages` row until the message is sent or fails (decision 4b said "never stored": it is never
+stored in the clear, in the outbox or after the send). **B2** a refused or exhausted message that had already minted its pay link
+leaves that link live - nobody received it; Revoke on the invoice withdraws it. **B3** the vendor's "marked as spam" report is its
+own state and History row (`invoice_email_complained`, "Invoice email marked as spam") beside the four of decision 10a, and Resend's
+`email.failed` event is handled as a failure. **B4** webhook deliveries are not recorded in a table of their own (payments has
+`payment_provider_events`); the message's state is the record, and a redelivery is answered "duplicate". **B5** a redirected message
+has "[Test redirect]" in its subject and a line in its body naming the real recipients. **B6** at most 10 addresses across To and
+CC, a 2,000-character note, 500 invoices per batch. **B7** the default recipient is read from the CURRENT billing profile, not the
+invoice's frozen snapshot. **B8** `GET /api/email-messages` and the recipient read are `SEND_INVOICE`; `GET /api/email-provider` is
+open like the payment provider's (it shows the From address and whether the redirect is on to every role, never a secret). **B9**
+"Generate & Send" is DISABLED, with the reason, when there is no address or no provider (the decision said "generates only and says
+so" - Generate beside it does that). **B10** "Email all" is disabled with a reason when no provider is connected, and after it ran
+once for that batch. **B11** a message still queued when the provider is disconnected fails with "no email provider is connected".
+**B12** emailing an invoice mints its pay link in the sender's name, so History shows "Pay link created" beside "Invoice emailed".
+
+Known limits, on purpose: nothing retries a bounce or a failure - the office sends again; the invoice email's wording is fixed
+(C6.3d); statements, service reports, receipts and refund notices are not emailed (C6.3b, C6.3c); the nightly billing run's
+invoices are emailed one by one (C6.3d); a vendor webhook cannot reach `localhost`, so on a dev machine a real message stops at
+Sent; a bounce is not shown on the Invoices list, only in the invoice's Send control and on the Email card; PestFlow keeps no
+suppression list - Resend refuses an address it has suppressed and that refusal is the message's failure. Docs versus code, left as
+found: `server/seed.ts` :67-70 ("Recurring auto-charge to a saved card.", "Emailed invoice, due within 30 days." - template
+descriptions; no template emails anything), V1 §1.4 (`payments.accountId` / `serviceRecordId` / `providerPaymentId`). The older
+finding stands: an invoice that is PAID with no application behind it (INV-002 and INV-000015 at location 687b485c) is paid on the
+ledger and owed on a statement.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -5761,3 +5921,46 @@ recommendation each, before any code; his answer: "Agreed. Continue"):
 | 7d | History: "Payment partially refunded"; "Payment refunded" for the one that leaves nothing | **Yes** |
 | 7e | A live pay link of a reopened invoice offers the form for the new balance (a refund does not revoke links) | **Leave it** |
 | 8 | Receipt / notice: nothing from PestFlow until C6.3; Stripe's own refund email is the dashboard's setting (noted in `DEV_NOTES.md`, to confirm) | **Nothing in code** |
+
+**Owner's decisions of 2026-12-11 for Pass 46** (the start of Pass 46, C6.3 email delivery - asked as numbered decisions with a
+recommendation each, before any code; his answer: "agree with all", and on Pass 45's open items "B3. agreed" and "B9. agreed"):
+
+| # | Decision | Answer |
+|---|---|---|
+| 0 | Build C6.3 now, cut to the port, the Settings card, "Send to customer" for an invoice, the batch and the log; statements, service reports and receipts become later rows | **Yes** |
+| 1a | The vendor: Resend first (one HTTPS call, attachments, a request key against double sends, test addresses), called with `fetch` - no new dependency; not SES (an AWS account and a sandbox exit) or SMTP (no bounces reported) | **Resend** |
+| 1b | The port: `send(message)` answering accepted or refused, and `handleWebhook(rawBody, headers)` answering delivered / bounced / complained | **Both** |
+| 1c | A bounce webhook this pass, `POST /webhooks/email/:accountId`, signature verified; optional to connect | **Yes** |
+| 1d | The key on a Settings → Email card shaped like Payments, its own table, encrypted, shown as a fingerprint, `MANAGE_SETTINGS` | **Yes** |
+| 1e | Reuse `PAYMENT_CREDENTIALS_KEY` rather than add a second env key | **Reuse** |
+| 2a | From: a From name (the org's name by default) and a required From address on a domain verified at the vendor; not defaulted from the Remit To email | **Yes** |
+| 2b | Reply-To: the Remit To email, with an optional override on the card | **Yes** |
+| 2c | The owner's setup, in order: the Resend account; add a domain (a subdomain); the DNS records it lists; verify; an API key with sending access; paste the key and the From address; for bounces a webhook and its signing secret | **Noted** (`DEV_NOTES.md`) |
+| 2d | PestFlow does not check the domain's verification; the vendor's refusal is shown as the failure reason | **Yes** |
+| 3a | Add `billing_profiles.billing_email` (nullable) on the profile form | **Add it** |
+| 3b | The default address follows the Bill To rule: the profile's billing email; else the primary contact of the location whose profile it is; else the customer's email; never the service location's contact when the account pays | **Yes** |
+| 3c | At send time To is prefilled, editable, takes several addresses; edits are for that message only | **Yes** |
+| 3d | A CC field, empty by default; no BCC and no "copy the office on everything" setting this pass | **CC only** |
+| 3e | No address: a single send opens with To empty; the batch skips and lists the invoice | **Yes** |
+| 4a | The stored, pinned PDF is always attached | **Yes** |
+| 4b | The pay link in the body, a new link per message, a checked "Include a pay link" box; left out with the reason when it cannot be made; minted when the message is sent and never stored in the outbox or the log | **Yes** (as built the link is kept ENCRYPTED on the message row while a retry is pending: "Shipped in Pass 46", B1) |
+| 4c | A fixed template, plain text and simple HTML, no logo image; editing it in Settings is a later row | **Fixed** |
+| 4d | An optional "Add a note" box, one paragraph above the template text | **Yes** |
+| 5a | **Send** in the modal's header beside Pay link; the footer's "Mark Sent" removed; the dialog lists what was sent and holds "Mark as sent without emailing" | **Yes** |
+| 5b | An email stamps `sentAt` when the vendor accepts it, not when queued; a later send does not move the date ("Send again"); a bounce does not remove the stamp, it shows "Bounced" beside it | **Yes** |
+| 6a | "Send All" becomes "Email all": one message per invoice to its default address with the pay link; the result lists queued, sent, failed and "no address" (skipped, not stamped, each a link to open) | **Yes** |
+| 6b | "Generate & Send" on finalize emails the default address, named in the prompt before the click; with no address it generates only and says so | **Yes** (as built the button is disabled with the reason and Generate beside it is the "generates only": B9) |
+| 6c | The nightly billing run's invoices are emailed by nothing automatic; an "Email unsent invoices" door on the Invoices screen is a later row | **Later** (C6.3d) |
+| 7 | Statements and service reports by email | **Later** (C6.3b) |
+| 8a | Every message through `outbox_events`, single sends included; the dialog answers "Queued"; a network error or a vendor 5xx / 429 retries on the existing schedule (5 attempts); a vendor refusal is final | **Yes** |
+| 8b | A new `email_messages` table as the log (about what, To / CC, subject, who, when, the state, the reason); the vendor's message id in its own provider-side table; the body not stored | **Yes** |
+| 8c | What the office sees: per invoice the list in the Send dialog and a "Bounced" / "Failed" mark by the Sent stamp; org-wide a recent-messages list on the Email card with a failed-only filter; no new screen | **Both** |
+| 9 | Receipts and refund notices: not this pass, nothing set in code for Stripe's own emails; PestFlow's own when it comes, so cash and check get one too | **Later** (C6.3c) |
+| 10a | History on the invoice: "Invoice emailed" (To / CC, pay link yes / no, the sender), "Invoice email failed" and "Invoice email bounced" (System), "Invoice marked sent" for the manual stamp | **Yes, all four** (a fifth, "Invoice email marked as spam", was added: B3) |
+| 10b | Addresses appear in History | **Yes** |
+| 10c | `SEND_INVOICE` to send, `MANAGE_SETTINGS` for the card; no new permission | **Yes** |
+| 11a | A fake email provider behind the same port, accepted only under `EMAIL_PROVIDER_FAKE_ALLOWED=1` and never in production; the recipient address picks its outcome | **Yes** |
+| 11b | The owner's hands-on test: Resend's test addresses; a bounce webhook cannot reach `localhost` without a tunnel | **Noted** (`DEV_NOTES.md`) |
+| 11c | A safety switch on the Email card, "send every message to this address instead", with a "Test redirect on" badge | **Yes** |
+| Pass 45 B3 | A refund the provider refused is kept in `payment_refunds` and shown nowhere | **Agreed** |
+| Pass 45 B9 | A refund that fails late is logged only if the webhook also subscribes to `refund.failed` / `charge.refund.updated` | **Agreed** |

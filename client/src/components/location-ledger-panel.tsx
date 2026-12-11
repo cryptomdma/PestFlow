@@ -730,7 +730,7 @@ export function LocationLedgerPanel({
                     {statement.locationId === null ? <Badge variant="secondary" className="text-xs">All locations</Badge> : null}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Generated {formatDate(statement.generatedAt)}{statement.generatedByLabel ? ` by ${statement.generatedByLabel}` : ""} - stored; there is no email delivery yet
+                    Generated {formatDate(statement.generatedAt)}{statement.generatedByLabel ? ` by ${statement.generatedByLabel}` : ""} - stored; statements are not emailed yet
                   </p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">

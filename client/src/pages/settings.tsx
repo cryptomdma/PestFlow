@@ -55,6 +55,7 @@ import { AGREEMENT_UNITS, AGREEMENT_UNIT_LABELS, SCHEDULING_MODES, SCHEDULING_MO
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { AuditLogEntryCard, type AuditLogEntry } from "@/components/audit-log-entry-card";
 import { PaymentProviderSettingsCard } from "@/components/payment-provider-settings-card";
+import { EmailProviderSettingsCard } from "@/components/email-provider-settings-card";
 import { describeAppSettingKey } from "@shared/app-settings";
 import { describeInvoiceTerms } from "@shared/invoice-detail";
 import { isOnList, matchListEntry } from "@shared/material-lists";
@@ -2600,6 +2601,9 @@ export default function Settings() {
           the read never carries a secret. Beside the billing cards it serves. */}
       <PaymentProviderSettingsCard canManageSettings={canManageSettings} settingsManagers={settingsManagers} />
 
+      {/* Pass 46 (C6.3): the email provider account, the sender and the message log. */}
+      <EmailProviderSettingsCard canManageSettings={canManageSettings} settingsManagers={settingsManagers} />
+
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><CalendarClock className="h-4 w-4" /> Billing Plans</CardTitle>
@@ -2755,7 +2759,7 @@ export default function Settings() {
           </div>
           <p className="text-xs text-muted-foreground">{describeInvoiceOnFinalizeMode(invoiceOnFinalizeMode).description}</p>
           <p className="text-xs text-muted-foreground">
-            Visit invoices only. Agreements billed on a schedule are invoiced by the nightly billing run regardless, and their services appear on the visit invoice at $0. "Send" marks the invoice sent - there is no email delivery yet.
+            Visit invoices only. Agreements billed on a schedule are invoiced by the nightly billing run regardless, and their services appear on the visit invoice at $0. "Generate &amp; Send" emails the invoice, with its PDF and a pay link, to the address on file for the visit's Bill To (Email, above); it is marked Sent when the email provider accepts it.
           </p>
           {!canManageSettings ? <p className="text-xs text-muted-foreground">Only {settingsManagers} can change this setting (Manage Settings).</p> : null}
         </CardContent>
@@ -2785,7 +2789,7 @@ export default function Settings() {
             The service report is the customer-facing summary of a posted ticket - technician and license, service date, target pests, materials, notes, recommendations and a signature line - opened from Service Ticket Review and the location's Services tab. When this is on, a visit invoice's PDF ends with the report of each ticket on the visit. An invoice with no visit (an agreement billed on a schedule, a fee or adjustment) appends nothing. Both documents stay separately openable.
           </p>
           <p className="text-xs text-muted-foreground">
-            An invoice PDF is rendered once, on its first Open, Download or Mark Sent, and keeps what it rendered: changing this affects invoice PDFs rendered from now on, not those already produced.
+            An invoice PDF is rendered once, on its first Open, Download, pay link, email or manual Sent stamp, and keeps what it rendered: changing this affects invoice PDFs rendered from now on, not those already produced.
           </p>
           {!canManageSettings ? <p className="text-xs text-muted-foreground">Only {settingsManagers} can change this setting (Manage Settings).</p> : null}
         </CardContent>

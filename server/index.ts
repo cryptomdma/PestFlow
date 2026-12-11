@@ -21,6 +21,7 @@ import { startOutboxWorker } from "./jobs/outbox-worker";
 import { bootstrapBillingProfiles } from "./billing-profile-bootstrap";
 import { bootstrapPaymentMethods } from "./payment-methods-bootstrap";
 import { bootstrapAccessTokens } from "./access-tokens-bootstrap";
+import { bootstrapEmail } from "./email-bootstrap";
 import { backfillExpectedServiceCounts } from "./production-value-backfill";
 import { bootstrapInvoices } from "./invoice-bootstrap";
 import { bootstrapPayments } from "./payments-bootstrap";
@@ -153,10 +154,14 @@ app.use((req, res, next) => {
   // Pass 44 (C6.2d): access_tokens - the pay link's hashed tokens. After the
   // invoices it references; warns when APP_BASE_URL is missing.
   await bootstrapAccessTokens().catch((e) => console.error("Access tokens bootstrap error:", e));
+  // Pass 46 (C6.3): the email provider account, the message log and the
+  // vendor's message ids - after the invoices and documents they reference.
+  await bootstrapEmail().catch((e) => console.error("Email bootstrap error:", e));
   await bootstrapCanonicalNotes().catch((e) => console.error("Note bootstrap error:", e));
   scheduleBillingRun();
   // Pass 42 (C6.2b): the outbox worker - drains outbox_events (the batch card
-  // charge's jobs) every few seconds; silent unless an event fails for good.
+  // charge's jobs and, since Pass 46, each email message's send) every few
+  // seconds; silent unless an event fails for good.
   startOutboxWorker();
   await registerRoutes(httpServer, app);
 

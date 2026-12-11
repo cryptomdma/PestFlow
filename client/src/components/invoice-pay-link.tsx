@@ -15,8 +15,9 @@ import { Link2 } from "lucide-react";
 // when, Revoke. Each Copy asks the server for a NEW link - the token is
 // stored only hashed, so no link can be shown twice - and earlier links keep
 // working until they expire; Revoke withdraws every live link of the
-// invoice. PestFlow emails nothing: the office pastes the link where it
-// likes (email delivery is C6.3). Copying does not mark the invoice Sent.
+// invoice. A copied link is pasted by the office where it likes; to EMAIL
+// the invoice with a link, Send (beside this control, Pass 46 - C6.3) mints
+// its own. Copying does not mark the invoice Sent.
 // The caller renders this only for a role holding SEND_INVOICE on an issued
 // invoice.
 
@@ -99,7 +100,7 @@ export function InvoicePayLinkControl({ invoiceId }: { invoiceId: string }) {
           <p className="font-medium">Pay this invoice online</p>
           <p className="text-xs text-muted-foreground">
             A link to a page where the customer sees this invoice and pays what is left of it by card. Each copy is a new link, good for {PAY_LINK_TTL_DAYS} days; links
-            already sent keep working. PestFlow does not email it - paste it into your own message.
+            already sent keep working. Copy pastes into your own message; to email the invoice with a link, use Send.
           </p>
         </div>
         <p className="text-xs" data-testid="text-invoice-pay-link-status">

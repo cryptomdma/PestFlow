@@ -135,12 +135,14 @@ interface BillingProfileFormState {
   invoiceTerms: string;
   billingName: string;
   billingAddress: string;
+  /** Pass 46 (C6.3): where this profile's invoices are emailed; "" = the billed location's primary contact. */
+  billingEmail: string;
   defaultPaymentMethodId: string;
   /** Pass 42 (C6.2b; B19): the standing instruction to charge this profile's card for its invoices - offered by the batch charge prompt, never charged without that confirmation. */
   autoChargeOnFile: boolean;
 }
 
-const EMPTY_BILLING_PROFILE_FORM: BillingProfileFormState = { label: "", billingType: "invoice_terms", invoiceTerms: "", billingName: "", billingAddress: "", defaultPaymentMethodId: "", autoChargeOnFile: false };
+const EMPTY_BILLING_PROFILE_FORM: BillingProfileFormState = { label: "", billingType: "invoice_terms", invoiceTerms: "", billingName: "", billingAddress: "", billingEmail: "", defaultPaymentMethodId: "", autoChargeOnFile: false };
 
 function billingProfileFormFrom(profile: BillingProfile | null | undefined): BillingProfileFormState {
   if (!profile) return EMPTY_BILLING_PROFILE_FORM;
@@ -150,6 +152,7 @@ function billingProfileFormFrom(profile: BillingProfile | null | undefined): Bil
     invoiceTerms: profile.invoiceTerms ?? "",
     billingName: profile.billingName ?? "",
     billingAddress: profile.billingAddress ?? "",
+    billingEmail: profile.billingEmail ?? "",
     defaultPaymentMethodId: profile.defaultPaymentMethodId ?? "",
     autoChargeOnFile: profile.autoChargeOnFile === true,
   };
@@ -164,6 +167,7 @@ function billingProfileFormFromTemplate(template: BillingProfileTemplate | null 
     invoiceTerms: template.billingType === "invoice_terms" ? template.defaultInvoiceTerms ?? "" : "",
     billingName: "",
     billingAddress: "",
+    billingEmail: "",
     defaultPaymentMethodId: "",
     autoChargeOnFile: false,
   };
@@ -192,6 +196,7 @@ function billingProfilePayload(form: BillingProfileFormState) {
     invoiceTerms: form.billingType === "invoice_terms" && form.invoiceTerms ? form.invoiceTerms : null,
     billingName: form.billingName.trim() || null,
     billingAddress: form.billingAddress.trim() || null,
+    billingEmail: form.billingEmail.trim().toLowerCase() || null,
     defaultPaymentMethodId: form.defaultPaymentMethodId || null,
     autoChargeOnFile: form.autoChargeOnFile,
   };
@@ -204,6 +209,7 @@ function billingProfileFormChanged(form: BillingProfileFormState, profile: Billi
     || (next.invoiceTerms ?? null) !== (profile.invoiceTerms ?? null)
     || (next.billingName ?? null) !== (profile.billingName ?? null)
     || (next.billingAddress ?? null) !== (profile.billingAddress ?? null)
+    || (next.billingEmail ?? null) !== (profile.billingEmail ?? null)
     || (next.defaultPaymentMethodId ?? null) !== (profile.defaultPaymentMethodId ?? null)
     || next.autoChargeOnFile !== (profile.autoChargeOnFile === true);
 }
@@ -271,6 +277,11 @@ function BillingProfileFields({
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-billing-address`}>Billing Address</Label>
         <Textarea id={`${idPrefix}-billing-address`} data-testid={`input-${idPrefix}-billing-address`} rows={2} placeholder="The Bill To address; blank uses the primary location's (an override's own location for an override)" value={form.billingAddress} onChange={(e) => onChange({ ...form, billingAddress: e.target.value })} />
+      </div>
+      {/* Pass 46 (C6.3): where this profile's invoices are emailed. Blank = the primary contact of the location the profile bills, then the customer's email. */}
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-billing-email`}>Billing Email</Label>
+        <Input id={`${idPrefix}-billing-email`} type="email" data-testid={`input-${idPrefix}-billing-email`} placeholder="Where invoices are emailed; blank uses the primary contact's email" value={form.billingEmail} onChange={(e) => onChange({ ...form, billingEmail: e.target.value })} />
       </div>
       {paymentMethods && paymentMethods.some((method) => method.status === "active") && (
         <PaymentMethodSelect value={form.defaultPaymentMethodId} onChange={(next) => onChange({ ...form, defaultPaymentMethodId: next })} methods={paymentMethods} idPrefix={idPrefix} />

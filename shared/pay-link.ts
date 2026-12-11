@@ -7,8 +7,9 @@
 // issued invoice and uses "Pay link" in the modal's header (SEND_INVOICE):
 // each Copy mints a NEW link, good for 30 days from its own creation; earlier
 // links keep working until they expire; Revoke withdraws every live link of
-// the invoice. PestFlow emails nothing - the office pastes the link wherever
-// it likes (email delivery is C6.3).
+// the invoice. A copied link is the office's to paste wherever it likes;
+// since Pass 46 (C6.3) the invoice's Send dialog emails the invoice with a
+// link of its own (minted the same way, one per message).
 //
 // The link is `<APP_BASE_URL>/pay/<token>`. The token is 32 random bytes; only
 // its SHA-256 is stored (access_tokens), so a link can be shown once, when it

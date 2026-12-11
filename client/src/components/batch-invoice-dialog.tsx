@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,6 +20,7 @@ import {
   type BatchInvoicePreviewTicket,
   batchChargeKey,
 } from "@shared/batch-invoice";
+import type { BatchEmailEnqueueResult, BatchEmailProgress, EmailProviderAccountSummary } from "@shared/email";
 import type { Customer, Location, ServiceType, Technician } from "@shared/schema";
 import { CreditCard, FileStack, Send } from "lucide-react";
 import { BatchChargeDialog, useAutoChargeCandidates } from "@/components/batch-charge-dialog";
@@ -33,8 +34,9 @@ import { BatchChargeDialog, useAutoChargeCandidates } from "@/components/batch-c
 // will carry (Pass 11d's line, which the old preview left silent); this
 // dialog groups the answer by technician, then service date, then visit - a
 // "route" being a technician on a day - and adds. Generate issues one
-// invoice per visit; every result row opens the invoice modal; Send All
-// stamps them sent (still the sentAt stamp plus the pinned PDF, no delivery).
+// invoice per visit; every result row opens the invoice modal; Email all
+// (Pass 46, C6.3 - it was "Send All", a stamp) emails each one to its
+// address on file and lists the ones it could not.
 
 function formatDateInputValue(date: Date) {
   const year = date.getFullYear();
@@ -143,16 +145,38 @@ export function BatchInvoiceDialog({
     onError: (error: Error) => toast({ title: "Batch invoicing failed", description: getApiErrorMessage(error), variant: "destructive" }),
   });
 
+  // Pass 46 (C6.3, decision 6a): "Email all" - one message per generated
+  // invoice to its default address (the billing profile's billing email, the
+  // billed location's primary contact, the customer's email), with the PDF
+  // and a pay link. The server answers at once with what it queued and what
+  // it skipped for want of an address; the worker sends, and this dialog
+  // polls the batch until every message has an answer.
+  const { data: emailProvider } = useQuery<EmailProviderAccountSummary>({ queryKey: ["/api/email-provider"], enabled: open && canSendInvoice });
+  const [emailBatch, setEmailBatch] = useState<BatchEmailEnqueueResult | null>(null);
+  const { data: emailProgress } = useQuery<BatchEmailProgress>({
+    queryKey: ["/api/invoices/batch-email", emailBatch?.batchKey],
+    enabled: !!emailBatch && emailBatch.queued > 0,
+    refetchInterval: (query) => (query.state.data?.finished ? false : 2000),
+  });
+  const emailFinished = emailProgress?.finished === true;
+  useEffect(() => {
+    // The messages that went out stamped their invoices Sent.
+    if (emailFinished) invalidateInvoiceViews();
+  }, [emailFinished]);
+
   const sendMutation = useMutation({
     mutationFn: async (invoiceIds: string[]) => {
-      const response = await apiRequest("POST", "/api/invoices/batch-send", { invoiceIds });
-      return (await response.json()) as unknown[];
+      const response = await apiRequest("POST", "/api/invoices/batch-email", { batchKey: crypto.randomUUID(), invoiceIds });
+      return (await response.json()) as BatchEmailEnqueueResult;
     },
-    onSuccess: (sent) => {
-      toast({ title: "Invoices marked sent", description: `${pluralize(sent.length, "invoice")} stamped as sent and their PDFs pinned. There is no delivery yet - open or download each PDF to deliver it.` });
-      invalidateInvoiceViews();
+    onSuccess: (queued) => {
+      setEmailBatch(queued);
+      toast({
+        title: queued.queued ? `${pluralize(queued.queued, "invoice")} queued for email` : "No invoice was emailed",
+        description: queued.skipped.length ? `${pluralize(queued.skipped.length, "invoice")} skipped - listed below.` : "Each is marked Sent once the email provider accepts it.",
+      });
     },
-    onError: (error: Error) => toast({ title: "Unable to send invoices", description: getApiErrorMessage(error), variant: "destructive" }),
+    onError: (error: Error) => toast({ title: "Unable to email the invoices", description: getApiErrorMessage(error), variant: "destructive" }),
   });
 
   const close = (next: boolean) => {
@@ -161,6 +185,7 @@ export function BatchInvoiceDialog({
     if (!next) {
       setResult(null);
       setPreviewAtGenerate(null);
+      setEmailBatch(null);
     }
   };
 
@@ -374,13 +399,50 @@ export function BatchInvoiceDialog({
                 <Button
                   type="button"
                   onClick={() => sendMutation.mutate(result.invoiced.map((item) => item.invoiceId))}
-                  disabled={sendMutation.isPending}
+                  disabled={sendMutation.isPending || !!emailBatch || !emailProvider?.configured}
+                  title={
+                    emailProvider && !emailProvider.configured
+                      ? "No email provider is connected - connect one under Settings -> Email. An invoice can still be marked sent from its Send dialog."
+                      : "Emails each invoice, with its PDF and a pay link, to the address on file. An invoice with no address is skipped and listed."
+                  }
                   data-testid="button-batch-send-all"
                 >
-                  <Send className="mr-1 h-4 w-4" /> {sendMutation.isPending ? "Sending..." : "Send All"}
+                  <Send className="mr-1 h-4 w-4" /> {sendMutation.isPending ? "Queuing..." : emailBatch ? "Emailed" : "Email all"}
                 </Button>
               ) : null}
             </div>
+            {emailBatch ? (
+              <div className="space-y-1.5" data-testid="block-batch-email">
+                <div className="rounded-md border bg-muted/20 p-3 text-sm" data-testid="text-batch-email-summary">
+                  <span className="font-medium">{pluralize(emailBatch.queued, "invoice")}</span> queued for email
+                  {emailProgress ? <> - {emailProgress.sent} sent, {emailProgress.failed} failed{emailProgress.finished ? "" : `, ${emailProgress.total - emailProgress.done} still sending`}</> : null}
+                  {emailBatch.skipped.length ? <> - {emailBatch.skipped.length} skipped</> : null}
+                </div>
+                {(emailProgress?.items ?? []).filter((item) => item.state === "failed").map((item) => (
+                  <button
+                    key={item.messageId}
+                    type="button"
+                    onClick={() => item.invoiceId && onOpenInvoice(item.invoiceId)}
+                    className="block w-full rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-left text-xs hover:bg-destructive/10"
+                    data-testid={`button-batch-email-failed-${item.invoiceId}`}
+                  >
+                    <span className="font-medium">{item.invoiceNumber}</span> to {item.to.join(", ")}: {item.message ?? "The email failed"}
+                  </button>
+                ))}
+                {emailBatch.skipped.map((item) => (
+                  <button
+                    key={item.invoiceId}
+                    type="button"
+                    onClick={() => onOpenInvoice(item.invoiceId)}
+                    className="block w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-left text-xs text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                    data-testid={`button-batch-email-skipped-${item.invoiceId}`}
+                  >
+                    <span className="font-medium">{item.invoiceNumber ?? "Invoice"}</span>
+                    {item.customerName ? ` - ${item.customerName}` : ""}: not emailed. {item.reason}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         )}
         {canChargeCard && result ? (
