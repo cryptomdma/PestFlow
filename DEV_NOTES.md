@@ -71,8 +71,8 @@ empty database as above; to check an existing one, compare
   authenticate" (recorded Failed, nothing charged; 4000 0025 0000 3155 will NOT show it - once saved through a
   SetupIntent it charges without a prompt). Check the numbers against Stripe's testing page if one behaves
   differently. An approved charge shows in the Stripe dashboard under Payments with the description "Invoice
-  INV-...". Refund it from the location's ledger (Payments and credits → Refund, after releasing it from the
-  invoice); the refund appears in the dashboard too.
+  INV-...". Refund it from the location's ledger (Payments and credits → Refund - since Pass 45 with an
+  amount and without releasing it first; see "Partial refunds" below); the refund appears in the dashboard too.
 - **The webhook (Pass 41).** Settings → Payments prints the endpoint address
   (`<site>/webhooks/payments/<provider account id>`) and the three events to select. Stripe cannot reach
   `localhost`: on a dev machine run the Stripe CLI, `stripe listen --forward-to
@@ -145,6 +145,41 @@ empty database as above; to check an existing one, compare
   digits: ..05 declined, ..55 3-D Secure left open, ..77 a bank debit still processing, ..33 never attempted,
   ..99 the request fails, anything else approved (the Pass 43 smoke test drives the two routes and the webhook
   with it; the browser dialog has no form for the fake provider and says so).
+- **Partial refunds (Pass 45).** Restart the server first - the boot adds `payment_refunds`,
+  `payments.refunded_cents` and `payment_provider_refunds` (three lines, once). As a manager or admin, open a
+  customer → the location's Invoices tab → "Payments and credits": every confirmed or captured payment with
+  anything left has **Refund**. With a test account connected, pay an invoice by card (Charge card on file, or
+  a pay link) and click Refund on that payment: the dialog opens at the whole amount - change it to part, e.g.
+  $20.00 of $100.00. Because the money is applied, the dialog says which invoice it is taken from and what
+  that invoice will owe again; type a reason and confirm. Expect: the row reads "$100.00 - $20.00 refunded"
+  with a "Partially refunded" label and a line for the refund; the invoice is open again for $20.00 with a
+  released $100.00 application and a new $80.00 one; History on the payment says "Payment partially
+  refunded"; the Stripe dashboard shows a $20.00 refund on the payment. Refund again (any number of times),
+  then the rest: the payment becomes Refunded. One cent more than what is left is refused. A check or cash
+  payment refunds the same way once confirmed - a record only, nothing goes to Stripe. A payment on two
+  invoices asks which to take it from.
+- **A refund made in the Stripe dashboard** (needs the webhook - `stripe listen` forwarding as above, with
+  `charge.refunded` among the events): refund PART of a test payment in the dashboard. Expect the same result
+  as above, signed "System" with the reason "Refunded at the payment provider"; the money is taken from the
+  payment's unapplied part first, then from its newest application (which reopens that invoice for the
+  refunded amount). `SELECT event_type, outcome, note FROM payment_provider_events ORDER BY received_at DESC`
+  shows each delivery: `refunded` with what is left, or `ignored` when the event only repeats a refund
+  PestFlow itself sent. To see a refusal, refund more in the dashboard than PestFlow still shows, then try the
+  remainder from PestFlow - Stripe refuses and the dialog shows its reason; the attempt stays in
+  `payment_refunds` as FAILED and is shown nowhere else.
+- **What Stripe does on a refund (from memory - confirm in your test, none of it is in PestFlow's code).**
+  PestFlow sends the customer nothing (C6.3). Stripe emails a refund notice only if Settings → Business →
+  Customer emails → "Refunds" is on AND the payment's Stripe Customer has an email (set when the account's
+  first card was added; a pay-link or keyed-card payment's customer may have none). The money usually reaches
+  the card in 5-10 business days. Stripe keeps the original processing fee. A refund that fails AFTER it
+  looked done (rare for cards - a closed account) is not reversed by PestFlow, and is not even logged unless
+  the webhook endpoint also subscribes to `refund.failed` / `charge.refund.updated` (Settings lists three
+  events; these are not among them).
+- The fake provider's refund is decided by the REFUND amount's last two digits: ..05 the bank refuses
+  (failed), ..77 pending at the provider (counted at once), ..99 the request fails, anything else succeeds; it
+  keeps a refunded total per charge and refuses a refund past it. Its `charge.refunded` body is
+  `{ paymentIntentId, amount, amountRefunded, refunded, metadata }` - `amountRefunded` is the RUNNING total
+  (the Pass 45 smoke test in the session's scratchpad drives all of it).
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

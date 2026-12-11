@@ -197,4 +197,55 @@ export async function bootstrapPayments(): Promise<void> {
   if (squared.rowCount) {
     console.log(`[payments-bootstrap] zeroed pending_applied_cents on ${squared.rowCount} VOID invoice(s) voided before the Pass 10 fix`);
   }
+
+  // Pass 45 (PLAN_ROADMAP_V2.md C6.2e): partial refunds. payment_refunds is
+  // one row per refund (append-only); payments.refunded_cents is the stored
+  // sum of a payment's rows that are not FAILED. Both live here because this
+  // bootstrap owns `payments`; the provider's refund id has its own table,
+  // created by payment-methods-bootstrap beside payment_provider_charges.
+  // Each CREATE / ADD prints once and is silent after.
+  const hasTable = await db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'payment_refunds'`);
+  if (!hasTable.rows.length) {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS payment_refunds (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id varchar NOT NULL,
+        payment_id varchar NOT NULL CONSTRAINT payment_refunds_payment_id_payments_id_fk REFERENCES payments(id),
+        amount_cents integer NOT NULL,
+        status text NOT NULL DEFAULT 'PENDING',
+        reason text NOT NULL,
+        refunded_by_user_id varchar,
+        refunded_by_label text,
+        failure_message text,
+        idempotency_key text,
+        release_from_invoice_ids jsonb,
+        created_at timestamp NOT NULL DEFAULT now(),
+        completed_at timestamp
+      )
+    `);
+    console.log("[payments-bootstrap] created table payment_refunds");
+  }
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS payment_refunds_payment_id_idx ON payment_refunds (payment_id)`);
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS payment_refunds_idempotency_uidx ON payment_refunds (org_id, idempotency_key)`);
+
+  const hasColumn = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_name = 'payments' AND column_name = 'refunded_cents'`);
+  if (!hasColumn.rows.length) {
+    await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_cents integer NOT NULL DEFAULT 0`);
+    console.log("[payments-bootstrap] added column payments.refunded_cents");
+  }
+  // A payment refunded WHOLE before this pass (status REFUNDED, no refund
+  // row) gets the one row that says so - its own reason, actor and date -
+  // and its total. The NOT EXISTS guard makes this a one-shot per payment;
+  // it prints only when it writes.
+  const backfilled = await db.execute(sql`
+    INSERT INTO payment_refunds (org_id, payment_id, amount_cents, status, reason, refunded_by_user_id, refunded_by_label, created_at, completed_at)
+    SELECT p.org_id, p.id, p.amount_cents, 'COMPLETED', COALESCE(p.refund_reason, 'Refunded'), p.refunded_by_user_id, p.refunded_by_label,
+           COALESCE(p.refunded_at, now()), COALESCE(p.refunded_at, now())
+    FROM payments p
+    WHERE p.status = 'REFUNDED' AND NOT EXISTS (SELECT 1 FROM payment_refunds r WHERE r.payment_id = p.id)
+  `);
+  if (backfilled.rowCount) {
+    console.log(`[payments-bootstrap] wrote a payment_refunds row for ${backfilled.rowCount} payment(s) refunded whole before Pass 45`);
+  }
+  await db.execute(sql`UPDATE payments SET refunded_cents = amount_cents WHERE status = 'REFUNDED' AND refunded_cents <> amount_cents`);
 }

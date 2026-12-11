@@ -249,8 +249,17 @@ token is stored only hashed, 30 days, revocable) shows the invoice and takes the
 what the invoice can still take; the payment is collected by "Customer (pay link)", CAPTURED and applied to
 that invoice at once (what the invoice can no longer take stays unapplied at the location - D4); and
 Settings → Payments names a provider Payment Method Configuration per form, so what each form offers is
-decided in the provider's dashboard. Still to come: partial refunds (C6.2e), email delivery (C6.3), ACH as a
-designed instrument (C6.4). The Record Payment
+decided in the provider's dashboard. **Landed in Pass 45 (C6.2e, 2026-12-10):** partial refunds - a refund
+is its own append-only row (`payment_refunds`: amount, reason, who, when), any number per payment up to its
+amount; the payment's amount is never edited, `payments.refundedCents` is the stored total, and what the
+payment is still worth (amount less refunds) is what can be applied, what sits on the location's account
+(D4) and what the tiles, the collections report, aging and statements count; the status turns REFUNDED only
+when nothing is left. The office refunds from the payment's row on the location's ledger panel
+(`REFUND_PAYMENT`) - a card through the provider, cash / check / other as a record - and no longer releases
+first: a refund past the unapplied part releases the application the dialog names, whole, and applies back
+what it did not need, so the invoice reopens for exactly the refunded amount (three records, none edited). A
+partial refund made in the provider's dashboard is applied the same way, signed "System", newest application
+first. Still to come: email delivery (C6.3), ACH as a designed instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:
 

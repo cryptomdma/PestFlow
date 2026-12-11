@@ -361,8 +361,8 @@ with no pointer resolves to - `resolveProfilePaymentMethod` in `shared/payment-m
   optional nickname; it is the account's default only when it is the account's first card, and nothing - no
   billing profile, no agreement - is pointed at it. Which payment methods the provider's form offers is decided
   in the provider's dashboard, never in code.
-* Still later: the "pay this invoice" link (C6.2d), partial refunds (C6.2e); ACH is named and never captured
-  as a stored instrument.
+* Built since: the "pay this invoice" link (Pass 44, C6.2d - §13) and partial refunds (Pass 45, C6.2e - §14).
+  ACH is named and never captured as a stored instrument (C6.4).
 
 ---
 
@@ -1558,12 +1558,26 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
 * A **Payment** is money received: an event, recorded once and never edited. Its lifecycle
   (`PENDING` → `CONFIRMED`, or `VOIDED`, or `REFUNDED`) is a stamped transition with who / when / why,
   never a change to the amount. A mistake is a voided payment and a new one.
+* A **refund** is its own record (Pass 45, C6.2e): one `payment_refunds` row per refund - amount, reason,
+  who, when - any number of them, up to the payment's amount. The payment's amount is never edited; what it
+  is **still worth** is its amount less its refunds (`paymentNetCents`), and that, not the amount, is what can
+  be applied, what sits on the Location's account and what a report counts. The status turns `REFUNDED` only
+  when nothing is left; until then the payment keeps its status and "partially refunded" is a label. Only
+  money that counted is refunded (`CONFIRMED` or `CAPTURED`): a card's goes back through the provider, a
+  cash / check / other refund is a record of money returned outside the app. A payment refunded in part is
+  never voided - the rest is refunded.
+* **A refund never leaves more applied than the payment is worth.** It takes the payment's unapplied part
+  first. When it needs more, an application is **released whole and what the refund did not need is applied
+  back to the same Invoice** - a release, a refund and an application, each its own record - so the Invoice
+  reopens for exactly the refunded amount. The office's refund releases only the Invoice(s) its dialog named
+  (a request that needs applied money and names none that covers it is refused); a refund the provider
+  reports releases newest application first, because the money is already gone.
 * A **card** payment (Pass 41, C6.2a) is settled by the payment provider, not by the office: an approved
   charge is `CAPTURED` and **counts at once**, exactly as a confirmed check does (PLAN_BILLING_V1.md §1.4
   "approval / decline is authoritative"); a declined one is `FAILED`, kept as the record of the attempt
   and holding nothing. It is never hand-confirmed and never voided - money a card was charged goes back
-  by a **refund through the provider**, the whole payment, under the ledger's own rule (nothing still
-  applied from it). A charge may be for less than the invoice's balance or for more: what the invoice
+  by a **refund through the provider**, all of it or part of it (Pass 45; before that only the whole
+  payment, and only once nothing was applied from it). A charge may be for less than the invoice's balance or for more: what the invoice
   cannot take stays on the Location's account as unapplied money (owner, 2026-12-03 - paid-in-advance
   customers), as an overpayment by check does.
 * A card is charged **automatically only with a confirmation** (Pass 42, C6.2b; B19). The instruction is
@@ -1572,7 +1586,7 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   one card Payment for what the invoice can still take. Nothing in the nightly billing run or in invoice
   generation charges a card.
 * A card **keyed in for one payment** (Pass 43, C6.2c - "Process card") is the same kind of Payment: settled by
-  the provider, `CAPTURED` at once, never voided or hand-confirmed, refunded whole. It names **no invoice**: it
+  the provider, `CAPTURED` at once, never voided or hand-confirmed, refunded through the provider. It names **no invoice**: it
   lands on the Location's account as unapplied money (optionally designated to an Agreement, as a deposit by
   check is) and the office applies it. Nothing is recorded until the provider has an answer - opening or
   abandoning the dialog writes nothing - and the answer is always read back from the provider, never taken
@@ -1728,12 +1742,17 @@ Money collection or recorded payment event.
   is a fact the provider reports; `ACH` - never a stored instrument, written only when a bank debit the
   provider's dashboard offers is used on "Process card", Pass 43, and then `PENDING` until the provider
   settles it)
-* amountCents
+* amountCents — what was received; never edited, a refund included
+* refundedCents — the stored total of the payment's refunds (Pass 45), recomputed from `payment_refunds` in
+  the transaction that writes one; 0 on a payment never refunded. `paymentNetCents` (amount less refunded,
+  `shared/payments.ts`) is what the payment is still worth
 * status (`PENDING` | `CONFIRMED` | `VOIDED` | `REFUNDED` for the manual instruments; a card payment
   is `PENDING` only until the provider answers, then `CAPTURED` (counts at once) or `FAILED` (holds
-  nothing), and `REFUNDED` once returned to the card; `AUTHORIZED` is named and unused.
+  nothing); `REFUNDED` once NOTHING of it is left - a payment refunded in part keeps `CONFIRMED` /
+  `CAPTURED`; `AUTHORIZED` is named and unused.
   `paymentHoldsValue` = PENDING | CONFIRMED | CAPTURED and `paymentCountsAsPaid` = CONFIRMED | CAPTURED
-  in `shared/payments.ts` are the two predicates every rollup, aging figure and statement reads)
+  in `shared/payments.ts` are the two predicates every rollup, aging figure and statement reads - they say
+  WHETHER a payment counts; `paymentNetCents` says for HOW MUCH)
 * receivedAt — when the money changed hands, entered; createdAt is when it was recorded
 * createdAt
 
@@ -1752,7 +1771,9 @@ Money collection or recorded payment event.
   collection event; a payment the customer made through a pay link has no user and the label
   "Customer (pay link)" (Pass 44)
 * confirmedBy* / confirmedAt, voidedBy* / voidedAt / voidReason, refundedBy* / refundedAt /
-  refundReason — lifecycle stamps
+  refundReason — lifecycle stamps. The four refund stamps are set when the payment becomes `REFUNDED`
+  and are then the LAST refund's; each refund's own reason, actor and date are on its `payment_refunds`
+  row (Pass 45)
 * proofAttachmentId — not built (check photo / cash signature from the historical plan)
 * paymentMethodId nullable — the card on file a `CARD` payment was charged to (Pass 41; PestFlow's own
   id, display fields only behind it); `referenceNumber` holds the card as the office reads it
@@ -1764,17 +1785,36 @@ Money collection or recorded payment event.
   provider could not be reached)
 
 **The provider's ids are not on the Payment.** The row is returned whole by the ledger reads and
-snapshotted whole into the audit log, so the provider's payment id (Stripe's PaymentIntent) and refund
-id live in `payment_provider_charges` (Pass 41), one row per charge attempt beside its Payment, with the
+snapshotted whole into the audit log, so the provider's payment id (Stripe's PaymentIntent) lives in
+`payment_provider_charges` (Pass 41) and each refund's provider id in `payment_provider_refunds` (Pass 45,
+one row beside its `payment_refunds` row). `payment_provider_charges` is one row per charge attempt beside its Payment, with the
 invoice the charge was made for and the client's idempotency key (a repeated request answers the first
 attempt and charges nothing; the key sent to the provider is the Payment's own id). No route, projection
 or audit row reads that table. The provider's **webhook** (`POST /webhooks/payments/:providerAccountId` -
 the one route outside `/api`; its credential is the signature, verified against that account's stored
 signing secret before the body is read) records each delivery once in `payment_provider_events` (unique
 on the provider's event id) in the same transaction as the ledger change it causes, signed "System": a
-charge that settles or fails after the fact, and a **full** refund made at the provider (the payment's
-applications are released and it is marked `REFUNDED`); a partial refund made there is recorded and NOT
-applied - PestFlow refunds whole payments.
+charge that settles or fails after the fact, and a refund made at the provider - **whole or partial**
+since Pass 45 (before it a partial one was recorded and not applied). The event carries the charge's
+running refunded total, so what is new is that total less the refunds PestFlow already holds (a refund
+sent from PestFlow is never counted twice); the difference becomes one `payment_refunds` row signed
+"System" with the reason "Refunded at the payment provider", and the applications follow as the ledger
+rule in §13 says.
+
+**A refund (Pass 45, C6.2e).** `payment_refunds`: id, paymentId, amountCents, status (`PENDING` |
+`COMPLETED` | `FAILED`), reason, refundedByUserId / refundedByLabel, failureMessage, idempotencyKey,
+releaseFromInvoiceIds, createdAt, completedAt. `POST /api/payments/:id/refund` (`REFUND_PAYMENT`; body
+`reason`, optional `amountCents` - omitted means everything left -, `releaseFromInvoiceIds`,
+`idempotencyKey`). A **card** refund is three steps: the row is written `PENDING`, which reserves its
+amount (`refundedCents` counts it, so two requests cannot jointly refund more than the payment holds);
+the provider is asked outside any transaction, keyed on the row's id so a retried request is one refund;
+the row becomes `COMPLETED` - the provider's "pending" counts at once - and the provider's refund id goes
+to `payment_provider_refunds`. A refusal leaves the row `FAILED`, holding nothing, the payment and its
+applications untouched. A **cash / check / other** refund is one transaction and no provider. The audit
+row is `payment_partially_refunded`, or `payment_refunded` for the refund that leaves nothing, and
+carries the refund row. The provider's event and PestFlow's own request can arrive in either order:
+whichever is first completes the row, the other finds it done. A refund that fails at the provider after
+it looked done is not reversed (a known limit).
 
 **The batch charge (Pass 42, C6.2b).** The office's confirmation (`POST /api/invoices/batch-charge`,
 `CHARGE_CARD`) names invoices only; the server resolves each one's card and amount again, writes one
@@ -2018,7 +2058,14 @@ a row on the INVOICE - `pay_link_created` (the expiry and how many links are liv
 many were withdrawn), signed by the user, never carrying the token or its hash - and a payment made through the
 link writes the same rows a keyed-in card does (`payment_captured` / `payment_failed` / `payment_recorded`, and
 `payment_applied` on the invoice) with **no user**: `userId` null and `actorLabel` "Customer (pay link)", also
-when the provider's webhook is the writer. Opening the page, the PDF or an intent writes nothing. There is no
+when the provider's webhook is the writer. Opening the page, the PDF or an intent writes nothing. Since Pass 45
+(C6.2e) each refund of a payment is its own row on the `payment` entity - `payment_partially_refunded` ("Payment
+partially refunded") while part of the payment is left, `payment_refunded` for the refund that leaves nothing -
+whose `after` snapshot carries the `payment_refunds` row (amount, reason, who; never a provider id, which that row
+does not hold) beside the payment with its new `refundedCents`; the applications a refund releases and applies
+back write `payment_released` (reason "Refunded $X - <the refund's reason>") and `payment_applied` on the invoice,
+signed by whoever refunded; a refund the provider reports is signed "System". A refund the provider refused
+writes no audit row - the `FAILED` `payment_refunds` row is its record. There is no
 `account` entity: the account's facts are logged on the
 location whose primary flag moved or on the customer. `service_records`' content edits are D9's
 `ticket_edited`; a price change is Pass 8's `price_overridden`.

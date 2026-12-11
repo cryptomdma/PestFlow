@@ -25,6 +25,8 @@ import {
   mayConfirmPayment,
   needsCashAuthority,
   paymentHoldsValue,
+  paymentNetCents,
+  isPartiallyRefunded,
   paymentListSearchParams,
   utcDayKey,
   type BatchConfirmResult,
@@ -108,9 +110,11 @@ function describePaymentRow(row: PaymentListRow) {
 
 function describeApplication(row: PaymentListRow) {
   if (!paymentHoldsValue(row.status)) return null;
+  // Pass 45: what is left of the payment after refunds is what can sit on an invoice or the balance.
+  const netCents = paymentNetCents(row);
   if (row.appliedCents <= 0) return "On the location balance";
-  if (row.appliedCents >= row.amountCents) return "Applied to invoice";
-  return `${formatCents(row.appliedCents)} applied, ${formatCents(row.amountCents - row.appliedCents)} on the location balance`;
+  if (row.appliedCents >= netCents) return "Applied to invoice";
+  return `${formatCents(row.appliedCents)} applied, ${formatCents(netCents - row.appliedCents)} on the location balance`;
 }
 
 function SummaryTile({ icon, label, cents, count, note, testId }: { icon: React.ReactNode; label: string; cents: number; count: number; note?: string; testId: string }) {
@@ -375,6 +379,7 @@ function PaymentsList() {
                         {application ? <div className="text-xs text-muted-foreground mt-0.5">{application}</div> : null}
                         {row.status === "VOIDED" && row.voidReason ? <div className="text-xs text-muted-foreground mt-0.5">Voided: {row.voidReason}</div> : null}
                         {row.status === "REFUNDED" && row.refundReason ? <div className="text-xs text-muted-foreground mt-0.5">Refunded: {row.refundReason}</div> : null}
+                        {isPartiallyRefunded(row) ? <div className="text-xs text-muted-foreground mt-0.5" data-testid={`text-payment-partial-refund-${row.id}`}>Partially refunded: {formatCents(row.refundedCents)} of {formatCents(row.amountCents)}</div> : null}
                         {row.status === "FAILED" && row.failureMessage ? <div className="text-xs text-muted-foreground mt-0.5" data-testid={`text-payment-failure-${row.id}`}>Not charged: {row.failureMessage}</div> : null}
                         {needsCashAuthority(row, authority) ? <div className="text-xs text-muted-foreground mt-0.5">{CASH_CONFIRM_NOTE}</div> : null}
                       </TableCell>
@@ -511,7 +516,7 @@ function CollectionsReportView() {
             </div>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Days are UTC calendar days, the same clock the billing run and every other date in PestFlow keep. Pending money is listed against confirmed; voided and refunded payments are counted as excluded and never summed.
+            Days are UTC calendar days, the same clock the billing run and every other date in PestFlow keep. Pending money is listed against confirmed; voided and refunded payments are counted as excluded and never summed. A payment refunded in part counts for what is left of it, on the day it was received.
           </p>
         </CardContent>
       </Card>
@@ -531,7 +536,12 @@ function CollectionsReportView() {
           </div>
           {data.totals.excludedCount > 0 ? (
             <p className="text-xs text-muted-foreground -mt-2" data-testid="text-collections-excluded">
-              {data.totals.excludedCount === 1 ? "1 voided or refunded payment" : `${data.totals.excludedCount} voided or refunded payments`} ({formatCents(data.totals.excludedCents)}) in this range {data.totals.excludedCount === 1 ? "is" : "are"} not counted.
+              {data.totals.excludedCount === 1 ? "1 voided or refunded payment" : `${data.totals.excludedCount} voided or refunded payments`} ({formatCents(data.totals.excludedCents)}, partial refunds included) in this range {data.totals.excludedCount === 1 ? "is" : "are"} not counted.
+            </p>
+          ) : data.totals.excludedCents > 0 ? (
+            // Pass 45: nothing voided or wholly refunded, but part of a payment in the range went back.
+            <p className="text-xs text-muted-foreground -mt-2" data-testid="text-collections-excluded">
+              {formatCents(data.totals.excludedCents)} refunded in part from payments in this range is not counted.
             </p>
           ) : null}
           <div className="grid gap-4 lg:grid-cols-2">

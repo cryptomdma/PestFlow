@@ -3778,6 +3778,12 @@ export async function registerRoutes(
 
   const centsSchema = z.number().int().positive();
   const ledgerReasonSchema = z.object({ reason: z.string().trim().min(1, "reason is required") });
+  const refundPaymentSchema = z.object({
+    reason: z.string().trim().min(1, "reason is required"),
+    amountCents: centsSchema.nullable().optional(),
+    releaseFromInvoiceIds: z.array(z.string().min(1)).max(50).optional(),
+    idempotencyKey: z.string().trim().min(8).max(200).nullable().optional(),
+  });
   const applySchema = z.object({
     invoiceId: z.string().min(1),
     amountCents: centsSchema.nullable().optional(),
@@ -4132,13 +4138,32 @@ export async function registerRoutes(
     }
   });
 
-  // Pass 41 (C6.2a): a CARD payment is refunded through the provider (the
-  // whole payment back to the card); cash, check and other stay a record of a
-  // refund made outside the app. Same gate, same reason, same release-first rule.
+  // Pass 45 (C6.2e): what the Refund dialog opens with - how much of the
+  // payment is refundable, how much of that is unapplied, and the invoices a
+  // larger refund is taken from. Gated like the refund itself.
+  app.get("/api/payments/:id/refund-options", requirePermission(PERMISSIONS.REFUND_PAYMENT), async (req, res) => {
+    const data = await req.storage.getPaymentRefundOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Payment not found" });
+    res.json(data);
+  });
+
+  // The completed refunds of a location's payments, listed under each
+  // payment's row. Open like the payments read beside it.
+  app.get("/api/payment-refunds/by-location/:locationId", async (req, res) => {
+    const data = await req.storage.getPaymentRefundsByLocation(req.params.locationId);
+    res.json(data);
+  });
+
+  // Pass 41 (C6.2a): a CARD payment is refunded through the provider (back
+  // to the card); cash, check and other stay a record of a refund made
+  // outside the app. Same gate, same reason. Pass 45 (C6.2e): the refund may
+  // be PART of the payment (`amountCents`; omitted = everything refundable),
+  // any number of times, and when it is more than the payment's unapplied
+  // part the body names the invoice(s) to take the rest from.
   app.post("/api/payments/:id/refund", requirePermission(PERMISSIONS.REFUND_PAYMENT), async (req, res) => {
     try {
-      const { reason } = ledgerReasonSchema.parse(req.body ?? {});
-      const data = await req.storage.refundPayment(req.params.id, reason, getAuditActor(req));
+      const validated = refundPaymentSchema.parse(req.body ?? {});
+      const data = await req.storage.refundPayment(req.params.id, validated, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Payment not found" });
       res.json(data);
     } catch (e: any) {

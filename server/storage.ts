@@ -32,6 +32,9 @@ import {
   paymentProviderCustomers,
   paymentMethods,
   paymentProviderCharges,
+  paymentRefunds,
+  paymentProviderRefunds,
+  type PaymentRefund,
   paymentProviderEvents,
   accessTokens,
   type AccessToken,
@@ -106,7 +109,7 @@ import {
 } from "@shared/payment-methods";
 import { createPaymentProvider, isSupportedPaymentProvider } from "./integrations/payments/index";
 import { credentialsEncryptionReady, decryptCredential, encryptCredential, fingerprintCredential } from "./integrations/payments/credentials";
-import { PaymentProviderError, type ChargeResult, type PaymentIntentResult, type PaymentProvider, type PaymentProviderCredentials } from "./integrations/payments/types";
+import { PaymentProviderError, type ChargeResult, type RefundResult, type PaymentIntentResult, type PaymentProvider, type PaymentProviderCredentials } from "./integrations/payments/types";
 import {
   PROCESS_CARD_ERROR_CODES,
   PROCESS_CARD_FLOW,
@@ -372,8 +375,14 @@ import {
   PAYMENT_LIST_MAX_LIMIT,
   paymentCountsAsPaid,
   paymentHoldsValue,
+  paymentNetCents,
+  planRefundRelease,
+  refundHoldsAmount,
   summarizeCollections,
   utcDayRange,
+  type PaymentRefundInfo,
+  type PaymentRefundOptions,
+  type RefundPaymentInput,
   type BatchConfirmResult,
   type CollectionsReport,
   type InvoiceLocationBalance,
@@ -2250,7 +2259,12 @@ export interface IStorage {
   /** Confirm several, each in its own transaction; a refusal is reported per payment, never fatal to the batch. `allowCash` is the route's CONFIRM_CASH_PAYMENT decision. */
   confirmPayments(paymentIds: string[], input: { actor?: AuditActor | null; allowCash: boolean }): Promise<BatchConfirmResult>;
   voidPayment(id: string, reason: string, actor?: AuditActor | null): Promise<Payment | undefined>;
-  refundPayment(id: string, reason: string, actor?: AuditActor | null): Promise<Payment | undefined>;
+  /** Pass 45 (C6.2e): refund all or PART of a payment - a card through the provider, cash / check / other as a record. Each refund is its own payment_refunds row. */
+  refundPayment(id: string, input: RefundPaymentInput, actor?: AuditActor | null): Promise<Payment | undefined>;
+  /** What the Refund dialog opens with: how much is refundable, how much of it is unapplied, and the applications a larger refund is taken from. */
+  getPaymentRefundOptions(id: string): Promise<PaymentRefundOptions | undefined>;
+  /** The completed refunds of a location's payments, newest first - listed under each payment's row. */
+  getPaymentRefundsByLocation(locationId: string): Promise<PaymentRefundInfo[]>;
   applyPayment(paymentId: string, input: ApplyLedgerSourceInput): Promise<{ application: PaymentApplication; invoice: Invoice } | undefined>;
   releasePaymentApplication(input: ReleaseApplicationInput): Promise<{ application: PaymentApplication; invoice: Invoice } | undefined>;
   getCreditMemosByLocation(locationId: string): Promise<CreditMemo[]>;
@@ -13454,8 +13468,9 @@ export class DatabaseStorage implements IStorage {
 
     const [{ total }] = await db.select({ total: count() }).from(payments).where(and(...listed));
 
+    // Pass 45: a payment refunded in part counts for what is left of it.
     const summaryRows = await db
-      .select({ status: payments.status, method: payments.method, cents: sum(payments.amountCents), n: count() })
+      .select({ status: payments.status, method: payments.method, cents: sql<string>`coalesce(sum(${payments.amountCents} - ${payments.refundedCents}), 0)`, n: count() })
       .from(payments)
       .where(and(...scope))
       .groupBy(payments.status, payments.method);
@@ -13503,6 +13518,7 @@ export class DatabaseStorage implements IStorage {
       method: payment.method,
       status: payment.status,
       amountCents: payment.amountCents,
+      refundedCents: payment.refundedCents,
       appliedCents: applied.get(payment.id) ?? 0,
       checkNumber: payment.checkNumber ?? null,
       referenceNumber: payment.referenceNumber ?? null,
@@ -13536,6 +13552,7 @@ export class DatabaseStorage implements IStorage {
         status: payments.status,
         method: payments.method,
         amountCents: payments.amountCents,
+        refundedCents: payments.refundedCents,
         receivedAt: payments.receivedAt,
         collectedByUserId: payments.collectedByUserId,
         collectedByLabel: payments.collectedByLabel,
@@ -13696,7 +13713,8 @@ export class DatabaseStorage implements IStorage {
 
     const sources: Array<UnappliedSource & { locationId: string }> = [];
     for (const payment of livePayments) {
-      const unappliedCents = payment.amountCents - (appliedByPayment.get(payment.id) ?? 0);
+      // Pass 45: what the payment is still worth (amount less refunds) less what is applied.
+      const unappliedCents = paymentNetCents(payment) - (appliedByPayment.get(payment.id) ?? 0);
       if (unappliedCents <= 0) continue;
       sources.push({
         kind: "payment",
@@ -13881,7 +13899,7 @@ export class DatabaseStorage implements IStorage {
     const appliedCents = (await this.appliedCentsByPaymentTx(tx, [payment.id])).get(payment.id) ?? 0;
     const requested = await this.assertApplicableTx(
       tx,
-      { customerId: payment.customerId, locationId: payment.locationId, unappliedCents: payment.amountCents - appliedCents, describe: "This payment" },
+      { customerId: payment.customerId, locationId: payment.locationId, unappliedCents: Math.max(paymentNetCents(payment) - appliedCents, 0), describe: "This payment" },
       invoice,
       amountCents,
     );
@@ -14268,6 +14286,11 @@ export class DatabaseStorage implements IStorage {
           throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.PROVIDER_BACKED, "A card payment is not voided - refund it, and the money goes back to the card");
         }
       }
+      // Pass 45: money already returned in part is not "recorded in error" -
+      // the rest is refunded, so the record says where every cent went.
+      if (payment.refundedCents > 0) {
+        throw new Error(`${formatCents(payment.refundedCents)} of this payment has been refunded; refund the rest instead of voiding it`);
+      }
       const appliedCents = (await this.appliedCentsByPaymentTx(tx, [payment.id])).get(payment.id) ?? 0;
       if (appliedCents > 0) {
         throw new Error(`Release the ${formatCents(appliedCents)} applied from this payment before voiding it`);
@@ -14296,65 +14319,381 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  // Money returned to the customer. Only a CONFIRMED payment can be refunded
-  // (a pending one was never ours to return - void it), and only once nothing
-  // is applied from it. For cash, check and "other" the refund itself happens
-  // outside the app and this records that it did; a CARD payment (Pass 41)
-  // is refunded THROUGH the provider - refundCardPayment below - under the
-  // same two rules (it counted, and nothing is applied from it).
-  async refundPayment(id: string, reason: string, actor?: AuditActor | null): Promise<Payment | undefined> {
-    const trimmed = reason?.trim();
-    if (!trimmed) {
+  // =========================================================================
+  // Pass 45 (PLAN_ROADMAP_V2.md C6.2e): refunds, whole or in PART.
+  //
+  // A refund is its own payment_refunds row - amount, reason, who, when -
+  // and the payment's `amountCents` never changes: its value is amount less
+  // refunds (shared/payments.ts paymentNetCents), `refundedCents` is the
+  // stored sum of the rows that hold their amount, and the status turns
+  // REFUNDED only when nothing is left. Only money that counted can be
+  // refunded: a CONFIRMED cash / check / other payment (the refund happens
+  // outside the app and this records it) or a CAPTURED card charge (the
+  // money goes back to the card through the provider - refundCardPayment).
+  //
+  // Applied money (the owner's decision 2-B): a refund takes the payment's
+  // unapplied part first. When it needs more, the request names the
+  // invoice(s) to take it from; each named application is released whole
+  // and what the refund does not need is applied back to the same invoice,
+  // so the invoice reopens for exactly the refunded amount - a release, a
+  // refund and an application, each its own record. A request that needs
+  // applied money and names no invoice that covers it is refused (409
+  // REFUND_NEEDS_RELEASE): nothing is released the office did not agree to.
+  // =========================================================================
+
+  /** Why nothing can be refunded from this payment, in words; null when something can. */
+  private describeRefundBlock(payment: Payment): string | null {
+    const card = isProviderBackedPaymentMethod(payment.method);
+    if (payment.status === "REFUNDED") {
+      return "This payment has already been refunded in full";
+    }
+    if (!paymentCountsAsPaid(payment.status)) {
+      if (card) {
+        return payment.status === "FAILED"
+          ? "This card charge failed, so there is nothing to refund"
+          : payment.status === "PENDING"
+            ? "This card charge has not settled yet; it can be refunded once it has"
+            : `A ${payment.status.toLowerCase()} payment cannot be refunded`;
+      }
+      return payment.status === "PENDING"
+        ? "A pending payment has not been confirmed as received; void it instead of refunding it"
+        : `A ${payment.status.toLowerCase()} payment cannot be refunded`;
+    }
+    if (paymentNetCents(payment) <= 0) {
+      return "Nothing is left to refund on this payment";
+    }
+    return null;
+  }
+
+  /** The payment's unreleased applications with their invoice numbers, newest first. */
+  private async liveApplicationsOfPaymentTx(reader: DbReader, paymentId: string): Promise<Array<{ application: PaymentApplication; invoiceNumber: string }>> {
+    return reader
+      .select({ application: paymentApplications, invoiceNumber: invoices.invoiceNumber })
+      .from(paymentApplications)
+      .innerJoin(invoices, eq(paymentApplications.invoiceId, invoices.id))
+      .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.paymentId, paymentId), eq(paymentApplications.released, false)))
+      .orderBy(desc(paymentApplications.appliedAt), desc(paymentApplications.id));
+  }
+
+  // payments.refundedCents from the payment's refund rows - fresh, never
+  // incremented (the invoice rollup's rule). A PENDING row holds its amount
+  // (it reserves it while the provider is asked); only COMPLETED rows can
+  // close the payment, which then takes the closing refund's stamps.
+  private async recomputePaymentRefundsTx(
+    tx: DbTransaction,
+    payment: Payment,
+    closing?: PaymentRefund | null,
+  ): Promise<{ payment: Payment; completedCents: number }> {
+    const rows = await tx
+      .select({ amountCents: paymentRefunds.amountCents, status: paymentRefunds.status })
+      .from(paymentRefunds)
+      .where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.paymentId, payment.id)));
+    let heldCents = 0;
+    let completedCents = 0;
+    for (const row of rows) {
+      if (refundHoldsAmount(row.status)) heldCents += row.amountCents;
+      if (row.status === "COMPLETED") completedCents += row.amountCents;
+    }
+    const closes = !!closing && completedCents >= payment.amountCents && payment.status !== "REFUNDED";
+    const [updated] = await tx
+      .update(payments)
+      .set({
+        refundedCents: Math.min(heldCents, payment.amountCents),
+        ...(closes
+          ? {
+              status: "REFUNDED",
+              refundedByUserId: closing!.refundedByUserId,
+              refundedByLabel: closing!.refundedByLabel,
+              refundedAt: new Date(),
+              refundReason: closing!.reason,
+            }
+          : {}),
+      })
+      .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
+      .returning();
+    return { payment: updated, completedCents };
+  }
+
+  // The ledger's own checks for a refund request, then the row that
+  // reserves it. The caller holds no lock; this takes the payment's. `guard`
+  // runs after the checks and before the row is written (the card path's
+  // provider checks). A request key seen before answers the first request.
+  private async prepareRefundTx(
+    tx: DbTransaction,
+    paymentId: string,
+    request: { reason: string; amountCents: number | null; releaseFromInvoiceIds: string[]; idempotencyKey: string | null; actor: AuditActor | null },
+    guard?: (payment: Payment) => Promise<void>,
+  ): Promise<{ payment: Payment; refund: PaymentRefund; repeat: boolean } | undefined> {
+    const payment = await this.lockPaymentTx(tx, paymentId);
+    if (!payment) {
+      return undefined;
+    }
+    if (request.idempotencyKey) {
+      const [prior] = await tx
+        .select()
+        .from(paymentRefunds)
+        .where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.idempotencyKey, request.idempotencyKey)));
+      if (prior) {
+        if (prior.paymentId !== payment.id || (request.amountCents !== null && prior.amountCents !== request.amountCents)) {
+          throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.REFUND_KEY_REUSED, "This request key was already used for a different refund");
+        }
+        return { payment, refund: prior, repeat: true };
+      }
+    }
+    const blocked = this.describeRefundBlock(payment);
+    if (blocked) {
+      throw new Error(blocked);
+    }
+    // refundedCents counts a refund still being sent to the provider, so two
+    // requests cannot jointly refund more than the payment holds.
+    const refundableCents = paymentNetCents(payment);
+    const amountCents = request.amountCents ?? refundableCents;
+    if (amountCents > refundableCents) {
+      throw new Error(`Only ${formatCents(refundableCents)} of this payment is left to refund`);
+    }
+
+    const live = await this.liveApplicationsOfPaymentTx(tx, payment.id);
+    const appliedCents = live.reduce((sum, row) => sum + row.application.amountCents, 0);
+    const unappliedCents = Math.max(refundableCents - appliedCents, 0);
+    const named = request.releaseFromInvoiceIds.flatMap((invoiceId) => live.filter((row) => row.application.invoiceId === invoiceId));
+    const plan = planRefundRelease({
+      amountCents,
+      unappliedCents,
+      applications: named.map((row) => ({ invoiceId: row.application.invoiceId, amountCents: row.application.amountCents })),
+    });
+    if (plan.shortCents > 0) {
+      const numbers = Array.from(new Set(live.map((row) => row.invoiceNumber))).join(", ");
+      throw new PaymentChargeError(
+        409,
+        PAYMENT_CHARGE_ERROR_CODES.REFUND_NEEDS_RELEASE,
+        `${formatCents(unappliedCents)} of this payment is unapplied; the other ${formatCents(amountCents - unappliedCents)} of this refund is applied to ${numbers}. Name the invoice(s) to take it from.`,
+        { unappliedCents, shortCents: plan.shortCents },
+      );
+    }
+    if (guard) {
+      await guard(payment);
+    }
+
+    const [refund] = await tx
+      .insert(paymentRefunds)
+      .values({
+        orgId: this.orgId,
+        paymentId: payment.id,
+        amountCents,
+        status: "PENDING",
+        reason: request.reason,
+        refundedByUserId: request.actor?.userId ?? null,
+        refundedByLabel: request.actor?.actorLabel ?? null,
+        idempotencyKey: request.idempotencyKey,
+        releaseFromInvoiceIds: plan.steps.length ? plan.steps.map((step) => step.invoiceId) : null,
+      })
+      .returning();
+    const reserved = await this.recomputePaymentRefundsTx(tx, payment);
+    return { payment: reserved.payment, refund, repeat: false };
+  }
+
+  // Applications follow a completed refund: while more is applied from the
+  // payment than it is still worth, an application is released whole - the
+  // invoices the refund named first, then newest first - and what the refund
+  // did not need of the last one is applied back to the same invoice. Each
+  // release and each re-application is its own row and its own audit row on
+  // the invoice, as a hand release and a hand application write.
+  private async releaseForRefundTx(
+    tx: DbTransaction,
+    payment: Payment,
+    input: { completedCents: number; preferInvoiceIds: string[]; reason: string; actor: AuditActor | null },
+  ): Promise<void> {
+    const live = await this.liveApplicationsOfPaymentTx(tx, payment.id);
+    const appliedCents = live.reduce((sum, row) => sum + row.application.amountCents, 0);
+    let shortCents = appliedCents - Math.max(payment.amountCents - input.completedCents, 0);
+    if (shortCents <= 0) {
+      return;
+    }
+    const rank = (invoiceId: string) => {
+      const index = input.preferInvoiceIds.indexOf(invoiceId);
+      return index < 0 ? input.preferInvoiceIds.length : index;
+    };
+    const ordered = live.map((row) => row.application).sort((a, b) => rank(a.invoiceId) - rank(b.invoiceId));
+    for (const application of ordered) {
+      if (shortCents <= 0) break;
+      const invoice = await this.lockInvoiceTx(tx, application.invoiceId);
+      if (!invoice) continue;
+      const [released] = await tx
+        .update(paymentApplications)
+        .set({
+          released: true,
+          releasedByUserId: input.actor?.userId ?? null,
+          releasedByLabel: input.actor?.actorLabel ?? null,
+          releasedAt: new Date(),
+          releaseReason: input.reason,
+        })
+        .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.id, application.id)))
+        .returning();
+      const reopened = await this.recomputeInvoiceRollupTx(tx, invoice);
+      await this.recordAuditLogTx(tx, { entityType: "invoice", entityId: invoice.id, action: "payment_released", actor: input.actor, before: invoice, after: { ...reopened, application: released } });
+      const surplusCents = application.amountCents - shortCents;
+      shortCents -= application.amountCents;
+      if (surplusCents > 0 && paymentHoldsValue(payment.status)) {
+        // Measured against the refunds that are done, so a second refund
+        // still being sent to the provider does not shrink what goes back.
+        await this.applyPaymentTx(tx, { ...payment, refundedCents: Math.min(input.completedCents, payment.amountCents) }, reopened, surplusCents, input.actor);
+      }
+    }
+  }
+
+  // A refund row becomes COMPLETED: the payment's total and (when nothing
+  // is left) its status follow, the applications follow, and the audit row
+  // is written - "payment_partially_refunded", or "payment_refunded" for the
+  // one that leaves nothing - carrying the refund row, which holds no
+  // provider id. Shared by the office's request and the provider's webhook,
+  // which can arrive in either order: whoever is first completes the row,
+  // the other finds it done and only adds the provider's reference.
+  private async completeRefundTx(
+    tx: DbTransaction,
+    payment: Payment,
+    refund: PaymentRefund,
+    providerRefund?: { provider: string; livemode: boolean; providerRefundId: string } | null,
+  ): Promise<Payment> {
+    if (providerRefund) {
+      await tx
+        .insert(paymentProviderRefunds)
+        .values({ orgId: this.orgId, refundId: refund.id, provider: providerRefund.provider, livemode: providerRefund.livemode, providerRefundId: providerRefund.providerRefundId })
+        .onConflictDoNothing();
+    }
+    if (refund.status === "COMPLETED") {
+      return payment;
+    }
+    const heldBefore = refundHoldsAmount(refund.status);
+    const [completed] = await tx
+      .update(paymentRefunds)
+      .set({ status: "COMPLETED", completedAt: new Date(), failureMessage: null })
+      .where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.id, refund.id)))
+      .returning();
+    const actor: AuditActor = { userId: completed.refundedByUserId, actorLabel: completed.refundedByLabel };
+    const rolled = await this.recomputePaymentRefundsTx(tx, payment, completed);
+    await this.releaseForRefundTx(tx, rolled.payment, {
+      completedCents: rolled.completedCents,
+      preferInvoiceIds: completed.releaseFromInvoiceIds ?? [],
+      reason: `Refunded ${formatCents(completed.amountCents)} - ${completed.reason}`,
+      actor,
+    });
+    await this.recordAuditLogTx(tx, {
+      entityType: "payment",
+      entityId: payment.id,
+      action: rolled.payment.status === "REFUNDED" ? "payment_refunded" : "payment_partially_refunded",
+      actor,
+      // What the payment was before THIS refund (the row reserved its amount when it was written).
+      before: { ...payment, refundedCents: Math.max(payment.refundedCents - (heldBefore ? completed.amountCents : 0), 0) },
+      after: { ...rolled.payment, refund: completed },
+    });
+    return rolled.payment;
+  }
+
+  /** The provider refused: the row stays as the record of the attempt, holds nothing, and the payment is as it was. */
+  private async failRefund(paymentId: string, refundId: string, message: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const payment = await this.lockPaymentTx(tx, paymentId);
+      if (!payment) return;
+      const failed = await tx
+        .update(paymentRefunds)
+        .set({ status: "FAILED", failureMessage: message })
+        .where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.id, refundId), eq(paymentRefunds.status, "PENDING")))
+        .returning();
+      if (failed.length) {
+        await this.recomputePaymentRefundsTx(tx, payment);
+      }
+    });
+  }
+
+  async refundPayment(id: string, input: RefundPaymentInput, actor?: AuditActor | null): Promise<Payment | undefined> {
+    const reason = input.reason?.trim();
+    if (!reason) {
       throw new Error("A reason is required to refund a payment");
     }
+    if (input.amountCents != null && (!Number.isInteger(input.amountCents) || input.amountCents <= 0)) {
+      throw new Error("The refund amount must be greater than zero");
+    }
+    const request = {
+      reason,
+      amountCents: input.amountCents ?? null,
+      releaseFromInvoiceIds: Array.from(new Set(input.releaseFromInvoiceIds ?? [])),
+      idempotencyKey: input.idempotencyKey?.trim() || null,
+      actor: actor ?? null,
+    };
     const current = await this.getPayment(id);
     if (!current) {
       return undefined;
     }
-    if (isProviderBackedPaymentMethod(current.method)) {
-      return this.refundCardPayment(current.id, trimmed, actor ?? null);
-    }
-    return db.transaction(async (tx) => {
-      const payment = await this.lockPaymentTx(tx, id);
-      if (!payment) {
-        return undefined;
+    try {
+      if (isProviderBackedPaymentMethod(current.method)) {
+        return await this.refundCardPayment(current.id, request);
       }
-      if (payment.status === "REFUNDED") {
-        return payment;
-      }
-      if (payment.status !== "CONFIRMED") {
-        throw new Error(
-          payment.status === "PENDING"
-            ? "A pending payment has not been confirmed as received; void it instead of refunding it"
-            : `A ${payment.status.toLowerCase()} payment cannot be refunded`,
-        );
-      }
-      const appliedCents = (await this.appliedCentsByPaymentTx(tx, [payment.id])).get(payment.id) ?? 0;
-      if (appliedCents > 0) {
-        throw new Error(`Release the ${formatCents(appliedCents)} applied from this payment before refunding it`);
-      }
-
-      const [refunded] = await tx
-        .update(payments)
-        .set({
-          status: "REFUNDED",
-          refundedByUserId: actor?.userId ?? null,
-          refundedByLabel: actor?.actorLabel ?? null,
-          refundedAt: new Date(),
-          refundReason: trimmed,
-        })
-        .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
-        .returning();
-      await this.recordAuditLogTx(tx, {
-        entityType: "payment",
-        entityId: payment.id,
-        action: "payment_refunded",
-        actor,
-        before: payment,
-        after: refunded,
+      // Cash, check and "other": the refund itself happened outside the app;
+      // one transaction records it.
+      return await db.transaction(async (tx) => {
+        const prepared = await this.prepareRefundTx(tx, id, request);
+        if (!prepared) {
+          return undefined;
+        }
+        if (prepared.repeat) {
+          return prepared.payment;
+        }
+        return this.completeRefundTx(tx, prepared.payment, prepared.refund);
       });
-      return refunded;
-    });
+    } catch (error) {
+      // Two requests with the same key raced: the unique index refused the
+      // second, which answers the payment as the first left it.
+      if (request.idempotencyKey && (error as { code?: string } | null)?.code === "23505") {
+        return this.getPayment(id);
+      }
+      throw error;
+    }
+  }
+
+  async getPaymentRefundOptions(id: string): Promise<PaymentRefundOptions | undefined> {
+    const payment = await this.getPayment(id);
+    if (!payment) {
+      return undefined;
+    }
+    const blockedReason = this.describeRefundBlock(payment);
+    const refundableCents = blockedReason ? 0 : paymentNetCents(payment);
+    const live = await this.liveApplicationsOfPaymentTx(db, payment.id);
+    const appliedCents = live.reduce((sum, row) => sum + row.application.amountCents, 0);
+    return {
+      paymentId: payment.id,
+      method: payment.method,
+      status: payment.status,
+      amountCents: payment.amountCents,
+      refundedCents: payment.refundedCents,
+      refundableCents,
+      unappliedCents: Math.max(refundableCents - appliedCents, 0),
+      throughProvider: isProviderBackedPaymentMethod(payment.method),
+      blockedReason,
+      applications: live.map((row) => ({
+        applicationId: row.application.id,
+        invoiceId: row.application.invoiceId,
+        invoiceNumber: row.invoiceNumber,
+        amountCents: row.application.amountCents,
+        appliedAt: row.application.appliedAt.toISOString(),
+      })),
+    };
+  }
+
+  async getPaymentRefundsByLocation(locationId: string): Promise<PaymentRefundInfo[]> {
+    const rows = await db
+      .select({ refund: paymentRefunds })
+      .from(paymentRefunds)
+      .innerJoin(payments, eq(paymentRefunds.paymentId, payments.id))
+      .where(and(eq(paymentRefunds.orgId, this.orgId), eq(payments.locationId, locationId), eq(paymentRefunds.status, "COMPLETED")))
+      .orderBy(desc(paymentRefunds.completedAt), desc(paymentRefunds.createdAt));
+    return rows.map(({ refund }) => ({
+      id: refund.id,
+      paymentId: refund.paymentId,
+      amountCents: refund.amountCents,
+      reason: refund.reason,
+      refundedByLabel: refund.refundedByLabel ?? null,
+      refundedAt: (refund.completedAt ?? refund.createdAt).toISOString(),
+    }));
   }
 
   // =========================================================================
@@ -14522,7 +14861,7 @@ export class DatabaseStorage implements IStorage {
       paymentStatus: payment.status,
       amountCents: payment.amountCents,
       appliedCents: appliedHere,
-      unappliedCents: holdsValue ? Math.max(payment.amountCents - appliedAll, 0) : 0,
+      unappliedCents: holdsValue ? Math.max(paymentNetCents(payment) - appliedAll, 0) : 0,
       card: card ? summarizeStoredPaymentMethod(card) : null,
       failureCode: payment.failureCode,
       failureMessage: payment.failureMessage,
@@ -14737,125 +15076,84 @@ export class DatabaseStorage implements IStorage {
     return this.describeChargeResult(prepared.payment.id, invoiceId, false);
   }
 
-  // A card payment marked REFUNDED, with whatever is still applied from it
-  // released first in the same transaction (each release its own audit row
-  // on the invoice, as a hand release writes). Used after the provider
-  // accepted an office refund, and for a refund the provider reports.
-  private async markCardPaymentRefundedTx(
-    tx: DbTransaction,
-    payment: Payment,
-    input: { reason: string; actor: AuditActor | null; providerRefundId?: string | null },
-  ): Promise<Payment> {
-    const live = await tx
-      .select()
-      .from(paymentApplications)
-      .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.paymentId, payment.id), eq(paymentApplications.released, false)));
-    for (const application of live) {
-      const invoice = await this.lockInvoiceTx(tx, application.invoiceId);
-      if (!invoice) continue;
-      const [released] = await tx
-        .update(paymentApplications)
-        .set({
-          released: true,
-          releasedByUserId: input.actor?.userId ?? null,
-          releasedByLabel: input.actor?.actorLabel ?? null,
-          releasedAt: new Date(),
-          releaseReason: input.reason,
-        })
-        .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.id, application.id)))
-        .returning();
-      const updated = await this.recomputeInvoiceRollupTx(tx, invoice);
-      await this.recordAuditLogTx(tx, { entityType: "invoice", entityId: invoice.id, action: "payment_released", actor: input.actor, before: invoice, after: { ...updated, application: released } });
+  // The office's refund of a card payment, whole or in part (Pass 45): the
+  // money goes back to the card through the provider. Shape, the charge's
+  // own: (1) one transaction runs the ledger's checks and writes the refund
+  // row PENDING, which reserves the amount; (2) OUTSIDE any transaction the
+  // provider is asked, keyed on that row's id so a retried request is one
+  // refund; (3) a second transaction completes the row - or, when the
+  // provider refuses, marks it FAILED: the attempt stays on record, holds
+  // nothing, and the payment is untouched. A refund the provider reports as
+  // "pending" on its side counts at once (decision 5c). The provider's
+  // refund id goes to payment_provider_refunds only.
+  private async refundCardPayment(
+    id: string,
+    request: { reason: string; amountCents: number | null; releaseFromInvoiceIds: string[]; idempotencyKey: string | null; actor: AuditActor | null },
+  ): Promise<Payment | undefined> {
+    // Resolved before the transaction (it reads and decrypts the account);
+    // a missing provider is reported only after the ledger's own refusals.
+    let provider: PaymentProvider | null = null;
+    let providerError: unknown = null;
+    try {
+      provider = (await this.requirePaymentProviderTx(db)).provider;
+    } catch (error) {
+      providerError = error;
     }
-    const [refunded] = await tx
-      .update(payments)
-      .set({
-        status: "REFUNDED",
-        refundedByUserId: input.actor?.userId ?? null,
-        refundedByLabel: input.actor?.actorLabel ?? null,
-        refundedAt: new Date(),
-        refundReason: input.reason,
-      })
-      .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
-      .returning();
-    if (input.providerRefundId) {
-      await tx
-        .update(paymentProviderCharges)
-        .set({ providerRefundId: input.providerRefundId, updatedAt: new Date() })
-        .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
-    }
-    await this.recordAuditLogTx(tx, { entityType: "payment", entityId: payment.id, action: "payment_refunded", actor: input.actor, before: payment, after: refunded });
-    return refunded;
-  }
-
-  // The office's refund of a card payment: the whole payment goes back to
-  // the card through the provider. The ledger's two rules stand - the money
-  // must have counted (CAPTURED), and nothing may still be applied from it
-  // (release first, so where it sat is on the record). The provider is asked
-  // between two transactions, keyed so a repeated click is one refund.
-  private async refundCardPayment(id: string, reason: string, actor: AuditActor | null): Promise<Payment | undefined> {
-    const checked = await db.transaction(async (tx) => {
-      const payment = await this.lockPaymentTx(tx, id);
-      if (!payment) {
-        return undefined;
-      }
-      if (payment.status === "REFUNDED") {
-        return { payment, charge: null };
-      }
-      if (payment.status !== "CAPTURED") {
-        throw new Error(
-          payment.status === "FAILED"
-            ? "This card charge failed, so there is nothing to refund"
-            : payment.status === "PENDING"
-              ? "This card charge has not settled yet; it can be refunded once it has"
-              : `A ${payment.status.toLowerCase()} payment cannot be refunded`,
-        );
-      }
-      const appliedCents = (await this.appliedCentsByPaymentTx(tx, [payment.id])).get(payment.id) ?? 0;
-      if (appliedCents > 0) {
-        throw new Error(`Release the ${formatCents(appliedCents)} applied from this payment before refunding it`);
-      }
-      const [charge] = await tx
-        .select()
-        .from(paymentProviderCharges)
-        .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
-      if (!charge?.providerPaymentId) {
-        throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.REFUND_UNAVAILABLE, "This card payment has no provider reference, so it cannot be refunded from here");
-      }
-      return { payment, charge };
-    });
-    if (!checked) {
+    let providerPaymentId = "";
+    const prepared = await db.transaction(async (tx) =>
+      this.prepareRefundTx(tx, id, request, async (payment) => {
+        const [charge] = await tx
+          .select()
+          .from(paymentProviderCharges)
+          .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+        if (!charge?.providerPaymentId) {
+          throw new PaymentChargeError(409, PAYMENT_CHARGE_ERROR_CODES.REFUND_UNAVAILABLE, "This card payment has no provider reference, so it cannot be refunded from here");
+        }
+        if (!provider) {
+          throw providerError;
+        }
+        if (provider.name !== charge.provider || (provider.mode === "live") !== charge.livemode) {
+          throw new PaymentChargeError(
+            409,
+            PAYMENT_CHARGE_ERROR_CODES.REFUND_UNAVAILABLE,
+            `This payment was charged through ${charge.provider} in ${charge.livemode ? "live" : "test"} mode; the connected provider is ${provider.name} in ${provider.mode} mode`,
+          );
+        }
+        providerPaymentId = charge.providerPaymentId;
+      }),
+    );
+    if (!prepared) {
       return undefined;
     }
-    if (!checked.charge) {
-      return checked.payment;
+    if (prepared.repeat || !provider) {
+      return prepared.payment;
     }
-    const { provider } = await this.requirePaymentProviderTx(db);
-    if (provider.name !== checked.charge.provider || (provider.mode === "live") !== checked.charge.livemode) {
-      throw new PaymentChargeError(
-        409,
-        PAYMENT_CHARGE_ERROR_CODES.REFUND_UNAVAILABLE,
-        `This payment was charged through ${checked.charge.provider} in ${checked.charge.livemode ? "live" : "test"} mode; the connected provider is ${provider.name} in ${provider.mode} mode`,
-      );
+    const refundRow = prepared.refund;
+
+    let result: RefundResult;
+    try {
+      result = await provider.refund(providerPaymentId, refundRow.amountCents, `refund-${refundRow.id}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The payment provider could not be reached";
+      await this.failRefund(id, refundRow.id, message);
+      throw new PaymentChargeError(502, PAYMENT_CHARGE_ERROR_CODES.REFUND_FAILED, `The provider did not complete the refund: ${message}`);
     }
-    const refund = await provider.refund(checked.charge.providerPaymentId!, checked.payment.amountCents, `refund-${checked.payment.id}`);
-    if (refund.status === "failed") {
-      throw new PaymentChargeError(502, PAYMENT_CHARGE_ERROR_CODES.REFUND_FAILED, `The provider did not complete the refund${refund.failureMessage ? `: ${refund.failureMessage}` : ""}`);
+    if (result.status === "failed") {
+      await this.failRefund(id, refundRow.id, result.failureMessage ?? "The provider refused the refund");
+      throw new PaymentChargeError(502, PAYMENT_CHARGE_ERROR_CODES.REFUND_FAILED, `The provider did not complete the refund${result.failureMessage ? `: ${result.failureMessage}` : ""}`);
     }
+    const providerName = provider.name;
+    const livemode = provider.mode === "live";
     return db.transaction(async (tx) => {
       const payment = await this.lockPaymentTx(tx, id);
       if (!payment) {
         return undefined;
       }
-      if (payment.status === "REFUNDED") {
-        // The provider's webhook recorded it first; keep its row and add the refund reference.
-        await tx
-          .update(paymentProviderCharges)
-          .set({ providerRefundId: refund.externalRefundId, updatedAt: new Date() })
-          .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)));
+      const [row] = await tx.select().from(paymentRefunds).where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.id, refundRow.id)));
+      if (!row) {
         return payment;
       }
-      return this.markCardPaymentRefundedTx(tx, payment, { reason, actor, providerRefundId: refund.externalRefundId });
+      return this.completeRefundTx(tx, payment, row, { provider: providerName, livemode, providerRefundId: result.externalRefundId });
     });
   }
 
@@ -14973,7 +15271,14 @@ export class DatabaseStorage implements IStorage {
         );
         return finish(moved ? "failed" : "ignored", moved ? null : "The payment was already settled", charge.paymentId);
       }
-      // charge_refunded
+      // charge_refunded. Pass 45 (C6.2e, the owner's decisions 6a / 6b): the
+      // event carries the charge's RUNNING refunded total, so what is new is
+      // that total less what PestFlow already knows - a refund the office
+      // sent from here is never counted twice. Whatever is new was made at
+      // the provider (its dashboard): it is applied, signed "System", and
+      // when it is more than the payment's unapplied part the applications
+      // follow, newest first (releaseForRefundTx) - the money is already
+      // gone, so the ledger must say so.
       const payment = await this.lockPaymentTx(tx, charge.paymentId);
       if (!payment) {
         return finish("unmatched", "The payment row is gone");
@@ -14984,14 +15289,53 @@ export class DatabaseStorage implements IStorage {
       if (payment.status !== "CAPTURED") {
         return finish("ignored", `A ${payment.status.toLowerCase()} payment cannot be refunded`, payment.id);
       }
-      if (!event.fullyRefunded) {
-        // PestFlow refunds whole payments (PLAN_ROADMAP_V2.md C6.2a, the
-        // owner's decision 9b): a partial refund made at the provider is
-        // recorded here and not applied.
-        return finish("ignored", `A partial refund of ${formatCents(event.refundedCents ?? 0)} was made at the provider and is NOT applied - PestFlow refunds whole payments`, payment.id);
+      const reportedCents = Math.min(event.fullyRefunded ? payment.amountCents : Math.max(event.refundedCents ?? 0, 0), payment.amountCents);
+      const refundRows = await tx
+        .select()
+        .from(paymentRefunds)
+        .where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.paymentId, payment.id)))
+        .orderBy(asc(paymentRefunds.createdAt));
+      const completedCents = refundRows.filter((row) => row.status === "COMPLETED").reduce((sum, row) => sum + row.amountCents, 0);
+      const sending = refundRows.filter((row) => row.status === "PENDING");
+      const sendingCents = sending.reduce((sum, row) => sum + row.amountCents, 0);
+      let current = payment;
+      let settledCents = 0;
+      if (reportedCents >= completedCents + sendingCents) {
+        // The provider's total covers refunds PestFlow sent and has not
+        // finished recording: record them now, under the user who made them
+        // (their own request finds the row done and changes nothing).
+        for (const row of sending) {
+          current = await this.completeRefundTx(tx, current, row);
+          settledCents += row.amountCents;
+        }
       }
-      await this.markCardPaymentRefundedTx(tx, payment, { reason: "Refunded at the payment provider", actor: SYSTEM_AUDIT_ACTOR });
-      return finish("refunded", null, payment.id);
+      const newCents = reportedCents - completedCents - sendingCents;
+      if (newCents <= 0) {
+        return settledCents > 0
+          ? finish("refunded", `Recorded the ${formatCents(settledCents)} refund PestFlow sent`, payment.id)
+          : finish("ignored", `The provider's refunded total of ${formatCents(reportedCents)} is already recorded`, payment.id);
+      }
+      const [reported] = await tx
+        .insert(paymentRefunds)
+        .values({
+          orgId: this.orgId,
+          paymentId: payment.id,
+          amountCents: newCents,
+          status: "PENDING",
+          reason: "Refunded at the payment provider",
+          refundedByUserId: SYSTEM_AUDIT_ACTOR.userId ?? null,
+          refundedByLabel: SYSTEM_AUDIT_ACTOR.actorLabel ?? null,
+        })
+        .returning();
+      current = (await this.recomputePaymentRefundsTx(tx, current)).payment;
+      current = await this.completeRefundTx(tx, current, reported);
+      return finish(
+        "refunded",
+        current.status === "REFUNDED"
+          ? null
+          : `${formatCents(newCents)} of ${formatCents(payment.amountCents)} was refunded at the provider; ${formatCents(paymentNetCents(current))} of the payment is left`,
+        payment.id,
+      );
     });
   }
 
@@ -17196,6 +17540,21 @@ export class DatabaseStorage implements IStorage {
     }
     const paymentRows = await reader.select().from(payments).where(and(eq(payments.orgId, this.orgId), eq(payments.customerId, customerId)));
     const creditRows = await reader.select().from(creditMemos).where(and(eq(creditMemos.orgId, this.orgId), eq(creditMemos.customerId, customerId)));
+    // Pass 45: each payment's completed refunds, so a statement can say what
+    // a payment was worth at its period's end and print one line per refund.
+    const paymentIds = paymentRows.map((payment) => payment.id);
+    const refundRows = paymentIds.length
+      ? await reader
+          .select()
+          .from(paymentRefunds)
+          .where(and(eq(paymentRefunds.orgId, this.orgId), inArray(paymentRefunds.paymentId, paymentIds), eq(paymentRefunds.status, "COMPLETED")))
+      : [];
+    const refundsByPayment = new Map<string, Array<{ amountCents: number; refundedAt: Date }>>();
+    for (const refund of refundRows) {
+      const list = refundsByPayment.get(refund.paymentId) ?? [];
+      list.push({ amountCents: refund.amountCents, refundedAt: refund.completedAt ?? refund.createdAt });
+      refundsByPayment.set(refund.paymentId, list);
+    }
     const paymentApplicationRows = invoiceIds.length
       ? await reader.select().from(paymentApplications).where(and(eq(paymentApplications.orgId, this.orgId), inArray(paymentApplications.invoiceId, invoiceIds)))
       : [];
@@ -17227,6 +17586,7 @@ export class DatabaseStorage implements IStorage {
         amountCents: payment.amountCents,
         receivedAt: payment.receivedAt,
         refundedAt: payment.refundedAt ?? null,
+        refunds: refundsByPayment.get(payment.id) ?? [],
       })),
       creditMemos: creditRows.map((memo) => ({
         id: memo.id,
