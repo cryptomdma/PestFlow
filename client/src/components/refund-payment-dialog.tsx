@@ -148,10 +148,12 @@ export function RefundPaymentDialog({
     <Dialog open={open} onOpenChange={(next) => !mutation.isPending && onOpenChange(next)}>
       <DialogContent className="max-w-md" data-testid="dialog-refund-payment">
         <DialogHeader><DialogTitle>Refund {label}?</DialogTitle></DialogHeader>
-        {isLoading || (open && !ready && !isError) ? (
-          <p className="text-sm text-muted-foreground">Loading...</p>
-        ) : isError ? (
+        {isError ? (
           <p className="text-sm text-destructive" data-testid="text-refund-load-error">{getApiErrorMessage(error as Error)}</p>
+        ) : !ready || isLoading ? (
+          // Also the frames after the dialog closes (the payment is gone, the content is still animating out):
+          // nothing below may read `options` unless it is this payment's.
+          <p className="text-sm text-muted-foreground">Loading...</p>
         ) : blocked ? (
           <p className="text-sm" data-testid="text-refund-blocked">{blocked}.</p>
         ) : (
