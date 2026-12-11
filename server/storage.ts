@@ -422,6 +422,48 @@ import {
   type ChargeInvoiceJobResult,
 } from "@shared/auto-charge";
 import { outboxEvents } from "@shared/schema";
+import { emailMessages, emailProviderAccounts, emailProviderMessages, type EmailMessageRow, type EmailProviderAccount } from "@shared/schema";
+import {
+  BATCH_EMAIL_MAX_INVOICES,
+  EMAIL_ERROR_CODES,
+  EMAIL_LOG_DEFAULT_LIMIT,
+  EMAIL_LOG_MAX_LIMIT,
+  EMAIL_MAX_RECIPIENTS,
+  EMAIL_MESSAGE_STATUSES,
+  EMAIL_NOTE_MAX,
+  EMAIL_OUTBOX_PORT,
+  EMAIL_SEND_EVENT_TYPE,
+  FAKE_EMAIL_PROVIDER,
+  batchEmailItemState,
+  buildInvoiceEmail,
+  invoiceEmailSubject,
+  normalizeEmailAddress,
+  type BatchEmailEnqueueResult,
+  type BatchEmailInput,
+  type BatchEmailItem,
+  type BatchEmailProgress,
+  type BatchEmailSkipped,
+  type EmailMessageInfo,
+  type EmailMessageStatus,
+  type EmailProviderAccountInput,
+  type EmailProviderAccountSummary,
+  type InvoiceEmailOptions,
+  type InvoiceEmailRecipient,
+  type SendEmailJobPayload,
+  type SendEmailJobResult,
+  type SendInvoiceEmailInput,
+} from "@shared/email";
+import {
+  EMAIL_PROVIDER_FAKE_ALLOWED_ENV,
+  EmailProviderError,
+  createEmailProvider,
+  fakeEmailProviderAllowed,
+  isResendApiKey,
+  isSupportedEmailProvider,
+  type EmailProvider,
+  type EmailSendResult,
+  type EmailWebhookHeaders,
+} from "./integrations/email/index";
 import { readBillingProfileSnapshot } from "@shared/invoice-detail";
 import { recordOutboxEvent } from "./integrations/outbox/index";
 import {
@@ -576,6 +618,25 @@ function paymentProviderAccountAuditSnapshot(row: PaymentProviderAccount): Recor
     payLinkConfigurationId: row.payLinkConfigurationId,
     processCardConfigurationId: row.processCardConfigurationId,
   };
+}
+
+/** Pass 46 (C6.3): the audit snapshot of the email provider account - the sender fields and a fingerprint per secret, never a key. */
+function emailProviderAccountAuditSnapshot(row: EmailProviderAccount): Record<string, unknown> {
+  return {
+    provider: row.provider,
+    status: row.status,
+    fromName: row.fromName,
+    fromAddress: row.fromAddress,
+    replyTo: row.replyTo,
+    redirectTo: row.redirectTo,
+    apiKeyFingerprint: row.apiKeyFingerprint,
+    webhookSecretFingerprint: row.webhookSecretFingerprint,
+  };
+}
+
+/** Pass 46: the From header - "Name <address>", or the bare address when the account has no name. */
+function formatEmailSender(fromName: string | null, fromAddress: string): string {
+  return fromName?.trim() ? `${fromName.trim()} <${fromAddress}>` : fromAddress;
 }
 
 export interface AccountInvariantSummary {
@@ -1411,6 +1472,12 @@ export async function findPaymentProviderAccountOrgId(providerAccountId: string)
   return row?.orgId ?? null;
 }
 
+/** Pass 46 (C6.3): the org an email provider account row belongs to - the email webhook route's only unscoped read (the request carries no session). */
+export async function findEmailProviderAccountOrgId(providerAccountId: string): Promise<string | null> {
+  const [row] = await db.select({ orgId: emailProviderAccounts.orgId }).from(emailProviderAccounts).where(eq(emailProviderAccounts.id, providerAccountId));
+  return row?.orgId ?? null;
+}
+
 // Pass 36 (C5.4): a contact write the primary rule refuses (400 with the code
 // from shared/contacts.ts) - the location's only primary contact made
 // non-primary, or moved to another location.
@@ -2235,7 +2302,20 @@ export interface IStorage {
   issueInvoice(id: string, input: IssueInvoiceInput): Promise<Invoice | undefined>;
   generateScheduleDrivenInvoice(input: GenerateScheduleDrivenInvoiceInput): Promise<Invoice>;
   batchGenerateInvoicesForDateRange(filters: BatchInvoiceFilters, actor?: AuditActor | null): Promise<BatchGenerateResult>;
-  batchSendInvoices(invoiceIds: string[]): Promise<Invoice[]>;
+  /** The manual Sent stamp ("Mark as sent without emailing"): pins the PDF, stamps sentAt once, audit `invoice_marked_sent` when it stamps. */
+  batchSendInvoices(invoiceIds: string[], actor?: AuditActor | null): Promise<Invoice[]>;
+  // Pass 46 (C6.3): email delivery - see the block above runSendEmailJob.
+  getEmailProviderAccount(): Promise<EmailProviderAccountSummary>;
+  setEmailProviderAccount(input: EmailProviderAccountInput, actor?: AuditActor | null): Promise<EmailProviderAccountSummary>;
+  disconnectEmailProviderAccount(actor?: AuditActor | null): Promise<EmailProviderAccountSummary>;
+  getLocationInvoiceEmailRecipient(locationId: string): Promise<InvoiceEmailRecipient | undefined>;
+  getInvoiceEmailOptions(invoiceId: string): Promise<InvoiceEmailOptions | undefined>;
+  sendInvoiceEmail(invoiceId: string, input: SendInvoiceEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
+  enqueueBatchEmail(input: BatchEmailInput, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult>;
+  getBatchEmailProgress(batchKey: string): Promise<BatchEmailProgress | undefined>;
+  listEmailMessages(options?: { problemsOnly?: boolean; limit?: number }): Promise<EmailMessageInfo[]>;
+  runSendEmailJob(payload: SendEmailJobPayload, lastAttempt: boolean): Promise<SendEmailJobResult>;
+  handleEmailProviderWebhook(providerAccountId: string, rawBody: Buffer, headers: EmailWebhookHeaders): Promise<{ outcome: string }>;
   updateInvoice(id: string, data: Partial<InsertInvoice>, actor?: AuditActor | null): Promise<Invoice | undefined>;
   /** Pass 11b: put a location on an invoice that has none. Refuses a VOID invoice, one that already has a location, and another customer's location. Audit `update`. */
   assignInvoiceLocation(id: string, locationId: string, actor?: AuditActor | null): Promise<Invoice | undefined>;
@@ -11861,14 +11941,16 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  // "Send" stamps sentAt - there is no delivery mechanism yet (the office
-  // opens or downloads the PDF and delivers it itself). What it does do,
-  // since Pass 10, is pin the document: the stored PDF is created here if
-  // no request has rendered it yet, so "what you sent is what you can always
-  // re-produce" (PLAN_BILLING_V1.md §1.7) holds from the moment the invoice
-  // is marked sent rather than from whenever someone first opens it. Already
-  // sent (sentAt set) stays as it was; the stamp is never moved.
-  async batchSendInvoices(invoiceIds: string[]): Promise<Invoice[]> {
+  // The MANUAL Sent stamp - "Mark as sent without emailing" since Pass 46
+  // (C6.3), for an invoice delivered on paper or by hand; an email stamps
+  // the invoice itself when the vendor accepts it (runSendEmailJob). It pins
+  // the document: the stored PDF is created here if no request has rendered
+  // it yet, so "what you sent is what you can always re-produce"
+  // (PLAN_BILLING_V1.md §1.7) holds from the moment the invoice is marked
+  // sent. Already sent (sentAt set) stays as it was; the stamp is never
+  // moved. Pass 46: a stamp that lands writes `invoice_marked_sent` on the
+  // invoice's History (before it, the stamp left no trace).
+  async batchSendInvoices(invoiceIds: string[], actor?: AuditActor | null): Promise<Invoice[]> {
     const sent: Invoice[] = [];
     for (const id of invoiceIds) {
       const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, id)));
@@ -11882,11 +11964,28 @@ export class DatabaseStorage implements IStorage {
       // rather than sent with nothing to reproduce.
       await this.getOrCreateInvoiceDocument(invoice.id);
 
-      const [updated] = await db
-        .update(invoices)
-        .set({ sentAt: invoice.sentAt ?? new Date() })
-        .where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, id)))
-        .returning();
+      const updated = await db.transaction(async (tx) => {
+        const locked = await this.lockInvoiceTx(tx, id);
+        if (!locked || !isInvoiceIssued(locked.status)) {
+          return undefined;
+        }
+        if (locked.sentAt) {
+          return locked;
+        }
+        const [stamped] = await tx
+          .update(invoices)
+          .set({ sentAt: new Date() })
+          .where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, id)))
+          .returning();
+        await this.recordAuditLogTx(tx, {
+          entityType: "invoice",
+          entityId: id,
+          action: "invoice_marked_sent",
+          actor,
+          after: { invoiceNumber: stamped.invoiceNumber, sentAt: stamped.sentAt },
+        });
+        return stamped;
+      });
       if (updated) {
         sent.push(updated);
       }
@@ -16391,6 +16490,682 @@ export class DatabaseStorage implements IStorage {
       }
       throw error;
     }
+  }
+
+  // =========================================================================
+  // Pass 46 (PLAN_ROADMAP_V2.md C6.3): email delivery. shared/email.ts tells
+  // the flow; the vendor is behind integrations/email/index.ts. The org's
+  // account row holds the key (encrypted), the sender and the test redirect;
+  // a message is an email_messages row written QUEUED with one outbox job,
+  // sent by the worker (runSendEmailJob), and moved on by the vendor's
+  // webhook. The vendor's message id lives in email_provider_messages and
+  // never leaves this class. Audit (canon §17): email_provider_account
+  // created / update / status_changed with the fingerprints; on the invoice,
+  // invoice_emailed / invoice_email_failed / invoice_email_bounced /
+  // invoice_email_complained / invoice_marked_sent.
+  // =========================================================================
+
+  private async summarizeEmailProviderAccount(row: EmailProviderAccount | undefined): Promise<EmailProviderAccountSummary> {
+    const configured = !!row && row.status === "active" && !!row.apiKeyEncrypted && !!row.fromAddress;
+    const [org] = await db.select({ remitToEmail: organizations.remitToEmail }).from(organizations).where(eq(organizations.id, this.orgId));
+    return {
+      configured,
+      provider: row?.provider ?? null,
+      status: row ? (row.status === "inactive" ? "inactive" : "active") : null,
+      fromName: row?.fromName ?? null,
+      fromAddress: row?.fromAddress ?? null,
+      replyTo: row?.replyTo ?? null,
+      effectiveReplyTo: row?.replyTo ?? normalizeEmailAddress(org?.remitToEmail),
+      redirectTo: row?.redirectTo ?? null,
+      hasWebhookSecret: !!row?.webhookSecretEncrypted,
+      webhookPath: configured && row ? `/webhooks/email/${row.id}` : null,
+      encryptionReady: credentialsEncryptionReady(),
+      fakeAllowed: fakeEmailProviderAllowed(),
+      updatedAt: row?.updatedAt ?? null,
+    };
+  }
+
+  /** The org's connected email account - active, with a key and a sender - or undefined. */
+  private async readActiveEmailProviderAccountTx(reader: DbReader): Promise<EmailProviderAccount | undefined> {
+    const [row] = await reader
+      .select()
+      .from(emailProviderAccounts)
+      .where(and(eq(emailProviderAccounts.orgId, this.orgId), eq(emailProviderAccounts.status, "active")))
+      .orderBy(desc(emailProviderAccounts.updatedAt))
+      .limit(1);
+    return row && row.apiKeyEncrypted && row.fromAddress ? row : undefined;
+  }
+
+  private buildEmailProvider(row: EmailProviderAccount): EmailProvider {
+    if (!row.apiKeyEncrypted) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "The email provider has no API key - connect it under Settings -> Email");
+    }
+    return createEmailProvider({
+      provider: row.provider,
+      apiKey: decryptCredential(row.apiKeyEncrypted),
+      webhookSecret: row.webhookSecretEncrypted ? decryptCredential(row.webhookSecretEncrypted) : null,
+    });
+  }
+
+  async getEmailProviderAccount(): Promise<EmailProviderAccountSummary> {
+    const [row] = await db
+      .select()
+      .from(emailProviderAccounts)
+      .where(eq(emailProviderAccounts.orgId, this.orgId))
+      // The ACTIVE row first ("active" sorts before "inactive"), then the one saved last.
+      .orderBy(asc(emailProviderAccounts.status), desc(emailProviderAccounts.updatedAt))
+      .limit(1);
+    return this.summarizeEmailProviderAccount(row);
+  }
+
+  // The one write into email_provider_accounts. The API key is required on a
+  // first save and after a disconnect, and absent otherwise keeps the stored
+  // one - so a Save that only changes the sender never needs the key pasted
+  // again. Encrypted before the row is touched; 503 when the server cannot
+  // encrypt. Whether the From address's domain is verified at the vendor is
+  // NOT checked here: the vendor refuses the message and that refusal is
+  // what the office reads.
+  async setEmailProviderAccount(input: EmailProviderAccountInput, actor?: AuditActor | null): Promise<EmailProviderAccountSummary> {
+    const provider = input.provider.trim();
+    if (!isSupportedEmailProvider(provider)) {
+      throw new EmailProviderError(
+        400,
+        EMAIL_ERROR_CODES.UNSUPPORTED,
+        provider === FAKE_EMAIL_PROVIDER
+          ? `The fake email provider is only available on a dev boot started with ${EMAIL_PROVIDER_FAKE_ALLOWED_ENV}=1`
+          : `"${provider}" is not a supported email provider`,
+      );
+    }
+    const apiKey = input.apiKey?.trim() || undefined;
+    if (apiKey && provider === "resend" && !isResendApiKey(apiKey)) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.KEY_INVALID, "The API key should be a Resend API key (re_...)");
+    }
+    const fromAddress = normalizeEmailAddress(input.fromAddress);
+    if (!fromAddress) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.FROM_INVALID, "The From address must be one email address on a domain verified at the email provider");
+    }
+    const optionalAddress = (value: string | null | undefined, field: string): string | null => {
+      if (!value?.trim()) return null;
+      const address = normalizeEmailAddress(value);
+      if (!address) {
+        throw new EmailProviderError(400, EMAIL_ERROR_CODES.ADDRESS_INVALID, `${field} is not an email address`);
+      }
+      return address;
+    };
+    const replyTo = optionalAddress(input.replyTo, "Reply-To");
+    const redirectTo = optionalAddress(input.redirectTo, "The test redirect address");
+    // A display name only: nothing that could close the quoted name or start a second header.
+    const fromName = input.fromName?.replace(/[<>"\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || null;
+    if (!credentialsEncryptionReady()) {
+      throw new PaymentProviderError(503, PAYMENT_PROVIDER_ERROR_CODES.ENCRYPTION_KEY_MISSING, "The server has no usable PAYMENT_CREDENTIALS_KEY, so provider keys cannot be stored - set it in .env and restart");
+    }
+
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(emailProviderAccounts)
+        .where(and(eq(emailProviderAccounts.orgId, this.orgId), eq(emailProviderAccounts.provider, provider)));
+      const storedUsable = !!existing && existing.status === "active" && !!existing.apiKeyEncrypted;
+      if (!apiKey && !storedUsable) {
+        throw new EmailProviderError(400, EMAIL_ERROR_CODES.KEY_REQUIRED, "An API key is required to connect the email provider");
+      }
+      const webhookSecret = input.webhookSecret === undefined ? undefined : input.webhookSecret?.trim() || null;
+      const values = {
+        apiKeyEncrypted: apiKey ? encryptCredential(apiKey) : existing!.apiKeyEncrypted,
+        apiKeyFingerprint: apiKey ? fingerprintCredential(apiKey) : existing!.apiKeyFingerprint,
+        webhookSecretEncrypted: webhookSecret === undefined ? (storedUsable ? existing!.webhookSecretEncrypted : null) : webhookSecret ? encryptCredential(webhookSecret) : null,
+        webhookSecretFingerprint: webhookSecret === undefined ? (storedUsable ? existing!.webhookSecretFingerprint : null) : webhookSecret ? fingerprintCredential(webhookSecret) : null,
+        fromName,
+        fromAddress,
+        replyTo,
+        redirectTo,
+        status: "active",
+        updatedAt: new Date(),
+      };
+      const [row] = await tx
+        .insert(emailProviderAccounts)
+        .values({ orgId: this.orgId, provider, ...values })
+        .onConflictDoUpdate({ target: [emailProviderAccounts.orgId, emailProviderAccounts.provider], set: values })
+        .returning();
+      if (existing) {
+        await this.auditChangeTx(tx, "email_provider_account", row.id, emailProviderAccountAuditSnapshot(existing), emailProviderAccountAuditSnapshot(row), actor);
+      } else {
+        await this.auditCreatedTx(tx, "email_provider_account", row.id, emailProviderAccountAuditSnapshot(row), actor);
+      }
+      return this.summarizeEmailProviderAccount(row);
+    });
+  }
+
+  /** Disconnect: the secrets are cleared and the row made inactive - kept, never deleted. Messages still queued fail with "no email provider is connected". */
+  async disconnectEmailProviderAccount(actor?: AuditActor | null): Promise<EmailProviderAccountSummary> {
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(emailProviderAccounts)
+        .where(and(eq(emailProviderAccounts.orgId, this.orgId), eq(emailProviderAccounts.status, "active")))
+        .orderBy(desc(emailProviderAccounts.updatedAt))
+        .limit(1);
+      if (!existing) {
+        throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected");
+      }
+      const [row] = await tx
+        .update(emailProviderAccounts)
+        .set({ status: "inactive", apiKeyEncrypted: null, apiKeyFingerprint: null, webhookSecretEncrypted: null, webhookSecretFingerprint: null, updatedAt: new Date() })
+        .where(and(eq(emailProviderAccounts.orgId, this.orgId), eq(emailProviderAccounts.id, existing.id)))
+        .returning();
+      await this.auditChangeTx(tx, "email_provider_account", row.id, emailProviderAccountAuditSnapshot(existing), emailProviderAccountAuditSnapshot(row), actor);
+      return this.summarizeEmailProviderAccount(row);
+    });
+  }
+
+  // Decision 3b: who an invoice's email goes to, by the Bill To rule
+  // (resolveInvoicePartiesTx) - the billing profile's own billing email; else
+  // the primary contact of the location whose profile it is (the invoice's
+  // own location when that location has an override profile, otherwise the
+  // account's primary location); else the customer's email. Never the
+  // service location's contact when the account pays - that contact is the
+  // tenant of FB-023's example. Read live, not from the invoice's snapshot:
+  // an address corrected today is where today's message should go.
+  private async resolveInvoiceEmailRecipientTx(reader: DbReader, invoice: Pick<Invoice, "locationId" | "customerId">): Promise<InvoiceEmailRecipient> {
+    const [location] = invoice.locationId
+      ? await reader.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, invoice.locationId)))
+      : [];
+    if (location) {
+      const profile = await this.resolveBillingProfileForLocationTx(reader, location);
+      const billingEmail = normalizeEmailAddress(profile?.billingEmail);
+      if (profile && billingEmail) {
+        return { address: billingEmail, source: "BILLING_PROFILE", sourceLabel: `Billing email of the billing profile "${profile.label}"` };
+      }
+      const billed = profile && profile.locationId === location.id ? location : await this.getPrimaryLocationTx(reader, location);
+      const [contact] = await reader
+        .select()
+        .from(contacts)
+        .where(and(eq(contacts.orgId, this.orgId), eq(contacts.locationId, billed.id), eq(contacts.isPrimary, true)));
+      const contactEmail = normalizeEmailAddress(contact?.email);
+      if (contact && contactEmail) {
+        const name = `${contact.firstName ?? ""} ${contact.lastName ?? ""}`.trim();
+        const place = billed.name?.trim() || billed.address?.trim() || "the billed location";
+        return { address: contactEmail, source: "PRIMARY_CONTACT", sourceLabel: `Primary contact${name ? ` (${name})` : ""} of ${place}` };
+      }
+    }
+    const [customer] = await reader.select({ email: customers.email }).from(customers).where(and(eq(customers.orgId, this.orgId), eq(customers.id, invoice.customerId)));
+    const customerEmail = normalizeEmailAddress(customer?.email);
+    if (customerEmail) {
+      return { address: customerEmail, source: "CUSTOMER", sourceLabel: "The customer's email" };
+    }
+    return { address: null, source: null, sourceLabel: null };
+  }
+
+  /** The default recipient for the invoices of a location - what the finalize prompt names before the invoice exists. */
+  async getLocationInvoiceEmailRecipient(locationId: string): Promise<InvoiceEmailRecipient | undefined> {
+    const [location] = await db.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, locationId)));
+    if (!location) return undefined;
+    return this.resolveInvoiceEmailRecipientTx(db, { locationId: location.id, customerId: location.customerId });
+  }
+
+  private describeEmailMessage(row: EmailMessageRow, invoiceNumber: string | null): EmailMessageInfo {
+    return {
+      id: row.id,
+      kind: row.kind,
+      invoiceId: row.invoiceId,
+      invoiceNumber,
+      to: row.toAddresses ?? [],
+      cc: row.ccAddresses ?? [],
+      subject: row.subject,
+      status: (EMAIL_MESSAGE_STATUSES as readonly string[]).includes(row.status) ? (row.status as EmailMessageStatus) : "FAILED",
+      failureMessage: row.failureMessage,
+      payLinkIncluded: row.payLinkIncluded,
+      redirectedTo: row.redirectedTo,
+      sentByLabel: row.sentByLabel,
+      createdAt: row.createdAt,
+      sentAt: row.sentAt,
+      statusAt: row.statusAt,
+    };
+  }
+
+  private describeInvoiceEmailBlock(invoice: Invoice, account: EmailProviderAccount | undefined): string | null {
+    if (!isInvoiceIssued(invoice.status)) {
+      return invoice.status === "DRAFT" ? "A draft invoice cannot be emailed; issue it first." : "A voided invoice cannot be emailed.";
+    }
+    if (!account) {
+      return "No email provider is connected - connect one under Settings -> Email.";
+    }
+    return null;
+  }
+
+  async getInvoiceEmailOptions(invoiceId: string): Promise<InvoiceEmailOptions | undefined> {
+    const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+    if (!invoice) return undefined;
+    const account = await this.readActiveEmailProviderAccountTx(db);
+    const summary = account ? await this.summarizeEmailProviderAccount(account) : null;
+    const payLinkBlock = await this.describePayLinkBlockTx(db, invoice);
+    const rows = await db
+      .select()
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.invoiceId, invoice.id)))
+      .orderBy(desc(emailMessages.createdAt));
+    return {
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      sentAt: invoice.sentAt,
+      blockedReason: this.describeInvoiceEmailBlock(invoice, account),
+      providerConfigured: !!account,
+      fromLabel: account ? formatEmailSender(account.fromName, account.fromAddress!) : null,
+      replyTo: summary?.effectiveReplyTo ?? null,
+      redirectTo: account?.redirectTo ?? null,
+      defaultTo: await this.resolveInvoiceEmailRecipientTx(db, invoice),
+      payLinkBlockedReason: payLinkBlock?.message ?? null,
+      messages: rows.map((row) => this.describeEmailMessage(row, invoice.invoiceNumber)),
+    };
+  }
+
+  private async emailSubjectForInvoiceTx(reader: DbReader, invoice: Pick<Invoice, "invoiceNumber">): Promise<string> {
+    const [org] = await reader.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, this.orgId));
+    return invoiceEmailSubject(org?.name ?? "PestFlow", invoice.invoiceNumber);
+  }
+
+  /** The message row and its outbox job, in the caller's transaction. */
+  private async enqueueInvoiceEmailTx(
+    tx: DbTransaction,
+    invoice: Invoice,
+    input: { to: string[]; cc: string[]; note: string | null; includePayLink: boolean; idempotencyKey: string; batchKey: string | null },
+    actor: AuditActor | null | undefined,
+  ): Promise<EmailMessageRow> {
+    const [row] = await tx
+      .insert(emailMessages)
+      .values({
+        orgId: this.orgId,
+        kind: "INVOICE",
+        invoiceId: invoice.id,
+        toAddresses: input.to,
+        ccAddresses: input.cc,
+        subject: await this.emailSubjectForInvoiceTx(tx, invoice),
+        note: input.note,
+        includePayLink: input.includePayLink,
+        status: "QUEUED",
+        batchKey: input.batchKey,
+        idempotencyKey: input.idempotencyKey,
+        sentByUserId: actor?.userId ?? null,
+        sentByLabel: actor?.actorLabel ?? null,
+      })
+      .returning();
+    const payload: SendEmailJobPayload = { messageId: row.id };
+    await recordOutboxEvent(tx, {
+      orgId: this.orgId,
+      port: EMAIL_OUTBOX_PORT,
+      eventType: EMAIL_SEND_EVENT_TYPE,
+      payload,
+      idempotencyKey: `email:${row.id}`,
+      batchKey: input.batchKey ?? undefined,
+    });
+    return row;
+  }
+
+  // "Send to customer" for one invoice (decision 5a's dialog). Writes the
+  // message QUEUED with its job and answers at once; the worker sends it.
+  // Nothing is stamped here: the invoice is marked Sent when the vendor
+  // accepts the message (decision 5b). The request key makes a double click
+  // one message; the same key for another invoice is refused.
+  async sendInvoiceEmail(invoiceId: string, input: SendInvoiceEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
+    const normalize = (values: string[] | undefined, field: string): string[] => {
+      const out: string[] = [];
+      for (const value of values ?? []) {
+        const address = normalizeEmailAddress(value);
+        if (!address) {
+          throw new EmailProviderError(400, EMAIL_ERROR_CODES.ADDRESS_INVALID, `${field}: "${String(value).slice(0, 80)}" is not an email address`);
+        }
+        if (!out.includes(address)) out.push(address);
+      }
+      return out;
+    };
+    const to = normalize(input.to, "To");
+    const cc = normalize(input.cc, "CC").filter((address) => !to.includes(address));
+    if (!to.length) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.NO_RECIPIENT, "Enter at least one address to send to");
+    }
+    if (to.length + cc.length > EMAIL_MAX_RECIPIENTS) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.TOO_MANY_RECIPIENTS, `A message takes at most ${EMAIL_MAX_RECIPIENTS} addresses`);
+    }
+    const note = input.note?.trim() ? input.note.trim().slice(0, EMAIL_NOTE_MAX) : null;
+    const [found] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+    if (!found) {
+      throw new EmailProviderError(404, EMAIL_ERROR_CODES.INVOICE_NOT_FOUND, "Invoice not found");
+    }
+    const block = this.describeInvoiceEmailBlock(found, await this.readActiveEmailProviderAccountTx(db));
+    if (block) {
+      throw new EmailProviderError(409, isInvoiceIssued(found.status) ? EMAIL_ERROR_CODES.NOT_CONFIGURED : EMAIL_ERROR_CODES.INVOICE_NOT_ISSUED, block);
+    }
+    const answerExisting = async (): Promise<EmailMessageInfo | null> => {
+      const [existing] = await db
+        .select()
+        .from(emailMessages)
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, input.idempotencyKey)));
+      if (!existing) return null;
+      if (existing.invoiceId !== found.id) {
+        throw new EmailProviderError(409, EMAIL_ERROR_CODES.KEY_REUSED, "This request key was already used for another message - reopen the dialog and send again");
+      }
+      return this.describeEmailMessage(existing, found.invoiceNumber);
+    };
+    const repeated = await answerExisting();
+    if (repeated) return repeated;
+    try {
+      const row = await db.transaction((tx) =>
+        this.enqueueInvoiceEmailTx(tx, found, { to, cc, note, includePayLink: input.includePayLink !== false, idempotencyKey: input.idempotencyKey, batchKey: null }, actor),
+      );
+      return this.describeEmailMessage(row, found.invoiceNumber);
+    } catch (err: any) {
+      // Two requests with one key at the same instant: the loser answers the winner's message.
+      const winner = err?.code === "23505" ? await answerExisting() : null;
+      if (winner) return winner;
+      throw err;
+    }
+  }
+
+  // "Email all" (decision 6a) and the finalize prompt's "Generate & Send"
+  // (6b): invoice ids only - each one's address is the server's default
+  // recipient, each message carries the pay link when the invoice can take
+  // one. An invoice with no address is skipped and listed, never stamped.
+  // The batch key makes a repeated confirmation enqueue nothing new.
+  async enqueueBatchEmail(input: BatchEmailInput, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult> {
+    const invoiceIds = Array.from(new Set(input.invoiceIds));
+    if (!(await this.readActiveEmailProviderAccountTx(db))) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one under Settings -> Email.");
+    }
+    return db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: emailMessages.id })
+        .from(emailMessages)
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.batchKey, input.batchKey)));
+      if (existing.length) {
+        return { batchKey: input.batchKey, queued: existing.length, skipped: [] };
+      }
+      const rows = await tx.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), inArray(invoices.id, invoiceIds)));
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const customerIds = Array.from(new Set(rows.map((row) => row.customerId)));
+      const customerRows = customerIds.length
+        ? await tx.select().from(customers).where(and(eq(customers.orgId, this.orgId), inArray(customers.id, customerIds)))
+        : [];
+      const customerName = (id: string): string | null => {
+        const customer = customerRows.find((row) => row.id === id);
+        if (!customer) return null;
+        return `${customer.firstName ?? ""} ${customer.lastName ?? ""}`.trim() || customer.companyName?.trim() || null;
+      };
+      const skipped: BatchEmailSkipped[] = [];
+      let queued = 0;
+      for (const invoiceId of invoiceIds) {
+        const invoice = byId.get(invoiceId);
+        if (!invoice) {
+          skipped.push({ invoiceId, invoiceNumber: null, customerName: null, reason: "Invoice not found" });
+          continue;
+        }
+        const skip = (reason: string) => skipped.push({ invoiceId, invoiceNumber: invoice.invoiceNumber, customerName: customerName(invoice.customerId), reason });
+        if (!isInvoiceIssued(invoice.status)) {
+          skip(invoice.status === "DRAFT" ? "A draft - issue it first" : "Voided");
+          continue;
+        }
+        const recipient = await this.resolveInvoiceEmailRecipientTx(tx, invoice);
+        if (!recipient.address) {
+          skip("No email address on file - add a billing email, a primary contact's email or the customer's email, or send it from the invoice");
+          continue;
+        }
+        await this.enqueueInvoiceEmailTx(tx, invoice, { to: [recipient.address], cc: [], note: null, includePayLink: true, idempotencyKey: `${input.batchKey}:${invoice.id}`, batchKey: input.batchKey }, actor);
+        queued += 1;
+      }
+      return { batchKey: input.batchKey, queued, skipped };
+    });
+  }
+
+  /** Where one "Email all" stands - polled by the dialog. Undefined when the key names no batch of this org. */
+  async getBatchEmailProgress(batchKey: string): Promise<BatchEmailProgress | undefined> {
+    const rows = await db
+      .select({ message: emailMessages, invoiceNumber: invoices.invoiceNumber })
+      .from(emailMessages)
+      .leftJoin(invoices, eq(invoices.id, emailMessages.invoiceId))
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.batchKey, batchKey)));
+    if (!rows.length) return undefined;
+    const items: BatchEmailItem[] = rows
+      .map(({ message, invoiceNumber }) => ({
+        messageId: message.id,
+        invoiceId: message.invoiceId,
+        invoiceNumber,
+        to: message.toAddresses ?? [],
+        state: batchEmailItemState(message.status),
+        message: message.failureMessage,
+      }))
+      .sort((a, b) => (a.invoiceNumber ?? "").localeCompare(b.invoiceNumber ?? ""));
+    const done = items.filter((item) => item.state !== "queued").length;
+    return {
+      batchKey,
+      total: items.length,
+      done,
+      sent: items.filter((item) => item.state === "sent").length,
+      failed: items.filter((item) => item.state === "failed").length,
+      finished: done === items.length,
+      items,
+    };
+  }
+
+  /** The org's recent messages, newest first (decision 8c) - the Settings card's log. */
+  async listEmailMessages(options: { problemsOnly?: boolean; limit?: number } = {}): Promise<EmailMessageInfo[]> {
+    const limit = Math.min(Math.max(options.limit ?? EMAIL_LOG_DEFAULT_LIMIT, 1), EMAIL_LOG_MAX_LIMIT);
+    const rows = await db
+      .select({ message: emailMessages, invoiceNumber: invoices.invoiceNumber })
+      .from(emailMessages)
+      .leftJoin(invoices, eq(invoices.id, emailMessages.invoiceId))
+      .where(and(
+        eq(emailMessages.orgId, this.orgId),
+        options.problemsOnly ? inArray(emailMessages.status, ["BOUNCED", "COMPLAINED", "FAILED"]) : undefined,
+      ))
+      .orderBy(desc(emailMessages.createdAt))
+      .limit(limit);
+    return rows.map(({ message, invoiceNumber }) => this.describeEmailMessage(message, invoiceNumber));
+  }
+
+  /** A QUEUED message that will never be sent: FAILED with the reason, the transient pay link cleared, a History row on its invoice. A message already past QUEUED is left alone. */
+  private async failEmailMessage(message: EmailMessageRow, reason: string): Promise<SendEmailJobResult> {
+    const failureMessage = reason.slice(0, 500);
+    await db.transaction(async (tx) => {
+      const [failed] = await tx
+        .update(emailMessages)
+        .set({ status: "FAILED", failureMessage, statusAt: new Date(), payLinkEncrypted: null })
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
+        .returning();
+      if (failed?.invoiceId) {
+        await this.recordAuditLogTx(tx, {
+          entityType: "invoice",
+          entityId: failed.invoiceId,
+          action: "invoice_email_failed",
+          actor: SYSTEM_AUDIT_ACTOR,
+          after: { to: failed.toAddresses, cc: failed.ccAddresses, subject: failed.subject, reason: failureMessage, requestedBy: failed.sentByLabel },
+        });
+      }
+    });
+    return { state: "failed", message: failureMessage };
+  }
+
+  // The outbox worker's handler for one message. Answers what happened;
+  // THROWS for something worth retrying (the network, the vendor's own
+  // fault, the database) - except on the job's last attempt, when the
+  // message is given its FAILED answer instead. A vendor refusal is final.
+  // The pay link is minted ONCE per message: it is kept encrypted on the row
+  // while the message is still QUEUED so a retry sends the same body under
+  // the same request key (`email-<message id>`), and is cleared the moment
+  // the message is sent or fails. The invoice is stamped Sent here, when the
+  // vendor accepts (decision 5b), and never re-stamped.
+  async runSendEmailJob(payload: SendEmailJobPayload, lastAttempt: boolean): Promise<SendEmailJobResult> {
+    const [message] = await db.select().from(emailMessages).where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, payload.messageId)));
+    if (!message) {
+      return { state: "skipped", message: "Message not found" };
+    }
+    if (message.status !== "QUEUED") {
+      return { state: message.status === "FAILED" ? "failed" : "sent", message: message.failureMessage };
+    }
+    const account = await this.readActiveEmailProviderAccountTx(db);
+    if (!account) {
+      return this.failEmailMessage(message, "No email provider is connected - connect one under Settings -> Email and send again.");
+    }
+    const [invoice] = message.invoiceId
+      ? await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, message.invoiceId)))
+      : [];
+    if (!invoice || !isInvoiceIssued(invoice.status)) {
+      return this.failEmailMessage(message, "The invoice is no longer an issued invoice (it was voided or removed), so it was not emailed.");
+    }
+    const sender: AuditActor = { userId: message.sentByUserId, actorLabel: message.sentByLabel };
+
+    let result: EmailSendResult;
+    let payLink: { url: string; expiresAt: string } | null = null;
+    let documentId = "";
+    const redirectedTo = account.redirectTo ?? null;
+    try {
+      const document = await this.getOrCreateInvoiceDocument(invoice.id);
+      const context = await this.getInvoiceDocumentContext(invoice.id);
+      if (!document || !context) {
+        return this.failEmailMessage(message, "The invoice's PDF could not be produced.");
+      }
+      documentId = document.id;
+      if (message.includePayLink) {
+        if (message.payLinkEncrypted) {
+          payLink = JSON.parse(decryptCredential(message.payLinkEncrypted));
+        } else {
+          try {
+            const created = await this.createInvoicePayLink(invoice.id, sender);
+            payLink = { url: created.payLinkUrl, expiresAt: new Date(created.expiresAt).toISOString() };
+          } catch (error) {
+            // Paid, no payment provider, no APP_BASE_URL: the message goes without a link.
+            if (!(error instanceof PaymentChargeError) && !(error instanceof PaymentProviderError)) throw error;
+          }
+          if (payLink) {
+            await db
+              .update(emailMessages)
+              .set({ payLinkEncrypted: encryptCredential(JSON.stringify(payLink)) })
+              .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+          }
+        }
+      }
+      const built = buildInvoiceEmail({
+        orgName: context.branding.orgName,
+        billToName: context.billToName,
+        invoiceNumber: invoice.invoiceNumber,
+        totalCents: invoice.totalAmountCents,
+        balanceDueCents: invoice.balanceDueCents,
+        dueDate: context.dueDate,
+        payLinkUrl: payLink?.url ?? null,
+        payLinkExpiresAt: payLink?.expiresAt ?? null,
+        remitToPhone: context.branding.remitToPhone,
+        note: message.note,
+      });
+      const addressedTo = `To ${message.toAddresses.join(", ")}${message.ccAddresses.length ? `; CC ${message.ccAddresses.join(", ")}` : ""}`;
+      const redirectNote = `Test redirect: this message was addressed - ${addressedTo} - and sent to ${redirectedTo} instead.`;
+      result = await this.buildEmailProvider(account).send({
+        from: formatEmailSender(account.fromName, account.fromAddress!),
+        replyTo: account.replyTo ?? normalizeEmailAddress(context.branding.remitToEmail),
+        to: redirectedTo ? [redirectedTo] : message.toAddresses,
+        cc: redirectedTo ? [] : message.ccAddresses,
+        subject: redirectedTo ? `[Test redirect] ${built.subject}` : built.subject,
+        text: redirectedTo ? `${redirectNote}\n\n${built.text}` : built.text,
+        html: redirectedTo ? `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#92400e;">${redirectNote.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>${built.html}` : built.html,
+        attachments: [{ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType }],
+        idempotencyKey: `email-${message.id}`,
+      });
+    } catch (error) {
+      if (lastAttempt) {
+        return this.failEmailMessage(message, `It could not be sent after several attempts: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      throw error;
+    }
+
+    if (result.outcome === "refused") {
+      return this.failEmailMessage(message, result.reason);
+    }
+    const externalMessageId = result.externalMessageId;
+    await db.transaction(async (tx) => {
+      const now = new Date();
+      const [sent] = await tx
+        .update(emailMessages)
+        .set({ status: "SENT", sentAt: now, statusAt: now, payLinkIncluded: !!payLink, payLinkEncrypted: null, redirectedTo, documentId, failureMessage: null })
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
+        .returning();
+      if (!sent) return;
+      await tx.insert(emailProviderMessages).values({ orgId: this.orgId, messageId: sent.id, provider: account.provider, providerMessageId: externalMessageId }).onConflictDoNothing();
+      const locked = await this.lockInvoiceTx(tx, invoice.id);
+      const stamped = !!locked && !locked.sentAt;
+      if (stamped) {
+        await tx.update(invoices).set({ sentAt: now }).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoice.id)));
+      }
+      await this.recordAuditLogTx(tx, {
+        entityType: "invoice",
+        entityId: invoice.id,
+        action: "invoice_emailed",
+        actor: sender,
+        after: {
+          invoiceNumber: invoice.invoiceNumber,
+          to: sent.toAddresses,
+          cc: sent.ccAddresses,
+          subject: sent.subject,
+          payLinkIncluded: sent.payLinkIncluded,
+          ...(redirectedTo ? { redirectedTo } : {}),
+          ...(stamped ? { sentAt: now } : {}),
+        },
+      });
+    });
+    return { state: "sent", message: null };
+  }
+
+  // The vendor's webhook (decision 1c): a verified delivery moves the
+  // message it names forward - SENT to DELIVERED; SENT or DELIVERED to
+  // BOUNCED / COMPLAINED; SENT to FAILED - and writes a History row on the
+  // invoice for the three that are bad news, signed "System". Each move is
+  // one conditional UPDATE, so a redelivery (or two deliveries at once)
+  // changes nothing the second time. Delivered writes no History row. The
+  // invoice's Sent stamp is never removed.
+  async handleEmailProviderWebhook(providerAccountId: string, rawBody: Buffer, headers: EmailWebhookHeaders): Promise<{ outcome: string }> {
+    const [account] = await db
+      .select()
+      .from(emailProviderAccounts)
+      .where(and(eq(emailProviderAccounts.orgId, this.orgId), eq(emailProviderAccounts.id, providerAccountId)));
+    if (!account || account.status !== "active" || !account.apiKeyEncrypted) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "This email provider account is not connected");
+    }
+    const event = await this.buildEmailProvider(account).handleWebhook(rawBody, headers);
+    if (event.kind === "other" || !event.externalMessageId) {
+      return { outcome: "ignored" };
+    }
+    const [link] = await db
+      .select()
+      .from(emailProviderMessages)
+      .where(and(eq(emailProviderMessages.orgId, this.orgId), eq(emailProviderMessages.provider, account.provider), eq(emailProviderMessages.providerMessageId, event.externalMessageId)));
+    if (!link) {
+      return { outcome: "unmatched" };
+    }
+    const move: { to: EmailMessageStatus; from: EmailMessageStatus[]; action: AuditAction | null } =
+      event.kind === "delivered"
+        ? { to: "DELIVERED", from: ["SENT"], action: null }
+        : event.kind === "bounced"
+          ? { to: "BOUNCED", from: ["SENT", "DELIVERED"], action: "invoice_email_bounced" }
+          : event.kind === "complained"
+            ? { to: "COMPLAINED", from: ["SENT", "DELIVERED"], action: "invoice_email_complained" }
+            : { to: "FAILED", from: ["SENT"], action: "invoice_email_failed" };
+    const reason = event.reason?.slice(0, 500) ?? null;
+    return db.transaction(async (tx) => {
+      const [moved] = await tx
+        .update(emailMessages)
+        .set({ status: move.to, statusAt: new Date(), ...(move.to === "DELIVERED" ? {} : { failureMessage: reason }) })
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, link.messageId), inArray(emailMessages.status, move.from)))
+        .returning();
+      if (!moved) {
+        return { outcome: "duplicate" };
+      }
+      if (move.action && moved.invoiceId) {
+        await this.recordAuditLogTx(tx, {
+          entityType: "invoice",
+          entityId: moved.invoiceId,
+          action: move.action,
+          actor: SYSTEM_AUDIT_ACTOR,
+          after: { to: moved.toAddresses, cc: moved.ccAddresses, subject: moved.subject, ...(reason ? { reason } : {}), ...(moved.redirectedTo ? { redirectedTo: moved.redirectedTo } : {}) },
+        });
+      }
+      return { outcome: event.kind };
+    });
   }
 
   async issueCreditMemo(input: IssueCreditMemoInput): Promise<IssueCreditMemoResult> {

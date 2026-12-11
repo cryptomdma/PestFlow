@@ -30,8 +30,9 @@ import { StatementDocumentActions } from "@/components/statement-document-action
 // account statement across every location. Generate stores one document on
 // request - never on a schedule (a monthly statement is a later Settings
 // toggle) - and the result shows the figures it printed with Open PDF /
-// Download through the invoice document's pattern. There is no delivery
-// yet (C6.3); the office delivers the PDF itself.
+// Download through the invoice document's pattern. A statement is not
+// emailed yet - Pass 46 (C6.3) emails invoices only, statements are a later
+// row - so the office delivers the PDF itself.
 
 export type StatementDialogScope =
   | { kind: "location"; locationId: string; locationLabel: string }
@@ -99,7 +100,7 @@ export function StatementDialog({
       if (locationId) queryClient.invalidateQueries({ queryKey: ["/api/locations", locationId, "statements"] });
       toast({
         title: `${STATEMENT_VARIANT_LABELS[result.statement.variant]} generated`,
-        description: "Stored as a document - open or download it. There is no email delivery yet; deliver the PDF yourself.",
+        description: "Stored as a document - open or download it. Statements are not emailed yet (invoices are); deliver the PDF yourself.",
       });
     },
     onError: (error: Error) => {

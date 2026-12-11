@@ -26,7 +26,9 @@ export function normalizeInvoiceOnFinalizeMode(value: string | null | undefined)
 
 /**
  * One honest sentence per mode for the Settings select. Describes the code
- * that EXISTS: "send" today stamps sentAt - there is no email delivery yet.
+ * that EXISTS: since Pass 46 (C6.3) the prompt's "Generate & Send" emails
+ * the invoice to the address on file (shared/email.ts); no mode emails on
+ * its own.
  */
 export function describeInvoiceOnFinalizeMode(mode: InvoiceOnFinalizeMode): { label: string; description: string } {
   switch (mode) {

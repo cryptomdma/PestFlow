@@ -89,7 +89,11 @@ export type AuditEntityType =
   | "user"
   | "app_setting"
   | "payment_method"
-  | "payment_provider_account";
+  | "payment_provider_account"
+  // Pass 46 (C6.3): the org's email provider account - connected, re-keyed,
+  // its sender changed, disconnected. The snapshot carries the sender fields
+  // and a fingerprint per secret, never a key. Org-wide, not revertable.
+  | "email_provider_account";
 
 /** One member per mutation in D7's Phase 1 scope list, plus the pre-existing
  *  `update` written by `updateLocationProfile()` (and, since Pass 8, by
@@ -237,6 +241,19 @@ export type AuditAction =
   // invoice. The snapshot carries the expiry and the count, never the token.
   | "pay_link_created"
   | "pay_link_revoked"
+  // Pass 46 (C6.3), all on the invoice. `invoice_emailed`: the vendor
+  // accepted a message (to / cc, whether it carried a pay link, where the
+  // test redirect sent it), signed by the user who sent it.
+  // `invoice_email_failed`: a message never left (the vendor refused it or
+  // the retries ran out). `invoice_email_bounced` / `invoice_email_complained`:
+  // the vendor reported it back. Those three are signed "System".
+  // `invoice_marked_sent`: the manual stamp, for an invoice delivered on
+  // paper or by hand. None carries a vendor id or the pay link.
+  | "invoice_emailed"
+  | "invoice_email_failed"
+  | "invoice_email_bounced"
+  | "invoice_email_complained"
+  | "invoice_marked_sent"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -278,6 +295,7 @@ const ENTITY_TYPE_LABELS: Record<AuditEntityType, string> = {
   app_setting: "Setting",
   payment_method: "Card on file",
   payment_provider_account: "Payment provider",
+  email_provider_account: "Email provider",
 };
 
 const ACTION_LABELS: Record<AuditAction, string> = {
@@ -305,6 +323,11 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   payment_failed: "Card charge failed",
   pay_link_created: "Pay link created",
   pay_link_revoked: "Pay link revoked",
+  invoice_emailed: "Invoice emailed",
+  invoice_email_failed: "Invoice email failed",
+  invoice_email_bounced: "Invoice email bounced",
+  invoice_email_complained: "Invoice email marked as spam",
+  invoice_marked_sent: "Invoice marked sent",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",

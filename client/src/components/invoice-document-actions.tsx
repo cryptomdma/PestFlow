@@ -1,13 +1,6 @@
-import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/hooks/use-auth";
-import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
-import { invalidateInvoiceViews } from "@/lib/invalidate-invoice-views";
-import { can, PERMISSIONS } from "@shared/permissions";
-import { isInvoiceIssued } from "@shared/invoice-status";
 import type { Invoice } from "@shared/schema";
-import { Download, FileText, Send } from "lucide-react";
+import { Download, FileText } from "lucide-react";
 
 // The invoice document, on every invoice row (Pass 10). GET
 // /api/invoices/:id/document has rendered and stored the PDF since
@@ -15,10 +8,11 @@ import { Download, FileText, Send } from "lucide-react";
 //
 // Open shows the PDF in a new tab (the route answers inline); Download asks
 // the same route for an attachment. A DRAFT renders as a preview that says
-// "Status: DRAFT" and is never stored, so its buttons say Preview. Mark Sent
-// is honest about what exists: there is no email delivery, so "send" stamps
-// sentAt and pins the stored document (batchSendInvoices) - the office
-// delivers the PDF itself. The stamp is shown wherever the row is.
+// "Status: DRAFT" and is never stored, so its buttons say Preview. Sending
+// is not here since Pass 46 (C6.3): "Send" in the invoice modal's header
+// emails the PDF (components/invoice-send-control.tsx), and the manual stamp
+// - "Mark as sent without emailing" - is inside that dialog. The Sent stamp
+// is shown wherever the row is.
 
 export function invoiceDocumentUrl(invoice: Pick<Invoice, "id">, download = false): string {
   return `/api/invoices/${invoice.id}/document${download ? "?download=1" : ""}`;
@@ -34,7 +28,7 @@ function downloadInvoiceDocument(invoice: Pick<Invoice, "id" | "invoiceNumber">)
   anchor.remove();
 }
 
-/** "Sent <date>" for an invoice that has been marked sent, else nothing. */
+/** "Sent <date>" for an invoice that was emailed or marked sent, else nothing. */
 export function InvoiceSentStamp({ invoice, className }: { invoice: Pick<Invoice, "id" | "sentAt">; className?: string }) {
   if (!invoice.sentAt) return null;
   return (
@@ -45,29 +39,9 @@ export function InvoiceSentStamp({ invoice, className }: { invoice: Pick<Invoice
 }
 
 export function InvoiceDocumentActions({ invoice, compact = false }: { invoice: Invoice; compact?: boolean }) {
-  const { toast } = useToast();
-  const { user } = useAuth();
-  const canSend = can(user?.role ?? "", PERMISSIONS.SEND_INVOICE);
-  const issued = isInvoiceIssued(invoice.status);
   const isDraft = invoice.status === "DRAFT";
   const sizeClass = compact ? "h-6 px-2 text-xs" : undefined;
   const iconClass = compact ? "h-3 w-3" : "h-3 w-3 mr-1";
-
-  const sendMutation = useMutation({
-    mutationFn: async () => {
-      const response = await apiRequest("POST", "/api/invoices/batch-send", { invoiceIds: [invoice.id] });
-      return (await response.json()) as Invoice[];
-    },
-    onSuccess: (sent) => {
-      invalidateInvoiceViews();
-      if (sent.length === 0) {
-        toast({ title: `${invoice.invoiceNumber} was not marked sent`, description: "Only an issued invoice can be sent - not a draft or a voided one.", variant: "destructive" });
-        return;
-      }
-      toast({ title: `Invoice ${invoice.invoiceNumber} marked sent`, description: "The PDF is pinned as the sent document. There is no email delivery yet - open or download it to deliver it." });
-    },
-    onError: (error: Error) => toast({ title: "Unable to mark the invoice sent", description: getApiErrorMessage(error), variant: "destructive" }),
-  });
 
   return (
     <>
@@ -92,19 +66,6 @@ export function InvoiceDocumentActions({ invoice, compact = false }: { invoice: 
       >
         <Download className="h-3 w-3" />
       </Button>
-      {issued && !invoice.sentAt && canSend ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className={sizeClass}
-          onClick={() => sendMutation.mutate()}
-          disabled={sendMutation.isPending}
-          title="Stamps the invoice as sent and pins its PDF. There is no email delivery yet - deliver the PDF yourself."
-          data-testid={`button-mark-sent-${invoice.id}`}
-        >
-          <Send className={iconClass} /> {sendMutation.isPending ? "Marking..." : "Mark Sent"}
-        </Button>
-      ) : null}
     </>
   );
 }

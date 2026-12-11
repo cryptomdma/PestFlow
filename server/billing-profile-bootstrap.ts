@@ -86,6 +86,14 @@ export async function bootstrapBillingProfiles(): Promise<void> {
     await db.execute(sql`ALTER TABLE billing_profiles ADD COLUMN IF NOT EXISTS auto_charge_on_file boolean NOT NULL DEFAULT false`);
     console.log("[billing-profile-bootstrap] added column billing_profiles.auto_charge_on_file");
   }
+  // Pass 46 (PLAN_ROADMAP_V2.md C6.3): where the profile's invoices are
+  // emailed - nullable, no backfill (null = the billed location's primary
+  // contact). Here, not in the email bootstrap: this bootstrap owns the
+  // table's shape and its own queries select the row whole. Printed once.
+  if (!(await columnExists("billing_profiles", "billing_email"))) {
+    await db.execute(sql`ALTER TABLE billing_profiles ADD COLUMN IF NOT EXISTS billing_email text`);
+    console.log("[billing-profile-bootstrap] added column billing_profiles.billing_email");
+  }
   await db.execute(sql`ALTER TABLE billing_profiles ALTER COLUMN is_default SET NOT NULL`);
   await db.execute(sql`ALTER TABLE billing_profiles ALTER COLUMN is_default SET DEFAULT false`);
 

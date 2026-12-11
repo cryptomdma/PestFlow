@@ -1,7 +1,7 @@
 import { outboxEvents, type OutboxEvent } from "@shared/schema";
 import { db } from "../../db";
 
-export type OutboxPort = "payments" | "accounting" | "crm" | "inventory";
+export type OutboxPort = "payments" | "accounting" | "crm" | "inventory" | "email";
 
 // Call inside the same db.transaction() as the domain change it's recording
 // a side effect for, so the event can never be written without the change

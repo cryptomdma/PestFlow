@@ -181,6 +181,85 @@ empty database as above; to check an existing one, compare
   `{ paymentIntentId, amount, amountRefunded, refunded, metadata }` - `amountRefunded` is the RUNNING total
   (the Pass 45 smoke test in the session's scratchpad drives all of it).
 
+## Email (Resend) locally - Pass 46 (C6.3)
+
+PestFlow emails an invoice through an email provider - Resend - whose account is per organization, set on
+Settings → **Email** (Manage Settings). There is no email env var: the API key is pasted into the card and
+stored encrypted under `PAYMENT_CREDENTIALS_KEY` (the same key the payment provider uses; without it the card
+says so and Save is refused). **Restart `npm run dev:full` after the merge** - the restart adds
+`billing_profiles.billing_email` and creates `email_provider_accounts`, `email_messages` and
+`email_provider_messages`.
+
+**Before the first send, turn the test redirect on.** The dev database's customers carry real-looking
+addresses (`david@goldengatefoods.com`, `sarah@goldengatefoods.com`, ...). Put your own address in **Test
+redirect** on the Email card: every message then goes to you alone, with "[Test redirect]" in its subject and a
+line naming who it was for, and the card shows a "Test redirect on" badge. Clear the field to send for real.
+
+**Setting Resend up** (the steps were checked against Resend's documentation on 2026-12-11; the exact DNS
+values are the ones Resend's dashboard shows for YOUR domain - copy them from there, not from here):
+1. Create the account at resend.com.
+2. Domains → Add domain. Resend recommends a subdomain (for example `mail.yourdomain.com`) so this mail's
+   reputation stays apart from your office mail's.
+3. Add the DNS records it lists at your DNS host, each exactly as the dashboard shows it (expect DKIM and SPF
+   records - TXT and MX; the page read on 2026-12-11 did not print them, so the dashboard is the authority). A
+   DMARC record is separate and advisable.
+4. Press Verify and wait until the domain shows as verified. Until a domain is verified Resend refuses to send
+   from it ("The domain is not verified"), and its own onboarding address only sends to the account's own
+   email ("You can only send testing emails to your own email address") - PestFlow shows either refusal as the
+   message's failure reason.
+5. API Keys → create a key with **sending access** (that is all PestFlow needs).
+6. Settings → Email in PestFlow: paste the key, type the From name and a From address on the verified domain,
+   Save. Reply-To is the Remit To email (Settings → Organization) unless you type another.
+7. For delivered / bounced: Webhooks → add the endpoint address the card prints, for the events
+   `email.delivered`, `email.bounced`, `email.complained`, `email.failed`; paste its signing secret into the
+   card. The endpoint must be an address Resend can reach - **not `localhost`** - so on a dev machine skip this
+   step (or use a tunnel): a message then stops at "Sent" and is never marked Delivered or Bounced.
+
+**Testing without mailing anyone** - Resend's test addresses (each also takes a label,
+`delivered+anything@resend.dev`): `delivered@resend.dev` is accepted and delivered, `bounced@resend.dev` hard
+bounces, `complained@resend.dev` is marked as spam, `suppressed@resend.dev` is treated as a suppressed
+address (no label). They count against the account's quota. Without the webhook an accepted message reads
+"Sent" in PestFlow whatever became of it (a bounce is reported only by the webhook).
+
+**What to check by hand** (none of it has been rendered in a browser, and no message has ever reached a real
+mailbox - the Resend adapter was written from the documentation and never run against Resend):
+- **Settings → Email**: connect, the "Connected · Resend" badge, the From line, the webhook endpoint address,
+  the test redirect and its badge, Recent messages with the "Failed, bounced and spam only" box, Recent
+  changes, Disconnect.
+- **An invoice**: open an issued invoice → **Send** in the header beside Pay link. The dialog shows who it
+  will go to and where that address came from (the billing profile's Billing Email, the billed location's
+  primary contact, or the customer's email), a CC field, a note, "Include a pay link" (greyed with the reason
+  when the invoice is paid, Stripe is not connected or `APP_BASE_URL` is unset) and the attached PDF's name.
+  Send: the toast says queued, "Sending..." shows beside the button for a few seconds, then the header reads
+  "Sent <date>", the button reads "Send again", and History has "Invoice emailed" (and "Pay link created").
+  The mail has the PDF attached and a "Pay online" button that opens the pay page.
+- **A refusal**: with a From address on an unverified domain, the header shows
+  "Email failed" in red (hover for the reason), the dialog's "Already sent" list shows it, the invoice is NOT
+  marked Sent, and History has "Invoice email failed".
+- **Mark as sent without emailing**: bottom left of the Send dialog on an invoice not yet sent - the old "Mark
+  Sent" (the footer button is gone). History now says "Invoice marked sent".
+- **A billing email**: Edit Location → the billing profile → **Billing Email**; the Send dialog then offers it.
+- **Batch Invoice** → Generate → **Email all**: the block under the buttons counts queued / sent / failed and
+  lists each invoice skipped for want of an address (click one to open it).
+- **Service Ticket Review** → finalize the last ticket of a visit: the prompt says "Generate & Send also
+  emails it ... to <address>", or why it cannot (the button is then disabled).
+
+**What a message is in the database**: `SELECT status, to_addresses, subject, failure_message, redirected_to,
+sent_by_label, created_at FROM email_messages ORDER BY created_at DESC`; its job is the `outbox_events` row
+with `port = 'email'` (`attempts`, `last_error` while it is being retried - 30 s, 2 min, 4.5 min, 8 min, then
+the message is FAILED); the vendor's id is in `email_provider_messages` and nowhere else.
+
+**The fake email provider** (the smoke test's; it mails nothing): start the server with
+`EMAIL_PROVIDER_FAKE_ALLOWED=1` and the Email card offers "Fake provider (dev)" - any API key is accepted. The
+first recipient's mailbox name picks the outcome: `refuse…@` a final refusal, `throw…@` fails every time (a
+retry, FAILED on the fifth attempt), `flaky…@` fails once then is accepted, anything else is accepted. With
+`EMAIL_FAKE_OUTBOX_DIR=<folder>` each accepted message is written there as JSON (who, the body, each
+attachment's name, size and SHA-256). Its webhook: `POST /webhooks/email/<account id>` with header
+`x-pestflow-signature` = the hex HMAC-SHA256 of the raw body under the stored signing secret, body
+`{ "type": "email.bounced", "data": { "email_id": "<vendor id>", "bounce": { "message": "..." } } }`
+(the Pass 46 smoke test in the session's scratchpad drives all of it). Never set either variable in
+production; the fake is refused there whatever the variable says.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "../db";
 import { CHARGE_INVOICE_EVENT_TYPE, type ChargeInvoiceJobPayload } from "@shared/auto-charge";
+import { EMAIL_OUTBOX_PORT, EMAIL_SEND_EVENT_TYPE, type SendEmailJobPayload } from "@shared/email";
 import { createOrgScopedStorage } from "../storage";
 
 // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; PLAN_BILLING_V1.md §0.4): the outbox
@@ -46,6 +47,15 @@ const handlers = new Map<string, OutboxHandler>([
   [
     `payments:${CHARGE_INVOICE_EVENT_TYPE}`,
     (event) => createOrgScopedStorage(event.org_id).runChargeInvoiceJob(event.id, event.payload as ChargeInvoiceJobPayload),
+  ],
+  // Pass 46 (C6.3): one email message. The handler is told when this is the
+  // job's last attempt, so a message whose send keeps failing is given its
+  // FAILED answer (and its History row) instead of being left QUEUED behind a
+  // dead job. A retry cannot send twice: the vendor's request key is the
+  // message's id.
+  [
+    `${EMAIL_OUTBOX_PORT}:${EMAIL_SEND_EVENT_TYPE}`,
+    (event) => createOrgScopedStorage(event.org_id).runSendEmailJob(event.payload as SendEmailJobPayload, event.attempts >= OUTBOX_MAX_ATTEMPTS),
   ],
 ]);
 

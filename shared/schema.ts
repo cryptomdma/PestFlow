@@ -224,6 +224,10 @@ export const billingProfiles = pgTable("billing_profiles", {
   billingType: text("billing_type").notNull().default("invoice_terms"), // card | ach | invoice_terms | cash | check
   billingName: text("billing_name"),
   billingAddress: text("billing_address"),
+  // Pass 46 (PLAN_ROADMAP_V2.md C6.3; PLAN_BILLING_V1.md's `billingEmail?`
+  // override, built here): where this profile's invoices are emailed. Null =
+  // the primary contact of the location the profile bills (shared/email.ts).
+  billingEmail: text("billing_email"),
   cardOnFileToken: text("card_on_file_token"),
   achToken: text("ach_token"),
   invoiceTerms: text("invoice_terms"),
@@ -1713,8 +1717,8 @@ export const auditLogs = pgTable("audit_logs", {
 export const outboxEvents = pgTable("outbox_events", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
-  port: text("port").notNull(), // 'payments' | 'accounting' | 'crm' | 'inventory'
-  eventType: text("event_type").notNull(), // e.g. 'charge_invoice', 'push_invoice', 'emit_consumption'
+  port: text("port").notNull(), // 'payments' | 'accounting' | 'crm' | 'inventory' | 'email' (Pass 46)
+  eventType: text("event_type").notNull(), // e.g. 'charge_invoice', 'send_message', 'push_invoice', 'emit_consumption'
   payload: jsonb("payload").notNull(),
   status: text("status").notNull().default("PENDING"), // PENDING | PROCESSING | SENT | FAILED
   attempts: integer("attempts").notNull().default(0),
@@ -1731,6 +1735,96 @@ export const outboxEvents = pgTable("outbox_events", {
   orgIdx: index("outbox_events_org_id_idx").on(table.orgId),
   idempotency: uniqueIndex("outbox_events_idempotency_uidx").on(table.orgId, table.idempotencyKey),
   batchIdx: index("outbox_events_batch_key_idx").on(table.orgId, table.batchKey),
+}));
+
+// Pass 46 (PLAN_ROADMAP_V2.md C6.3): the org's email provider account - the
+// credentials and the sender the email port (server/integrations/email/)
+// builds its adapter from. One row per org and provider, like
+// payment_provider_accounts: the API key and the webhook signing secret are
+// stored ENCRYPTED (server/integrations/payments/credentials.ts, the same
+// master key) with a short fingerprint beside each for the audit trail; no
+// read ever answers a secret (shared/email.ts EmailProviderAccountSummary).
+// `fromAddress` must be on a domain the org verified at the vendor - PestFlow
+// does not check that, the vendor's refusal is shown. `replyTo` null = the
+// org's Remit To email. `redirectTo` (decision 11c) sends every message to
+// that one address instead of its recipients while set. A disconnect clears
+// the secrets and sets `inactive`; the row is never deleted. Created by
+// server/email-bootstrap.ts.
+export const emailProviderAccounts = pgTable("email_provider_accounts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  provider: text("provider").notNull().default("resend"), // resend (fake on a dev boot that allows it)
+  apiKeyEncrypted: text("api_key_encrypted"),
+  apiKeyFingerprint: text("api_key_fingerprint"),
+  webhookSecretEncrypted: text("webhook_secret_encrypted"),
+  webhookSecretFingerprint: text("webhook_secret_fingerprint"),
+  fromName: text("from_name"),
+  fromAddress: text("from_address"),
+  replyTo: text("reply_to"),
+  redirectTo: text("redirect_to"),
+  status: text("status").notNull().default("active"), // active | inactive
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => ({
+  orgProvider: uniqueIndex("email_provider_accounts_org_provider_uidx").on(table.orgId, table.provider),
+}));
+
+// Pass 46 (C6.3): one row per message PestFlow was asked to send - the log
+// the office reads ("what was sent to whom, and what became of it"). Written
+// QUEUED in the transaction that enqueues its outbox job; the worker and the
+// vendor's webhook move `status` forward (shared/email.ts
+// EMAIL_MESSAGE_STATUSES) - the row's facts (who, to whom, about what) are
+// never edited. The BODY is not stored: it carries the pay link, whose token
+// exists nowhere in the database but hashed. `payLinkEncrypted` holds that
+// link encrypted ONLY while the message is still QUEUED, so a retry sends the
+// same message (the vendor refuses a reused request key with a different
+// body) and never mints a second link; it is cleared the moment the message
+// is sent or fails. `toAddresses` / `ccAddresses` are who it was addressed
+// to; `redirectedTo` is where it really went when the test redirect was on.
+// The vendor's message id is NOT here - it lives in email_provider_messages.
+export const emailMessages = pgTable("email_messages", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  kind: text("kind").notNull().default("INVOICE"), // INVOICE (statements and service reports are a later row)
+  invoiceId: varchar("invoice_id").references(() => invoices.id),
+  documentId: varchar("document_id").references(() => documents.id),
+  toAddresses: jsonb("to_addresses").$type<string[]>().notNull(),
+  ccAddresses: jsonb("cc_addresses").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  subject: text("subject").notNull(),
+  note: text("note"),
+  includePayLink: boolean("include_pay_link").notNull().default(true),
+  payLinkIncluded: boolean("pay_link_included").notNull().default(false),
+  payLinkEncrypted: text("pay_link_encrypted"),
+  status: text("status").notNull().default("QUEUED"), // QUEUED | SENT | DELIVERED | BOUNCED | COMPLAINED | FAILED
+  failureMessage: text("failure_message"),
+  redirectedTo: text("redirected_to"),
+  batchKey: text("batch_key"),
+  idempotencyKey: text("idempotency_key"),
+  sentByUserId: varchar("sent_by_user_id"),
+  sentByLabel: text("sent_by_label"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  sentAt: timestamp("sent_at"),
+  statusAt: timestamp("status_at"),
+}, (table) => ({
+  invoiceIdx: index("email_messages_invoice_id_idx").on(table.invoiceId),
+  orgCreatedIdx: index("email_messages_org_created_idx").on(table.orgId, table.createdAt),
+  idempotency: uniqueIndex("email_messages_idempotency_uidx").on(table.orgId, table.idempotencyKey),
+  batchIdx: index("email_messages_batch_key_idx").on(table.orgId, table.batchKey),
+}));
+
+// Pass 46 (C6.3): the vendor's id of a message it accepted - provider-side,
+// like payment_provider_charges: the webhook finds the message by it, and it
+// reaches no answer, audit row or log.
+export const emailProviderMessages = pgTable("email_provider_messages", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  messageId: varchar("message_id").notNull().references(() => emailMessages.id),
+  provider: text("provider").notNull(),
+  providerMessageId: text("provider_message_id").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  message: uniqueIndex("email_provider_messages_message_id_uidx").on(table.messageId),
+  providerMessage: index("email_provider_messages_provider_message_idx").on(table.provider, table.providerMessageId),
 }));
 
 export const insertCustomerSchema = createInsertSchema(customers).omit({ orgId: true, id: true, createdAt: true });
@@ -1900,4 +1994,7 @@ export type UserSummary = Omit<User, "passwordHash">;
 export type Organization = typeof organizations.$inferSelect;
 export type InsertOrganization = z.infer<typeof insertOrganizationSchema>;
 export type OutboxEvent = typeof outboxEvents.$inferSelect;
+export type EmailProviderAccount = typeof emailProviderAccounts.$inferSelect;
+export type EmailMessageRow = typeof emailMessages.$inferSelect;
+export type EmailProviderMessage = typeof emailProviderMessages.$inferSelect;
 export type InsertOutboxEvent = z.infer<typeof insertOutboxEventSchema>;

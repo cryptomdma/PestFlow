@@ -1,0 +1,271 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
+import { invalidateInvoiceViews } from "@/lib/invalidate-invoice-views";
+import {
+  EMAIL_MAX_RECIPIENTS,
+  EMAIL_NOTE_MAX,
+  describeEmailMessageStatus,
+  emailMessageHasProblem,
+  parseEmailAddressList,
+  type EmailMessageInfo,
+  type InvoiceEmailOptions,
+} from "@shared/email";
+import type { Invoice } from "@shared/schema";
+import { Paperclip, Send } from "lucide-react";
+
+// Pass 46 (PLAN_ROADMAP_V2.md C6.3): "Send" in the invoice modal's HEADER,
+// beside Pay link (owner, decision 5a - the footer lost its Mark Sent button
+// and gained nothing). The dialog emails the invoice: To (the server's
+// default recipient, editable for this message only), CC, an optional note,
+// and whether the message carries a pay link. The stored PDF is always
+// attached. Send writes the message QUEUED and answers at once; the outbox
+// worker sends it, and the invoice is stamped Sent when the vendor accepts
+// it - so this component polls while anything is queued. Underneath: what
+// was already sent for this invoice and what became of it, and "Mark as
+// sent without emailing" for an invoice delivered on paper or by hand.
+// The caller renders this only for a role holding SEND_INVOICE on an issued
+// invoice.
+
+function formatWhen(value: string | Date | null): string {
+  return value ? new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+}
+
+function newRequestKey(): string {
+  return crypto.randomUUID();
+}
+
+export function EmailMessageLine({ message, showInvoice = false }: { message: EmailMessageInfo; showInvoice?: boolean }) {
+  const problem = emailMessageHasProblem(message.status);
+  return (
+    <div className="rounded-md border px-2 py-1.5 text-xs" data-testid={`row-email-message-${message.id}`}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+        <span className="min-w-0 break-all">
+          {showInvoice && message.invoiceNumber ? <span className="font-medium">{message.invoiceNumber} · </span> : null}
+          To {message.to.join(", ")}
+          {message.cc.length ? <span className="text-muted-foreground"> · CC {message.cc.join(", ")}</span> : null}
+        </span>
+        <span className={problem ? "shrink-0 font-medium text-destructive" : "shrink-0 font-medium"} data-testid={`text-email-message-status-${message.id}`}>
+          {describeEmailMessageStatus(message.status)}
+        </span>
+      </div>
+      <p className="text-muted-foreground">
+        {formatWhen(message.sentAt ?? message.createdAt)}
+        {message.sentByLabel ? ` · ${message.sentByLabel}` : ""}
+        {message.payLinkIncluded ? " · with a pay link" : ""}
+        {message.redirectedTo ? ` · test redirect: went to ${message.redirectedTo}` : ""}
+      </p>
+      {message.failureMessage ? <p className={problem ? "text-destructive" : "text-muted-foreground"}>{message.failureMessage}</p> : null}
+    </div>
+  );
+}
+
+export function InvoiceSendControl({ invoice }: { invoice: Pick<Invoice, "id" | "invoiceNumber" | "sentAt"> }) {
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [to, setTo] = useState("");
+  const [cc, setCc] = useState("");
+  const [note, setNote] = useState("");
+  const [includePayLink, setIncludePayLink] = useState(true);
+  const [requestKey, setRequestKey] = useState(newRequestKey);
+  const queryKey = ["/api/invoices", invoice.id, "email-options"];
+  const { data: options } = useQuery<InvoiceEmailOptions>({
+    queryKey,
+    // While a message is queued the worker is about to send it: read its state back.
+    refetchInterval: (query) => (query.state.data?.messages.some((message) => message.status === "QUEUED") ? 2000 : false),
+  });
+
+  const queuedCount = options?.messages.filter((message) => message.status === "QUEUED").length ?? 0;
+  const lastQueued = useRef(0);
+  useEffect(() => {
+    // A message left the queue: the invoice may have been stamped Sent, and History has a new row.
+    if (queuedCount < lastQueued.current) invalidateInvoiceViews();
+    lastQueued.current = queuedCount;
+  }, [queuedCount]);
+
+  const openDialog = () => {
+    setTo(options?.defaultTo.address ?? "");
+    setCc("");
+    setNote("");
+    setIncludePayLink(true);
+    setRequestKey(newRequestKey());
+    setOpen(true);
+  };
+
+  const parsedTo = parseEmailAddressList(to);
+  const parsedCc = parseEmailAddressList(cc);
+  const tooMany = parsedTo.addresses.length + parsedCc.addresses.length > EMAIL_MAX_RECIPIENTS;
+  const addressProblem = parsedTo.invalid.length
+    ? `Not an email address: ${parsedTo.invalid.join(", ")}`
+    : parsedCc.invalid.length
+      ? `Not an email address (CC): ${parsedCc.invalid.join(", ")}`
+      : tooMany
+        ? `A message takes at most ${EMAIL_MAX_RECIPIENTS} addresses.`
+        : null;
+
+  const send = useMutation({
+    mutationFn: async () =>
+      (await apiRequest("POST", `/api/invoices/${invoice.id}/email`, {
+        to: parsedTo.addresses,
+        cc: parsedCc.addresses,
+        note: note.trim() || null,
+        includePayLink: includePayLink && !options?.payLinkBlockedReason,
+        idempotencyKey: requestKey,
+      })).json() as Promise<EmailMessageInfo>,
+    onSuccess: (message) => {
+      invalidateInvoiceViews();
+      setOpen(false);
+      toast({ title: `Invoice ${invoice.invoiceNumber} queued for email`, description: `To ${message.to.join(", ")}. It is marked Sent once the email provider accepts it; a failure shows beside the Send button.` });
+    },
+    onError: (err: Error) => toast({ title: "The invoice was not emailed", description: getApiErrorMessage(err), variant: "destructive" }),
+  });
+
+  const markSent = useMutation({
+    mutationFn: async () => (await apiRequest("POST", "/api/invoices/batch-send", { invoiceIds: [invoice.id] })).json() as Promise<Invoice[]>,
+    onSuccess: (sent) => {
+      invalidateInvoiceViews();
+      if (sent.length === 0) {
+        toast({ title: `${invoice.invoiceNumber} was not marked sent`, description: "Only an issued invoice can be marked sent - not a draft or a voided one.", variant: "destructive" });
+        return;
+      }
+      setOpen(false);
+      toast({ title: `Invoice ${invoice.invoiceNumber} marked sent`, description: "Nothing was emailed. The PDF is pinned as the sent document." });
+    },
+    onError: (err: Error) => toast({ title: "Unable to mark the invoice sent", description: getApiErrorMessage(err), variant: "destructive" }),
+  });
+
+  const latest = options?.messages[0];
+  const busy = send.isPending || markSent.isPending;
+  const hasHistory = !!invoice.sentAt || (options?.messages.length ?? 0) > 0;
+
+  return (
+    <>
+      <Button type="button" variant="outline" size="sm" className="h-6 gap-1 px-2 text-xs" onClick={openDialog} data-testid="button-invoice-send">
+        <Send className="h-3.5 w-3.5" />
+        {hasHistory ? "Send again" : "Send"}
+      </Button>
+      {latest && latest.status === "QUEUED" ? (
+        <span className="text-xs text-muted-foreground" data-testid="text-invoice-email-state">Sending...</span>
+      ) : latest && emailMessageHasProblem(latest.status) ? (
+        <span className="text-xs font-medium text-destructive" title={latest.failureMessage ?? undefined} data-testid="text-invoice-email-state">
+          Email {describeEmailMessageStatus(latest.status).toLowerCase()}
+        </span>
+      ) : null}
+
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" data-testid="dialog-invoice-send">
+          <DialogHeader>
+            <DialogTitle>Send invoice {invoice.invoiceNumber} to the customer</DialogTitle>
+            <DialogDescription>
+              {options?.fromLabel
+                ? `Emailed from ${options.fromLabel}${options.replyTo ? `; replies go to ${options.replyTo}` : ""}. The invoice is marked Sent when the email provider accepts the message.`
+                : "Emails the invoice PDF to the customer."}
+            </DialogDescription>
+          </DialogHeader>
+
+          {options?.blockedReason ? (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200" data-testid="text-invoice-send-blocked">
+              {options.blockedReason}
+            </p>
+          ) : null}
+          {options?.redirectTo ? (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200" data-testid="text-invoice-send-redirect">
+              Test redirect is on: this message will go to {options.redirectTo}, not to the addresses below (Settings -&gt; Email).
+            </p>
+          ) : null}
+
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="invoice-send-to">To</Label>
+              <Input id="invoice-send-to" value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@example.com - separate several with commas" autoComplete="off" data-testid="input-invoice-send-to" />
+              <p className="text-xs text-muted-foreground" data-testid="text-invoice-send-to-source">
+                {!options
+                  ? "Checking..."
+                  : options.defaultTo.address
+                    ? `${options.defaultTo.sourceLabel}. A change here is for this message only.`
+                    : "No email address is on file for this invoice's Bill To - type one. To keep it, add a billing email to the billing profile."}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="invoice-send-cc">CC (optional)</Label>
+              <Input id="invoice-send-cc" value={cc} onChange={(e) => setCc(e.target.value)} placeholder="Copies - separate several with commas" autoComplete="off" data-testid="input-invoice-send-cc" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="invoice-send-note">Add a note (optional)</Label>
+              <Textarea id="invoice-send-note" rows={3} maxLength={EMAIL_NOTE_MAX} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Printed above the invoice details in the email" data-testid="input-invoice-send-note" />
+            </div>
+            <div className="flex items-start gap-2">
+              <Checkbox
+                id="invoice-send-pay-link"
+                className="mt-0.5"
+                checked={includePayLink && !options?.payLinkBlockedReason}
+                disabled={!!options?.payLinkBlockedReason}
+                onCheckedChange={(checked) => setIncludePayLink(checked === true)}
+                data-testid="checkbox-invoice-send-pay-link"
+              />
+              <Label htmlFor="invoice-send-pay-link" className="space-y-0.5 font-normal">
+                <span className="block font-medium text-foreground">Include a pay link</span>
+                <span className="block text-xs text-muted-foreground" data-testid="text-invoice-send-pay-link">
+                  {options?.payLinkBlockedReason
+                    ? `No pay link in this message: ${options.payLinkBlockedReason}`
+                    : "A new link to the page where the customer pays what is left of this invoice by card."}
+                </span>
+              </Label>
+            </div>
+            <p className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Paperclip className="h-3 w-3" /> invoice-{invoice.invoiceNumber}.pdf is attached.
+            </p>
+            {addressProblem ? <p className="text-xs text-destructive" data-testid="text-invoice-send-address-problem">{addressProblem}</p> : null}
+          </div>
+
+          {options?.messages.length ? (
+            <div className="space-y-1.5">
+              <p className="text-xs uppercase tracking-wide text-muted-foreground">Already sent</p>
+              <div className="max-h-40 space-y-1 overflow-y-auto">
+                {options.messages.map((message) => (
+                  <EmailMessageLine key={message.id} message={message} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!invoice.sentAt ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => markSent.mutate()}
+                title="For an invoice delivered on paper or by hand: stamps it Sent and pins its PDF. Nothing is emailed."
+                data-testid="button-invoice-mark-sent"
+              >
+                {markSent.isPending ? "Marking..." : "Mark as sent without emailing"}
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+              <Button
+                type="button"
+                disabled={busy || !options || !!options.blockedReason || parsedTo.addresses.length === 0 || !!addressProblem}
+                onClick={() => send.mutate()}
+                data-testid="button-invoice-send-confirm"
+              >
+                <Send className="mr-1 h-4 w-4" /> {send.isPending ? "Queuing..." : "Send email"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
