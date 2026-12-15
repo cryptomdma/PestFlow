@@ -1,13 +1,15 @@
 import { Button } from "@/components/ui/button";
 import { statementFileName, type StatementInfo } from "@shared/statements";
+import { DocumentSendControl } from "@/components/document-send-control";
 import { Download, FileText } from "lucide-react";
 
 // A stored statement's document (PLAN_ROADMAP_V2.md C2.5, Pass 15) - the
 // InvoiceDocumentActions pattern (Pass 10): Open shows the PDF in a new tab
 // (GET /api/statements/:id/document answers inline), Download asks the same
-// route for an attachment. No Mark Sent: a statement carries no sent stamp
-// and is not emailed yet (Pass 46, C6.3, emails invoices only; statements
-// are a later row), so the office delivers the PDF itself.
+// route for an attachment, and since Pass 47 (C6.3b) Send emails the stored
+// PDF to the Bill To's address (DocumentSendControl - SEND_INVOICE holders
+// only; it renders nothing for anyone else). No Mark Sent: a statement
+// carries no sent stamp - the Send dialog's list is the record.
 
 export function statementDocumentUrl(statement: Pick<StatementInfo, "id">, download = false): string {
   return `/api/statements/${statement.id}/document${download ? "?download=1" : ""}`;
@@ -49,6 +51,7 @@ export function StatementDocumentActions({ statement, compact = false }: { state
       >
         <Download className="h-3 w-3" />
       </Button>
+      <DocumentSendControl target={{ kind: "statement", statementId: statement.id }} compact={compact} />
     </>
   );
 }

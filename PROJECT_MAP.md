@@ -86,7 +86,9 @@ that table; Pass 45's `payment_refunds` table and `payments.refunded_cents` are 
 owns `payments`, with a one-time row for each payment refunded whole before it, and `payment_provider_refunds` is
 in `payment-methods-bootstrap.ts` beside `payment_provider_charges`; Pass 46's `email-bootstrap.ts` creates
 `email_provider_accounts`, `email_messages` and `email_provider_messages`, and `billing_profiles.billing_email`
-is added by `billing-profile-bootstrap.ts`, which owns that table), run in sequence on every server
+is added by `billing-profile-bootstrap.ts`, which owns that table; Pass 47 adds
+`documents.statement_balance_cents` in `document-bootstrap.ts` and `email_messages.service_record_id` /
+`customer_id` / `location_id` in `email-bootstrap.ts` - each in the bootstrap that owns its table), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.

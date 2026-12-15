@@ -74,4 +74,12 @@ export async function bootstrapDocuments(): Promise<void> {
       `[document-bootstrap] Pass 22: documents gained service_record_id (a SERVICE_REPORT document's identity) and the partial unique index documents_service_record_id_uidx (one stored report per ticket). Existing rows: ${existing} document(s), all untouched - no SERVICE_REPORT row existed before this pass and every report is rendered on its first request, so nothing was backfilled.`,
     );
   }
+
+  // Pass 47 (PLAN_ROADMAP_V2.md C6.3b): the closing balance a statement
+  // printed, so its email states the same figure. Nullable, no backfill - a
+  // statement stored earlier keeps null and its email leaves the line out.
+  if (!(await columnExists("documents", "statement_balance_cents"))) {
+    await db.execute(sql`ALTER TABLE documents ADD COLUMN IF NOT EXISTS statement_balance_cents integer`);
+    console.log("[document-bootstrap] added column documents.statement_balance_cents");
+  }
 }

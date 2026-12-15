@@ -72,6 +72,25 @@ export async function bootstrapEmail(): Promise<void> {
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS email_messages_idempotency_uidx ON email_messages (org_id, idempotency_key)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_batch_key_idx ON email_messages (org_id, batch_key)`);
 
+  // Pass 47 (C6.3b): what a statement or service report message is about -
+  // the ticket (a report's document row is deleted when the ticket is
+  // written again, so the message cannot point at it) and whose it was.
+  // Nullable, no backfill: every earlier message is an invoice's.
+  const emailMessageColumns: Array<[string, string, string]> = [
+    ["service_record_id", "service_records", "email_messages_service_record_id_service_records_id_fk"],
+    ["customer_id", "customers", "email_messages_customer_id_customers_id_fk"],
+    ["location_id", "locations", "email_messages_location_id_locations_id_fk"],
+  ];
+  for (const [column, target, constraint] of emailMessageColumns) {
+    const existing = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_messages' AND column_name = ${column}`);
+    if (existing.rows.length === 0) {
+      await db.execute(sql.raw(`ALTER TABLE email_messages ADD COLUMN IF NOT EXISTS ${column} varchar CONSTRAINT ${constraint} REFERENCES ${target}(id)`));
+      console.log(`[email-bootstrap] added column email_messages.${column}`);
+    }
+  }
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_document_id_idx ON email_messages (document_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_service_record_id_idx ON email_messages (service_record_id)`);
+
   if (!(await tableExists("email_provider_messages"))) {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS email_provider_messages (

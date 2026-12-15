@@ -1259,7 +1259,9 @@ audit log (§17) is the history; the report is always the present. A technician 
 report of an unposted ticket from the collect step; the preview says so and is stored nowhere.
 The invoice and the service report are separate documents (owner, 2026-09-19): the Settings
 toggle "Attach service report to visit invoices" appends a visit's reports to its invoice PDF
-(§13), and neither replaces the other.
+(§13), and neither replaces the other. Since Pass 47 (C6.3b) a posted ticket's report can be
+emailed - to the service Location's primary Contact by default, as the ticket stands at that moment
+(§13 "emailing a statement or a service report"); the unposted preview is never emailed.
 
 ### Canonical rule — the field surcharge line (PLAN_ROADMAP_V2.md C3.6; owner 2026-09-13; Pass 23)
 
@@ -1647,8 +1649,8 @@ the server's two reads and by the customer screen and the Reports page alike.
 
 A **statement** is a customer-facing document generated on request from the ledger as it stands
 and stored like an invoice's PDF (`documents`, kind STATEMENT, one row per generation, never
-re-rendered in place; a scheduled monthly statement is a later Settings toggle and emailing one is
-C6.3b - Pass 46 emails invoices only). Three variants: a **location statement** rolls up one Location's ledger over two inclusive
+re-rendered in place; a scheduled monthly statement is a later Settings toggle - C6.3e - and since
+Pass 47 a stored statement can be emailed, the rule in §13 "emailing a statement or a service report"). Three variants: a **location statement** rolls up one Location's ledger over two inclusive
 UTC days - the opening balance (invoices issued before the period less the confirmed applications
 and credits made before it), the period's invoices, applications and money received in date
 order, the closing balance, and the aging strip as of the period's end; an **account statement**
@@ -1700,7 +1702,8 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
 
 * An **issued** Invoice can be emailed to the customer (`SEND_INVOICE`): **Send** in the invoice modal's
   header, "Email all" after a batch, "Generate & Send" at finalization. A DRAFT or a VOID Invoice is never
-  emailed. Statements, service reports, receipts and refund notices are not emailed (C6.3b, C6.3c).
+  emailed. A statement and a service report are emailed by the rule after this one (Pass 47); receipts and
+  refund notices are not emailed (C6.3c).
 * **Who it goes to** follows the Bill To rule: the resolved BillingProfile's `billingEmail`; else the primary
   Contact of the Location that profile bills - the Invoice's own Location when it has an override profile,
   otherwise the Account's primary Location; else the Customer's email; else nobody. It is never the service
@@ -1725,6 +1728,27 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
   overridden), on the org's email provider account (Settings → Email). The vendor's key is stored encrypted and
   shown as a fingerprint only. While the account's **test redirect** is set, every message goes to that one
   address instead of its recipients and says so.
+
+### Canonical rule — emailing a statement or a service report (PLAN_ROADMAP_V2.md C6.3b; Pass 47)
+
+* A stored **statement** (any variant) and a **posted** Service Record's **service report** can be emailed
+  (`SEND_INVOICE`): **Send** beside the document's Open and Download. Each is a message like an Invoice's - the
+  same record, job, states, retry, test redirect and sender (the rule above) - and differs only in what follows.
+* **A statement goes to the payer**: the Bill To rule above, read from the statement's Location, or from the
+  Account's primary Location for an account statement. The paid-in-full letter uses the same default; anyone
+  else (a title company) is typed in for that message.
+* **A service report goes to the place that was serviced**: the service Location's primary Contact, else the
+  Customer's email, else nobody - never the billing email. It is about the visit, not the bill. When the payer's
+  address differs it is offered as a CC and never added unasked.
+* **What it carries**: the stored document, under the name Download gives it, and a fixed template with the
+  office's optional note above it. A statement's message states the period and the balance the statement
+  printed; **it carries nothing payable** - no pay link. A service report's message is the report of the
+  ticket **as it stands when the message is sent**: a ticket rewritten since an earlier message sends the new
+  report, and the earlier message is not marked.
+* **Sending stamps nothing.** Neither document has a sent date; its messages are the record of what was sent,
+  to whom and when. A statement message points at its document; a service report message points at the
+  **ticket**, because the stored report is retired when the ticket is rewritten (§12).
+* Nothing is sent without a click: no batch, no schedule (C6.3e), nothing at finalization (C6.3d).
 
 ### Required fields
 
@@ -2109,7 +2133,14 @@ message never left or the vendor reports it failed, `invoice_email_bounced` and 
 the vendor reports it back - those three signed "System", with the vendor's reason; and `invoice_marked_sent`
 for the manual stamp, signed by the user (before Pass 46 the stamp wrote nothing). A message "delivered" writes
 no row, and queuing one writes none (the `email_messages` row is its record). None carries the vendor's message
-id, the message body or the pay link. The org's email provider account (`email_provider_account`: `created` /
+id, the message body or the pay link. Since Pass 47 (C6.3b) a statement or a service report by email writes
+the same four - `statement_emailed` / `statement_email_failed` / `statement_email_bounced` /
+`statement_email_complained` and `service_report_emailed` / `service_report_email_failed` /
+`service_report_email_bounced` / `service_report_email_complained` - signed the same way (the sender for
+"emailed", "System" for the other three), with To, CC, the redirect and what the message was about. Neither
+document is an audit entity: a location statement's or a paid-in-full letter's rows are on the `location`, an
+account statement's on the `customer` (account level, no location), a service report's on the
+`service_record`. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the

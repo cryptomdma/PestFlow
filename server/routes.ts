@@ -3843,6 +3843,61 @@ export async function registerRoutes(
     }
   });
 
+  // Pass 47 (PLAN_ROADMAP_V2.md C6.3b): a statement and a service report by
+  // email, all SEND_INVOICE (decision 7 - generating a statement stays
+  // GENERATE_INVOICE, and opening a report stays open to every role). The
+  // GET is what the Send dialog opens with - the default recipient (a
+  // statement: the Bill To rule; a report: the service location's primary
+  // contact), the attachment's name and what was already sent. The POST
+  // writes the message queued with its outbox job and answers 202; nothing is
+  // stamped on either document.
+  const sendDocumentEmailSchema = z
+    .object({
+      to: z.array(z.string().trim().min(1).max(EMAIL_ADDRESS_MAX)).min(1, "Enter at least one address to send to").max(EMAIL_MAX_RECIPIENTS),
+      cc: z.array(z.string().trim().min(1).max(EMAIL_ADDRESS_MAX)).max(EMAIL_MAX_RECIPIENTS).optional(),
+      note: z.string().max(EMAIL_NOTE_MAX).nullable().optional(),
+      idempotencyKey: z.string().uuid(),
+    })
+    .strict();
+
+  app.get("/api/statements/:id/email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getStatementEmailOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Statement not found" });
+    res.json(data);
+  });
+
+  app.post("/api/statements/:id/email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = sendDocumentEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.sendStatementEmail(req.params.id, validated, getAuditActor(req));
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/service-records/:id/report-email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getServiceReportEmailOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Service record not found" });
+    res.json(data);
+  });
+
+  app.post("/api/service-records/:id/report-email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = sendDocumentEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.sendServiceReportEmail(req.params.id, validated, getAuditActor(req));
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
   // Pass 42 (PLAN_ROADMAP_V2.md C6.2b; B19): the batch card charge, all three
   // CHARGE_CARD. The read lists every open invoice with auto-charge on (its
   // billing profile at issue, or an agreement that names a card), a card and
@@ -4452,8 +4507,8 @@ export async function registerRoutes(
   // answering its info plus the figures it printed. The gate is
   // GENERATE_INVOICE (support+): a statement is a customer-facing billing
   // document the office produces, the same act as "Add fee / adjustment",
-  // and no closer permission exists (SEND_INVOICE is sending an invoice - by
-  // email since Pass 46 - and a statement is not emailed yet). The reads -
+  // and no closer permission exists (SEND_INVOICE is sending - an invoice by
+  // email since Pass 46, a stored statement since Pass 47). The reads -
   // the lists, the info and the bytes - are open like every document and
   // ledger read here. The period is two inclusive UTC calendar days, like
   // every other date-only value in this repo.

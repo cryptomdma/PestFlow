@@ -260,6 +260,38 @@ attachment's name, size and SHA-256). Its webhook: `POST /webhooks/email/<accoun
 (the Pass 46 smoke test in the session's scratchpad drives all of it). Never set either variable in
 production; the fake is refused there whatever the variable says.
 
+### Statements and service reports by email - Pass 47 (C6.3b)
+
+**Restart `npm run dev:full` after the merge** - the restart adds `documents.statement_balance_cents` and
+`email_messages.service_record_id` / `customer_id` / `location_id` (four "added column" lines, once). **Keep
+the test redirect on** - both documents default to the customers' real-looking addresses.
+
+Send needs the Send Invoice permission (support, manager, admin); a technician sees the documents and no Send.
+**What to check by hand** (none of it has been rendered in a browser; no message has reached a real mailbox):
+- **A statement**: a location's Invoices tab → Statement → generate → **Send** beside Open PDF / Download. The
+  dialog names who it goes to and where that address came from (the Bill To rule - the same as an invoice's), a
+  CC, a note and the attached PDF's name; there is no pay link and no "Mark as sent". The mail's subject is
+  "Statement from <company> - <from> to <to>", its body states "Balance as of <to>: $X" and the PDF is attached
+  under the name Download gives it. Try the account statement ("for your N locations") and a paid-in-full
+  letter (a location that owes nothing).
+- **The statement's line** under "Statements" on the Invoices tab: a compact Send on each stored statement and,
+  once sent, "Emailed to <address> on <date>" in place of the old "statements are not emailed yet". A statement
+  generated BEFORE this pass can be sent; its mail has no balance line (the figure was not kept then).
+- **A service report**: Service Ticket Review, or the location's Services tab → **Send** beside Service Report /
+  Download. The default is the SERVICE location's primary contact (else the customer's email); when the payer's
+  address differs (set a Billing Email on the billing profile to see it) a "CC the payer (<address>)" box
+  appears, unchecked. An unposted ticket has no Send.
+- **History**: "Statement emailed" on the location's History (an account statement's is on the customer's
+  account-level History); "Service report emailed" on the ticket. A refusal - a From address on an unverified
+  domain - shows "Email failed" beside the Send button and "Statement email failed" in History.
+- **Settings → Email → Recent messages**: each line names what it was about ("Account statement 2026-12-01 to
+  2026-12-15", "Service report 2026-12-10", an invoice's number).
+
+In the database: `SELECT kind, status, document_id, service_record_id, customer_id, location_id, to_addresses,
+subject FROM email_messages ORDER BY created_at DESC` - a STATEMENT row has its `document_id`, a SERVICE_REPORT
+row has `service_record_id` and a null `document_id` (the stored report row is deleted when the ticket is
+rewritten; the message must not hold it). Neither kind stamps anything on `documents`.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

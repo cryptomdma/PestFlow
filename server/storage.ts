@@ -166,7 +166,10 @@ import { renderStatementPdf } from "./documents/statement-pdf";
 import { renderServiceReportPdf } from "./documents/service-report-pdf";
 import {
   buildZeroBalanceLetter,
+  describeStatementPeriod,
   LOCATION_HAS_BALANCE,
+  STATEMENT_VARIANT_LABELS,
+  statementFileName,
   summarizeAccountStatement,
   summarizeLocationStatement,
   zeroBalanceLetterRefusal,
@@ -436,8 +439,15 @@ import {
   FAKE_EMAIL_PROVIDER,
   batchEmailItemState,
   buildInvoiceEmail,
+  buildServiceReportEmail,
+  buildStatementEmail,
   invoiceEmailSubject,
   normalizeEmailAddress,
+  serviceReportEmailSubject,
+  statementEmailSubject,
+  type BuiltEmail,
+  type DocumentEmailOptions,
+  type SendDocumentEmailInput,
   type BatchEmailEnqueueResult,
   type BatchEmailInput,
   type BatchEmailItem,
@@ -2314,6 +2324,11 @@ export interface IStorage {
   enqueueBatchEmail(input: BatchEmailInput, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult>;
   getBatchEmailProgress(batchKey: string): Promise<BatchEmailProgress | undefined>;
   listEmailMessages(options?: { problemsOnly?: boolean; limit?: number }): Promise<EmailMessageInfo[]>;
+  // Pass 47 (C6.3b): a statement and a service report by email - the same row, job and port as an invoice's.
+  getStatementEmailOptions(statementId: string): Promise<DocumentEmailOptions | undefined>;
+  sendStatementEmail(statementId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
+  getServiceReportEmailOptions(serviceRecordId: string): Promise<DocumentEmailOptions | undefined>;
+  sendServiceReportEmail(serviceRecordId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
   runSendEmailJob(payload: SendEmailJobPayload, lastAttempt: boolean): Promise<SendEmailJobResult>;
   handleEmailProviderWebhook(providerAccountId: string, rawBody: Buffer, headers: EmailWebhookHeaders): Promise<{ outcome: string }>;
   updateInvoice(id: string, data: Partial<InsertInvoice>, actor?: AuditActor | null): Promise<Invoice | undefined>;
@@ -16703,12 +16718,15 @@ export class DatabaseStorage implements IStorage {
     return this.resolveInvoiceEmailRecipientTx(db, { locationId: location.id, customerId: location.customerId });
   }
 
-  private describeEmailMessage(row: EmailMessageRow, invoiceNumber: string | null): EmailMessageInfo {
+  private describeEmailMessage(row: EmailMessageRow, invoiceNumber: string | null, aboutLabel: string | null = invoiceNumber): EmailMessageInfo {
     return {
       id: row.id,
       kind: row.kind,
       invoiceId: row.invoiceId,
       invoiceNumber,
+      statementId: row.kind === "STATEMENT" ? row.documentId : null,
+      serviceRecordId: row.serviceRecordId,
+      aboutLabel,
       to: row.toAddresses ?? [],
       cc: row.ccAddresses ?? [],
       subject: row.subject,
@@ -16807,26 +16825,7 @@ export class DatabaseStorage implements IStorage {
   // accepts the message (decision 5b). The request key makes a double click
   // one message; the same key for another invoice is refused.
   async sendInvoiceEmail(invoiceId: string, input: SendInvoiceEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
-    const normalize = (values: string[] | undefined, field: string): string[] => {
-      const out: string[] = [];
-      for (const value of values ?? []) {
-        const address = normalizeEmailAddress(value);
-        if (!address) {
-          throw new EmailProviderError(400, EMAIL_ERROR_CODES.ADDRESS_INVALID, `${field}: "${String(value).slice(0, 80)}" is not an email address`);
-        }
-        if (!out.includes(address)) out.push(address);
-      }
-      return out;
-    };
-    const to = normalize(input.to, "To");
-    const cc = normalize(input.cc, "CC").filter((address) => !to.includes(address));
-    if (!to.length) {
-      throw new EmailProviderError(400, EMAIL_ERROR_CODES.NO_RECIPIENT, "Enter at least one address to send to");
-    }
-    if (to.length + cc.length > EMAIL_MAX_RECIPIENTS) {
-      throw new EmailProviderError(400, EMAIL_ERROR_CODES.TOO_MANY_RECIPIENTS, `A message takes at most ${EMAIL_MAX_RECIPIENTS} addresses`);
-    }
-    const note = input.note?.trim() ? input.note.trim().slice(0, EMAIL_NOTE_MAX) : null;
+    const { to, cc, note } = this.normalizeEmailRecipients(input);
     const [found] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
     if (!found) {
       throw new EmailProviderError(404, EMAIL_ERROR_CODES.INVOICE_NOT_FOUND, "Invoice not found");
@@ -16958,10 +16957,402 @@ export class DatabaseStorage implements IStorage {
       ))
       .orderBy(desc(emailMessages.createdAt))
       .limit(limit);
-    return rows.map(({ message, invoiceNumber }) => this.describeEmailMessage(message, invoiceNumber));
+    const about = await this.emailAboutLabels(rows.map((row) => row.message));
+    return rows.map(({ message, invoiceNumber }) => this.describeEmailMessage(message, invoiceNumber, about.get(message.id) ?? invoiceNumber));
   }
 
-  /** A QUEUED message that will never be sent: FAILED with the reason, the transient pay link cleared, a History row on its invoice. A message already past QUEUED is left alone. */
+  // ---------------------------------------------------------------------------
+  // Pass 47 (PLAN_ROADMAP_V2.md C6.3b): statements and service reports by
+  // email. The same row (email_messages, its kind saying which), the same
+  // outbox job and the same port as an invoice's message; what differs is
+  // who it goes to, what it says, what it points at, and that nothing is
+  // stamped - neither document has a sent stamp, so the message log is the
+  // record (decision 5a). SEND_INVOICE gates all four routes (decision 7).
+  // ---------------------------------------------------------------------------
+
+  /** What each non-invoice message was about, for a list: "Account statement 2026-12-01 to 2026-12-15 - Golden Gate Foods", "Service report 2026-12-10 - Main Office". */
+  private async emailAboutLabels(rows: EmailMessageRow[]): Promise<Map<string, string>> {
+    const labels = new Map<string, string>();
+    const others = rows.filter((row) => row.kind === "STATEMENT" || row.kind === "SERVICE_REPORT");
+    if (!others.length) return labels;
+    const ids = (pick: (row: EmailMessageRow) => string | null) => Array.from(new Set(others.map(pick).filter((id): id is string => !!id)));
+    const documentIds = ids((row) => (row.kind === "STATEMENT" ? row.documentId : null));
+    const recordIds = ids((row) => row.serviceRecordId);
+    const customerIds = ids((row) => row.customerId);
+    const locationIds = ids((row) => row.locationId);
+    const documentRows = documentIds.length
+      ? await db.select(this.statementInfoColumns).from(documents).where(and(eq(documents.orgId, this.orgId), inArray(documents.id, documentIds)))
+      : [];
+    const recordRows = recordIds.length
+      ? await db.select({ id: serviceRecords.id, serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), inArray(serviceRecords.id, recordIds)))
+      : [];
+    const customerRows = customerIds.length
+      ? await db.select().from(customers).where(and(eq(customers.orgId, this.orgId), inArray(customers.id, customerIds)))
+      : [];
+    const locationRows = locationIds.length
+      ? await db.select({ id: locations.id, name: locations.name }).from(locations).where(and(eq(locations.orgId, this.orgId), inArray(locations.id, locationIds)))
+      : [];
+    for (const row of others) {
+      const location = row.locationId ? locationRows.find((candidate) => candidate.id === row.locationId) : undefined;
+      const customer = row.customerId ? customerRows.find((candidate) => candidate.id === row.customerId) : undefined;
+      const whose = location?.name.trim() || (customer ? this.customerDisplayName(customer) : null);
+      let what: string;
+      if (row.kind === "STATEMENT") {
+        const document = documentRows.find((candidate) => candidate.id === row.documentId);
+        what = document ? this.statementLabelOf(this.statementInfoOf(document)) : "Statement";
+      } else {
+        const record = recordRows.find((candidate) => candidate.id === row.serviceRecordId);
+        what = record ? `Service report ${serviceReportDay(record.serviceDate)}` : "Service report";
+      }
+      labels.set(row.id, whose ? `${what} - ${whose}` : what);
+    }
+    return labels;
+  }
+
+  /** "Account statement 2026-12-01 to 2026-12-15", "Paid-in-full letter as of 2026-12-15". */
+  private statementLabelOf(info: Pick<StatementInfo, "variant" | "periodFrom" | "periodTo">): string {
+    const period = describeStatementPeriod(info);
+    return `${STATEMENT_VARIANT_LABELS[info.variant]} ${period.charAt(0).toLowerCase()}${period.slice(1)}`;
+  }
+
+  // Decision 2a: a statement - any variant - goes where the invoice's would,
+  // by the Bill To rule; it is a bill, and its PDF is addressed by the same
+  // rule (statementBillToTx). An account statement has no location of its
+  // own: it resolves from the account's primary location, as its Bill To does.
+  private async resolveStatementEmailRecipientTx(reader: DbReader, statement: Pick<Document, "customerId" | "locationId">): Promise<InvoiceEmailRecipient> {
+    const customerId = statement.customerId ?? "";
+    let locationId = statement.locationId ?? null;
+    if (!locationId && customerId) {
+      const customerLocations = await reader.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.customerId, customerId)));
+      const anchor = customerLocations.find((location) => location.isPrimary) ?? customerLocations[0];
+      locationId = anchor ? (await this.getPrimaryLocationTx(reader, anchor)).id : null;
+    }
+    return this.resolveInvoiceEmailRecipientTx(reader, { locationId, customerId });
+  }
+
+  // Decision 3b: a service report goes to the SERVICE location's primary
+  // contact - the report says what was applied at that address, and its
+  // reader is whoever lives or works there - else the customer's email, else
+  // nobody. Never the billing email: that is the payer's, offered as a CC.
+  private async resolveServiceReportEmailRecipientTx(reader: DbReader, record: Pick<ServiceRecord, "customerId" | "locationId">): Promise<InvoiceEmailRecipient> {
+    const [location] = record.locationId
+      ? await reader.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, record.locationId)))
+      : [];
+    if (location) {
+      const [contact] = await reader
+        .select()
+        .from(contacts)
+        .where(and(eq(contacts.orgId, this.orgId), eq(contacts.locationId, location.id), eq(contacts.isPrimary, true)));
+      const contactEmail = normalizeEmailAddress(contact?.email);
+      if (contact && contactEmail) {
+        const name = `${contact.firstName ?? ""} ${contact.lastName ?? ""}`.trim();
+        const place = location.name?.trim() || location.address?.trim() || "the service location";
+        return { address: contactEmail, source: "PRIMARY_CONTACT", sourceLabel: `Primary contact${name ? ` (${name})` : ""} of ${place}, the service location` };
+      }
+    }
+    const [customer] = await reader.select({ email: customers.email }).from(customers).where(and(eq(customers.orgId, this.orgId), eq(customers.id, record.customerId)));
+    const customerEmail = normalizeEmailAddress(customer?.email);
+    if (customerEmail) {
+      return { address: customerEmail, source: "CUSTOMER", sourceLabel: "The customer's email (the service location's primary contact has none)" };
+    }
+    return { address: null, source: null, sourceLabel: null };
+  }
+
+  /** The parts of the Send dialog's read that do not depend on the document. */
+  private async documentEmailOptionsBase(): Promise<Pick<DocumentEmailOptions, "blockedReason" | "providerConfigured" | "fromLabel" | "replyTo" | "redirectTo">> {
+    const account = await this.readActiveEmailProviderAccountTx(db);
+    const summary = account ? await this.summarizeEmailProviderAccount(account) : null;
+    return {
+      blockedReason: account ? null : "No email provider is connected - connect one under Settings -> Email.",
+      providerConfigured: !!account,
+      fromLabel: account ? formatEmailSender(account.fromName, account.fromAddress!) : null,
+      replyTo: summary?.effectiveReplyTo ?? null,
+      redirectTo: account?.redirectTo ?? null,
+    };
+  }
+
+  private async describeDocumentEmailMessages(rows: EmailMessageRow[]): Promise<EmailMessageInfo[]> {
+    const about = await this.emailAboutLabels(rows);
+    return rows.map((row) => this.describeEmailMessage(row, null, about.get(row.id) ?? null));
+  }
+
+  async getStatementEmailOptions(statementId: string): Promise<DocumentEmailOptions | undefined> {
+    const document = await this.getStatementDocument(statementId);
+    if (!document) return undefined;
+    const info = this.statementInfoOf(document);
+    const rows = await db
+      .select()
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "STATEMENT"), eq(emailMessages.documentId, document.id)))
+      .orderBy(desc(emailMessages.createdAt));
+    return {
+      kind: "STATEMENT",
+      documentLabel: this.statementLabelOf(info),
+      ...(await this.documentEmailOptionsBase()),
+      defaultTo: await this.resolveStatementEmailRecipientTx(db, document),
+      payer: null,
+      attachmentName: statementFileName(info),
+      messages: await this.describeDocumentEmailMessages(rows),
+    };
+  }
+
+  async getServiceReportEmailOptions(serviceRecordId: string): Promise<DocumentEmailOptions | undefined> {
+    const [record] = await db.select().from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, serviceRecordId)));
+    if (!record) return undefined;
+    const rows = await db
+      .select()
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "SERVICE_REPORT"), eq(emailMessages.serviceRecordId, record.id)))
+      .orderBy(desc(emailMessages.createdAt));
+    const defaultTo = await this.resolveServiceReportEmailRecipientTx(db, record);
+    // Decision 3c: the payer, when that is somebody else - a property manager
+    // who wants proof of service. Offered, never copied by default.
+    const payer = await this.resolveInvoiceEmailRecipientTx(db, { locationId: record.locationId ?? null, customerId: record.customerId });
+    return {
+      kind: "SERVICE_REPORT",
+      documentLabel: `Service report ${serviceReportDay(record.serviceDate)}`,
+      ...(await this.documentEmailOptionsBase()),
+      defaultTo,
+      payer: payer.address && payer.address !== defaultTo.address ? payer : null,
+      attachmentName: await this.serviceReportFileNameTx(db, record),
+      messages: await this.describeDocumentEmailMessages(rows),
+    };
+  }
+
+  private normalizeEmailRecipients(input: { to: string[]; cc?: string[]; note?: string | null }): { to: string[]; cc: string[]; note: string | null } {
+    const normalize = (values: string[] | undefined, field: string): string[] => {
+      const out: string[] = [];
+      for (const value of values ?? []) {
+        const address = normalizeEmailAddress(value);
+        if (!address) {
+          throw new EmailProviderError(400, EMAIL_ERROR_CODES.ADDRESS_INVALID, `${field}: "${String(value).slice(0, 80)}" is not an email address`);
+        }
+        if (!out.includes(address)) out.push(address);
+      }
+      return out;
+    };
+    const to = normalize(input.to, "To");
+    const cc = normalize(input.cc, "CC").filter((address) => !to.includes(address));
+    if (!to.length) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.NO_RECIPIENT, "Enter at least one address to send to");
+    }
+    if (to.length + cc.length > EMAIL_MAX_RECIPIENTS) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.TOO_MANY_RECIPIENTS, `A message takes at most ${EMAIL_MAX_RECIPIENTS} addresses`);
+    }
+    return { to, cc, note: input.note?.trim() ? input.note.trim().slice(0, EMAIL_NOTE_MAX) : null };
+  }
+
+  // The message row and its outbox job for a statement or a service report.
+  // Writes QUEUED and answers at once; the worker sends it and stamps
+  // nothing. The request key makes a double click one message; the same key
+  // for another document is refused.
+  private async enqueueDocumentEmail(
+    target: { kind: "STATEMENT" | "SERVICE_REPORT"; documentId: string | null; serviceRecordId: string | null; customerId: string | null; locationId: string | null; subject: string },
+    input: SendDocumentEmailInput,
+    actor: AuditActor | null | undefined,
+  ): Promise<EmailMessageInfo> {
+    const { to, cc, note } = this.normalizeEmailRecipients(input);
+    if (!(await this.readActiveEmailProviderAccountTx(db))) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one under Settings -> Email.");
+    }
+    const answer = async (row: EmailMessageRow) => (await this.describeDocumentEmailMessages([row]))[0];
+    const answerExisting = async (): Promise<EmailMessageInfo | null> => {
+      const [existing] = await db
+        .select()
+        .from(emailMessages)
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, input.idempotencyKey)));
+      if (!existing) return null;
+      if (existing.kind !== target.kind || existing.documentId !== target.documentId || existing.serviceRecordId !== target.serviceRecordId) {
+        throw new EmailProviderError(409, EMAIL_ERROR_CODES.KEY_REUSED, "This request key was already used for another message - reopen the dialog and send again");
+      }
+      return answer(existing);
+    };
+    const repeated = await answerExisting();
+    if (repeated) return repeated;
+    try {
+      const row = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(emailMessages)
+          .values({
+            orgId: this.orgId,
+            kind: target.kind,
+            invoiceId: null,
+            documentId: target.documentId,
+            serviceRecordId: target.serviceRecordId,
+            customerId: target.customerId,
+            locationId: target.locationId,
+            toAddresses: to,
+            ccAddresses: cc,
+            subject: target.subject,
+            note,
+            includePayLink: false,
+            status: "QUEUED",
+            idempotencyKey: input.idempotencyKey,
+            sentByUserId: actor?.userId ?? null,
+            sentByLabel: actor?.actorLabel ?? null,
+          })
+          .returning();
+        const payload: SendEmailJobPayload = { messageId: inserted.id };
+        await recordOutboxEvent(tx, { orgId: this.orgId, port: EMAIL_OUTBOX_PORT, eventType: EMAIL_SEND_EVENT_TYPE, payload, idempotencyKey: `email:${inserted.id}` });
+        return inserted;
+      });
+      return answer(row);
+    } catch (err: any) {
+      // Two requests with one key at the same instant: the loser answers the winner's message.
+      const winner = err?.code === "23505" ? await answerExisting() : null;
+      if (winner) return winner;
+      throw err;
+    }
+  }
+
+  private async orgNameTx(reader: DbReader): Promise<string> {
+    const [org] = await reader.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, this.orgId));
+    return org?.name ?? "PestFlow";
+  }
+
+  async sendStatementEmail(statementId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
+    const document = await this.getStatementDocument(statementId);
+    if (!document) {
+      throw new EmailProviderError(404, EMAIL_ERROR_CODES.STATEMENT_NOT_FOUND, "Statement not found");
+    }
+    const info = this.statementInfoOf(document);
+    return this.enqueueDocumentEmail(
+      {
+        kind: "STATEMENT",
+        documentId: document.id,
+        serviceRecordId: null,
+        customerId: document.customerId ?? null,
+        locationId: document.locationId ?? null,
+        subject: statementEmailSubject(await this.orgNameTx(db), info.variant, info.periodFrom, info.periodTo),
+      },
+      input,
+      actor,
+    );
+  }
+
+  async sendServiceReportEmail(serviceRecordId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
+    const [record] = await db.select().from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, serviceRecordId)));
+    if (!record) {
+      throw new EmailProviderError(404, EMAIL_ERROR_CODES.SERVICE_RECORD_NOT_FOUND, "Service record not found");
+    }
+    return this.enqueueDocumentEmail(
+      {
+        kind: "SERVICE_REPORT",
+        documentId: null,
+        serviceRecordId: record.id,
+        customerId: record.customerId,
+        locationId: record.locationId ?? null,
+        subject: serviceReportEmailSubject(await this.orgNameTx(db), serviceReportDay(record.serviceDate)),
+      },
+      input,
+      actor,
+    );
+  }
+
+  // Where a message's History rows are written and under which names. An
+  // invoice's are on the invoice. A statement has no audit entity of its own
+  // (decision 6b): a location statement's and a letter's rows are on the
+  // LOCATION, an account statement's on the CUSTOMER (the account-level
+  // History). A service report's are on the ticket (6c). `about` is what
+  // each row's snapshot says the message carried - never a vendor id.
+  private async emailAuditTargetTx(reader: DbReader, row: EmailMessageRow): Promise<{
+    entityType: AuditEntityType;
+    entityId: string;
+    actions: Record<"emailed" | "failed" | "bounced" | "complained", AuditAction>;
+    about: Record<string, unknown>;
+  } | null> {
+    if (row.invoiceId) {
+      return {
+        entityType: "invoice",
+        entityId: row.invoiceId,
+        actions: { emailed: "invoice_emailed", failed: "invoice_email_failed", bounced: "invoice_email_bounced", complained: "invoice_email_complained" },
+        about: {},
+      };
+    }
+    if (row.kind === "STATEMENT") {
+      const entity = row.locationId ? { entityType: "location" as const, entityId: row.locationId } : row.customerId ? { entityType: "customer" as const, entityId: row.customerId } : null;
+      if (!entity) return null;
+      const [document] = row.documentId
+        ? await reader.select(this.statementInfoColumns).from(documents).where(and(eq(documents.orgId, this.orgId), eq(documents.id, row.documentId)))
+        : [];
+      return {
+        ...entity,
+        actions: { emailed: "statement_emailed", failed: "statement_email_failed", bounced: "statement_email_bounced", complained: "statement_email_complained" },
+        about: { statement: document ? this.statementLabelOf(this.statementInfoOf(document)) : "Statement", statementId: row.documentId },
+      };
+    }
+    if (row.kind === "SERVICE_REPORT" && row.serviceRecordId) {
+      const [record] = await reader.select({ serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, row.serviceRecordId)));
+      return {
+        entityType: "service_record",
+        entityId: row.serviceRecordId,
+        actions: { emailed: "service_report_emailed", failed: "service_report_email_failed", bounced: "service_report_email_bounced", complained: "service_report_email_complained" },
+        about: { serviceReport: record ? `Service report ${serviceReportDay(record.serviceDate)}` : "Service report" },
+      };
+    }
+    return null;
+  }
+
+  // What the worker sends for a statement or a service report: the words and
+  // the stored PDF. A statement's bytes are the stored row's, exactly as
+  // generated. A report is the ticket AS IT NOW STANDS (decision 5c): the
+  // stored document when the ticket has not been written since, a fresh
+  // render otherwise - the same bytes Open shows at that moment.
+  private async prepareDocumentEmail(message: EmailMessageRow): Promise<{ failure: string } | { built: BuiltEmail; attachment: { filename: string; contentBase64: string; contentType: string }; remitToEmail: string | null }> {
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, this.orgId));
+    const branding = this.documentBrandingOf(org);
+    if (message.kind === "STATEMENT") {
+      const document = message.documentId ? await this.getStatementDocument(message.documentId) : undefined;
+      if (!document) {
+        return { failure: "The statement no longer exists, so it was not emailed." };
+      }
+      const info = this.statementInfoOf(document);
+      const [location] = document.locationId
+        ? await db.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, document.locationId)))
+        : [];
+      const locationCount = info.variant === "ACCOUNT" && document.customerId
+        ? (await db.select({ id: locations.id }).from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.customerId, document.customerId)))).length
+        : null;
+      return {
+        built: buildStatementEmail({
+          orgName: branding.orgName,
+          variant: info.variant,
+          periodFrom: info.periodFrom,
+          periodTo: info.periodTo,
+          balanceCents: document.statementBalanceCents ?? null,
+          locationCount,
+          locationAddress: location ? formatLocationAddress(location) ?? (location.name.trim() || null) : null,
+          remitToPhone: branding.remitToPhone,
+          note: message.note,
+        }),
+        attachment: { filename: statementFileName(info), contentBase64: document.contentBase64, contentType: document.mimeType },
+        remitToEmail: branding.remitToEmail,
+      };
+    }
+    const [record] = message.serviceRecordId
+      ? await db.select().from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, message.serviceRecordId)))
+      : [];
+    const report = record ? await this.getOrCreateServiceReportDocument(record.id) : undefined;
+    if (!record || !report) {
+      return { failure: "The service ticket no longer exists, so its report was not emailed." };
+    }
+    const [location] = record.locationId
+      ? await db.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, record.locationId)))
+      : [];
+    return {
+      built: buildServiceReportEmail({
+        orgName: branding.orgName,
+        serviceDay: serviceReportDay(record.serviceDate),
+        locationAddress: location ? formatLocationAddress(location) ?? (location.name.trim() || null) : null,
+        remitToPhone: branding.remitToPhone,
+        note: message.note,
+      }),
+      attachment: { filename: report.fileName, contentBase64: report.document.contentBase64, contentType: report.document.mimeType },
+      remitToEmail: branding.remitToEmail,
+    };
+  }
+
+  /** A QUEUED message that will never be sent: FAILED with the reason, the transient pay link cleared, a History row where the message's document belongs (emailAuditTargetTx). A message already past QUEUED is left alone. */
   private async failEmailMessage(message: EmailMessageRow, reason: string): Promise<SendEmailJobResult> {
     const failureMessage = reason.slice(0, 500);
     await db.transaction(async (tx) => {
@@ -16970,13 +17361,14 @@ export class DatabaseStorage implements IStorage {
         .set({ status: "FAILED", failureMessage, statusAt: new Date(), payLinkEncrypted: null })
         .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
         .returning();
-      if (failed?.invoiceId) {
+      const target = failed ? await this.emailAuditTargetTx(tx, failed) : null;
+      if (failed && target) {
         await this.recordAuditLogTx(tx, {
-          entityType: "invoice",
-          entityId: failed.invoiceId,
-          action: "invoice_email_failed",
+          entityType: target.entityType,
+          entityId: target.entityId,
+          action: target.actions.failed,
           actor: SYSTEM_AUDIT_ACTOR,
-          after: { to: failed.toAddresses, cc: failed.ccAddresses, subject: failed.subject, reason: failureMessage, requestedBy: failed.sentByLabel },
+          after: { ...target.about, to: failed.toAddresses, cc: failed.ccAddresses, subject: failed.subject, reason: failureMessage, requestedBy: failed.sentByLabel },
         });
       }
     });
@@ -17004,19 +17396,33 @@ export class DatabaseStorage implements IStorage {
     if (!account) {
       return this.failEmailMessage(message, "No email provider is connected - connect one under Settings -> Email and send again.");
     }
-    const [invoice] = message.invoiceId
+    // Pass 47 (C6.3b): a statement or a service report - no invoice behind it.
+    const isInvoiceMessage = message.kind !== "STATEMENT" && message.kind !== "SERVICE_REPORT";
+    const [invoice] = isInvoiceMessage && message.invoiceId
       ? await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, message.invoiceId)))
       : [];
-    if (!invoice || !isInvoiceIssued(invoice.status)) {
+    if (isInvoiceMessage && (!invoice || !isInvoiceIssued(invoice.status))) {
       return this.failEmailMessage(message, "The invoice is no longer an issued invoice (it was voided or removed), so it was not emailed.");
     }
     const sender: AuditActor = { userId: message.sentByUserId, actorLabel: message.sentByLabel };
 
     let result: EmailSendResult;
     let payLink: { url: string; expiresAt: string } | null = null;
-    let documentId = "";
+    // An invoice message records the PDF it carried; a statement message was
+    // written pointing at its document; a report message points at none.
+    let documentId: string | null = message.documentId;
     const redirectedTo = account.redirectTo ?? null;
     try {
+      let built: BuiltEmail;
+      let attachment: { filename: string; contentBase64: string; contentType: string };
+      let remitToEmail: string | null;
+      if (!invoice) {
+        const prepared = await this.prepareDocumentEmail(message);
+        if ("failure" in prepared) {
+          return this.failEmailMessage(message, prepared.failure);
+        }
+        ({ built, attachment, remitToEmail } = prepared);
+      } else {
       const document = await this.getOrCreateInvoiceDocument(invoice.id);
       const context = await this.getInvoiceDocumentContext(invoice.id);
       if (!document || !context) {
@@ -17042,7 +17448,7 @@ export class DatabaseStorage implements IStorage {
           }
         }
       }
-      const built = buildInvoiceEmail({
+      built = buildInvoiceEmail({
         orgName: context.branding.orgName,
         billToName: context.billToName,
         invoiceNumber: invoice.invoiceNumber,
@@ -17054,17 +17460,20 @@ export class DatabaseStorage implements IStorage {
         remitToPhone: context.branding.remitToPhone,
         note: message.note,
       });
+      attachment = { filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType };
+      remitToEmail = context.branding.remitToEmail;
+      }
       const addressedTo = `To ${message.toAddresses.join(", ")}${message.ccAddresses.length ? `; CC ${message.ccAddresses.join(", ")}` : ""}`;
       const redirectNote = `Test redirect: this message was addressed - ${addressedTo} - and sent to ${redirectedTo} instead.`;
       result = await this.buildEmailProvider(account).send({
         from: formatEmailSender(account.fromName, account.fromAddress!),
-        replyTo: account.replyTo ?? normalizeEmailAddress(context.branding.remitToEmail),
+        replyTo: account.replyTo ?? normalizeEmailAddress(remitToEmail),
         to: redirectedTo ? [redirectedTo] : message.toAddresses,
         cc: redirectedTo ? [] : message.ccAddresses,
         subject: redirectedTo ? `[Test redirect] ${built.subject}` : built.subject,
         text: redirectedTo ? `${redirectNote}\n\n${built.text}` : built.text,
         html: redirectedTo ? `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#92400e;">${redirectNote.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>${built.html}` : built.html,
-        attachments: [{ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType }],
+        attachments: [attachment],
         idempotencyKey: `email-${message.id}`,
       });
     } catch (error) {
@@ -17087,6 +17496,21 @@ export class DatabaseStorage implements IStorage {
         .returning();
       if (!sent) return;
       await tx.insert(emailProviderMessages).values({ orgId: this.orgId, messageId: sent.id, provider: account.provider, providerMessageId: externalMessageId }).onConflictDoNothing();
+      if (!invoice) {
+        // Decision 5a: nothing is stamped - the message is the record. History
+        // says so where the document belongs (decisions 6b, 6c).
+        const target = await this.emailAuditTargetTx(tx, sent);
+        if (target) {
+          await this.recordAuditLogTx(tx, {
+            entityType: target.entityType,
+            entityId: target.entityId,
+            action: target.actions.emailed,
+            actor: sender,
+            after: { ...target.about, to: sent.toAddresses, cc: sent.ccAddresses, subject: sent.subject, ...(redirectedTo ? { redirectedTo } : {}) },
+          });
+        }
+        return;
+      }
       const locked = await this.lockInvoiceTx(tx, invoice.id);
       const stamped = !!locked && !locked.sentAt;
       if (stamped) {
@@ -17137,14 +17561,14 @@ export class DatabaseStorage implements IStorage {
     if (!link) {
       return { outcome: "unmatched" };
     }
-    const move: { to: EmailMessageStatus; from: EmailMessageStatus[]; action: AuditAction | null } =
+    const move: { to: EmailMessageStatus; from: EmailMessageStatus[]; action: "bounced" | "complained" | "failed" | null } =
       event.kind === "delivered"
         ? { to: "DELIVERED", from: ["SENT"], action: null }
         : event.kind === "bounced"
-          ? { to: "BOUNCED", from: ["SENT", "DELIVERED"], action: "invoice_email_bounced" }
+          ? { to: "BOUNCED", from: ["SENT", "DELIVERED"], action: "bounced" }
           : event.kind === "complained"
-            ? { to: "COMPLAINED", from: ["SENT", "DELIVERED"], action: "invoice_email_complained" }
-            : { to: "FAILED", from: ["SENT"], action: "invoice_email_failed" };
+            ? { to: "COMPLAINED", from: ["SENT", "DELIVERED"], action: "complained" }
+            : { to: "FAILED", from: ["SENT"], action: "failed" };
     const reason = event.reason?.slice(0, 500) ?? null;
     return db.transaction(async (tx) => {
       const [moved] = await tx
@@ -17155,13 +17579,16 @@ export class DatabaseStorage implements IStorage {
       if (!moved) {
         return { outcome: "duplicate" };
       }
-      if (move.action && moved.invoiceId) {
+      // Pass 47: the row goes where the message's document belongs - the
+      // invoice, the statement's location or customer, the report's ticket.
+      const target = move.action ? await this.emailAuditTargetTx(tx, moved) : null;
+      if (move.action && target) {
         await this.recordAuditLogTx(tx, {
-          entityType: "invoice",
-          entityId: moved.invoiceId,
-          action: move.action,
+          entityType: target.entityType,
+          entityId: target.entityId,
+          action: target.actions[move.action],
           actor: SYSTEM_AUDIT_ACTOR,
-          after: { to: moved.toAddresses, cc: moved.ccAddresses, subject: moved.subject, ...(reason ? { reason } : {}), ...(moved.redirectedTo ? { redirectedTo: moved.redirectedTo } : {}) },
+          after: { ...target.about, to: moved.toAddresses, cc: moved.ccAddresses, subject: moved.subject, ...(reason ? { reason } : {}), ...(moved.redirectedTo ? { redirectedTo: moved.redirectedTo } : {}) },
         });
       }
       return { outcome: event.kind };
@@ -17966,6 +18393,7 @@ export class DatabaseStorage implements IStorage {
         locationId: null,
         periodFrom: null,
         periodTo: null,
+        statementBalanceCents: null,
         generatedByUserId: null,
         generatedByLabel: null,
         contentHash,
@@ -18267,6 +18695,7 @@ export class DatabaseStorage implements IStorage {
     locationId: documents.locationId,
     periodFrom: documents.periodFrom,
     periodTo: documents.periodTo,
+    statementBalanceCents: documents.statementBalanceCents,
     generatedByUserId: documents.generatedByUserId,
     generatedByLabel: documents.generatedByLabel,
     contentHash: documents.contentHash,
@@ -18412,6 +18841,8 @@ export class DatabaseStorage implements IStorage {
     locationId: string | null;
     periodFrom: string | null;
     periodTo: string;
+    /** Pass 47: the closing balance the statement prints - what its email states. Null for a letter. */
+    balanceCents: number | null;
     context: StatementDocumentContext;
     actor?: AuditActor | null;
   }): Promise<StatementInfo> {
@@ -18427,6 +18858,7 @@ export class DatabaseStorage implements IStorage {
         locationId: input.locationId,
         periodFrom: input.periodFrom,
         periodTo: input.periodTo,
+        statementBalanceCents: input.balanceCents,
         generatedByUserId: input.actor?.userId ?? null,
         generatedByLabel: input.actor?.actorLabel ?? null,
         contentHash: createHash("sha256").update(pdfBuffer).digest("hex"),
@@ -18455,7 +18887,7 @@ export class DatabaseStorage implements IStorage {
       statement: data,
       branding: this.documentBrandingOf(org),
     };
-    const statement = await this.storeStatementDocument({ variant: "LOCATION", customerId: location.customerId, locationId: location.id, periodFrom: period.from, periodTo: period.to, context, actor });
+    const statement = await this.storeStatementDocument({ variant: "LOCATION", customerId: location.customerId, locationId: location.id, periodFrom: period.from, periodTo: period.to, balanceCents: data.closingBalanceCents, context, actor });
     return { statement, data };
   }
 
@@ -18488,7 +18920,7 @@ export class DatabaseStorage implements IStorage {
       statement: data,
       branding: this.documentBrandingOf(org),
     };
-    const statement = await this.storeStatementDocument({ variant: "ACCOUNT", customerId, locationId: null, periodFrom: period.from, periodTo: period.to, context, actor });
+    const statement = await this.storeStatementDocument({ variant: "ACCOUNT", customerId, locationId: null, periodFrom: period.from, periodTo: period.to, balanceCents: data.closingBalanceCents, context, actor });
     return { statement, data };
   }
 
@@ -18537,7 +18969,7 @@ export class DatabaseStorage implements IStorage {
       letter: data,
       branding: this.documentBrandingOf(org),
     };
-    const statement = await this.storeStatementDocument({ variant: "ZERO_BALANCE_LETTER", customerId: location.customerId, locationId: location.id, periodFrom: null, periodTo: asOf, context, actor });
+    const statement = await this.storeStatementDocument({ variant: "ZERO_BALANCE_LETTER", customerId: location.customerId, locationId: location.id, periodFrom: null, periodTo: asOf, balanceCents: null, context, actor });
     return { statement, data };
   }
 

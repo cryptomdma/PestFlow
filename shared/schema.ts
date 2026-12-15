@@ -1572,6 +1572,12 @@ export const documents = pgTable("documents", {
   locationId: varchar("location_id").references(() => locations.id),
   periodFrom: date("period_from"),
   periodTo: date("period_to"),
+  // Pass 47 (C6.3b): the closing balance a LOCATION / ACCOUNT statement
+  // printed, kept so the email that carries it can state the same figure
+  // without re-deriving it from a ledger that has moved since. Null on a
+  // letter, on every other kind and on a statement stored before Pass 47
+  // (its email then leaves the balance line out).
+  statementBalanceCents: integer("statement_balance_cents"),
   generatedByUserId: varchar("generated_by_user_id"),
   generatedByLabel: text("generated_by_label"),
   contentHash: text("content_hash").notNull(),
@@ -1785,9 +1791,21 @@ export const emailProviderAccounts = pgTable("email_provider_accounts", {
 export const emailMessages = pgTable("email_messages", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
-  kind: text("kind").notNull().default("INVOICE"), // INVOICE (statements and service reports are a later row)
+  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT (shared/email.ts EMAIL_MESSAGE_KINDS)
   invoiceId: varchar("invoice_id").references(() => invoices.id),
+  // An INVOICE message: the stored PDF it carried, set when it is sent. A
+  // STATEMENT message: the statement's document, set when it is queued (a
+  // statement's row is never deleted). Null on a SERVICE_REPORT message - a
+  // report's document row is deleted whenever the ticket is written again,
+  // so the message points at the ticket instead.
   documentId: varchar("document_id").references(() => documents.id),
+  // Pass 47 (C6.3b): what a non-invoice message is about. serviceRecordId is
+  // a SERVICE_REPORT message's ticket; customerId / locationId name whose
+  // statement or report it was (locationId null on an account statement), so
+  // the Email card's list can say so and History knows where to write.
+  serviceRecordId: varchar("service_record_id").references(() => serviceRecords.id),
+  customerId: varchar("customer_id").references(() => customers.id),
+  locationId: varchar("location_id").references(() => locations.id),
   toAddresses: jsonb("to_addresses").$type<string[]>().notNull(),
   ccAddresses: jsonb("cc_addresses").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   subject: text("subject").notNull(),
@@ -1810,6 +1828,8 @@ export const emailMessages = pgTable("email_messages", {
   orgCreatedIdx: index("email_messages_org_created_idx").on(table.orgId, table.createdAt),
   idempotency: uniqueIndex("email_messages_idempotency_uidx").on(table.orgId, table.idempotencyKey),
   batchIdx: index("email_messages_batch_key_idx").on(table.orgId, table.batchKey),
+  documentIdx: index("email_messages_document_id_idx").on(table.documentId),
+  serviceRecordIdx: index("email_messages_service_record_id_idx").on(table.serviceRecordId),
 }));
 
 // Pass 46 (C6.3): the vendor's id of a message it accepted - provider-side,

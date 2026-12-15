@@ -254,6 +254,22 @@ export type AuditAction =
   | "invoice_email_bounced"
   | "invoice_email_complained"
   | "invoice_marked_sent"
+  // Pass 47 (C6.3b): a statement or a service report by email - the same
+  // four outcomes as an invoice's, written where the document belongs.
+  // A statement has no audit entity of its own: a LOCATION statement's and a
+  // paid-in-full letter's rows are on the `location`, an ACCOUNT statement's
+  // on the `customer` (the account-level History). A service report's rows
+  // are on the ticket (`service_record`). `*_emailed` is signed by the user
+  // who sent it, the other three by "System". The snapshot names the
+  // document, to / cc, the subject and the test redirect - never a vendor id.
+  | "statement_emailed"
+  | "statement_email_failed"
+  | "statement_email_bounced"
+  | "statement_email_complained"
+  | "service_report_emailed"
+  | "service_report_email_failed"
+  | "service_report_email_bounced"
+  | "service_report_email_complained"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -328,6 +344,14 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   invoice_email_bounced: "Invoice email bounced",
   invoice_email_complained: "Invoice email marked as spam",
   invoice_marked_sent: "Invoice marked sent",
+  statement_emailed: "Statement emailed",
+  statement_email_failed: "Statement email failed",
+  statement_email_bounced: "Statement email bounced",
+  statement_email_complained: "Statement email marked as spam",
+  service_report_emailed: "Service report emailed",
+  service_report_email_failed: "Service report email failed",
+  service_report_email_bounced: "Service report email bounced",
+  service_report_email_complained: "Service report email marked as spam",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",

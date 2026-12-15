@@ -38,6 +38,7 @@ import { AddFeeAdjustmentDialog } from "@/components/add-fee-adjustment-dialog";
 import { InvoiceStatusBadge, InvoiceStatusIcon } from "@/components/invoice-status-badge";
 import { StatementDialog } from "@/components/statement-dialog";
 import { StatementDocumentActions } from "@/components/statement-document-actions";
+import { DocumentEmailSentLine } from "@/components/document-send-control";
 import { describeStatementPeriod, STATEMENT_VARIANT_LABELS, type StatementInfo } from "@shared/statements";
 import { ProcessCardDialog } from "@/components/process-card-dialog";
 import { CreditCard, DollarSign, FileText, ReceiptText } from "lucide-react";
@@ -730,7 +731,9 @@ export function LocationLedgerPanel({
                     {statement.locationId === null ? <Badge variant="secondary" className="text-xs">All locations</Badge> : null}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Generated {formatDate(statement.generatedAt)}{statement.generatedByLabel ? ` by ${statement.generatedByLabel}` : ""} - stored; statements are not emailed yet
+                    Generated {formatDate(statement.generatedAt)}{statement.generatedByLabel ? ` by ${statement.generatedByLabel}` : ""} - stored
+                    {/* Pass 47 (C6.3b, decision 5b): the latest email of this statement - shown to SEND_INVOICE holders. */}
+                    <DocumentEmailSentLine target={{ kind: "statement", statementId: statement.id }} />
                   </p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
