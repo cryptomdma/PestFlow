@@ -35,18 +35,61 @@ import { Paperclip, Send } from "lucide-react";
 // worker sends it, so the read is polled while anything is queued. The
 // component renders nothing for a role without SEND_INVOICE (decision 7).
 
+// Pass 48 (C6.3c) adds a payment's receipt and a refund's notice: words only
+// (no attachment), to the Bill To address. A ledger can list many payments,
+// so those two read their options only while the dialog is open; what was
+// already sent comes from one read per location (usePaymentEmails).
+
 export type DocumentSendTarget =
   | { kind: "statement"; statementId: string }
-  | { kind: "serviceReport"; serviceRecordId: string };
+  | { kind: "serviceReport"; serviceRecordId: string }
+  | { kind: "paymentReceipt"; paymentId: string }
+  | { kind: "refundNotice"; refundId: string };
 
-function optionsKey(target: DocumentSendTarget): string[] {
-  return target.kind === "statement"
-    ? ["/api/statements", target.statementId, "email-options"]
-    : ["/api/service-records", target.serviceRecordId, "report-email-options"];
-}
-
-function sendUrl(target: DocumentSendTarget): string {
-  return target.kind === "statement" ? `/api/statements/${target.statementId}/email` : `/api/service-records/${target.serviceRecordId}/report-email`;
+/** Everything that differs by what is being sent. */
+function describeTarget(target: DocumentSendTarget): { id: string; optionsKey: string[]; sendUrl: string; noun: string; lazy: boolean; buttonLabel: string | null; noAddress: string } {
+  switch (target.kind) {
+    case "statement":
+      return {
+        id: target.statementId,
+        optionsKey: ["/api/statements", target.statementId, "email-options"],
+        sendUrl: `/api/statements/${target.statementId}/email`,
+        noun: "statement",
+        lazy: false,
+        buttonLabel: null,
+        noAddress: "No email address is on file for this statement's Bill To - type one. To keep it, add a billing email to the billing profile.",
+      };
+    case "serviceReport":
+      return {
+        id: target.serviceRecordId,
+        optionsKey: ["/api/service-records", target.serviceRecordId, "report-email-options"],
+        sendUrl: `/api/service-records/${target.serviceRecordId}/report-email`,
+        noun: "service report",
+        lazy: false,
+        buttonLabel: null,
+        noAddress: "No email address is on file for the service location's primary contact or the customer - type one.",
+      };
+    case "paymentReceipt":
+      return {
+        id: target.paymentId,
+        optionsKey: ["/api/payments", target.paymentId, "receipt-email-options"],
+        sendUrl: `/api/payments/${target.paymentId}/receipt-email`,
+        noun: "receipt",
+        lazy: true,
+        buttonLabel: "Receipt",
+        noAddress: "No email address is on file for this location's Bill To - type one. To keep it, add a billing email to the billing profile.",
+      };
+    case "refundNotice":
+      return {
+        id: target.refundId,
+        optionsKey: ["/api/payment-refunds", target.refundId, "notice-email-options"],
+        sendUrl: `/api/payment-refunds/${target.refundId}/notice-email`,
+        noun: "refund notice",
+        lazy: true,
+        buttonLabel: "Send notice",
+        noAddress: "No email address is on file for this location's Bill To - type one. To keep it, add a billing email to the billing profile.",
+      };
+  }
 }
 
 function useCanSend(): boolean {
@@ -56,7 +99,7 @@ function useCanSend(): boolean {
 
 function useDocumentEmailOptions(target: DocumentSendTarget, enabled: boolean) {
   return useQuery<DocumentEmailOptions>({
-    queryKey: optionsKey(target),
+    queryKey: describeTarget(target).optionsKey,
     enabled,
     // While a message is queued the worker is about to send it: read its state back.
     refetchInterval: (query) => (query.state.data?.messages.some((message) => message.status === "QUEUED") ? 2000 : false),
@@ -70,6 +113,8 @@ function formatDay(value: string | Date | null): string {
 /** Decision 5b: "emailed to X on <date>" for the latest message of a document, or what went wrong with it. Empty until something was sent, and for a role without SEND_INVOICE. */
 export function describeLatestDocumentEmail(message: EmailMessageInfo | undefined): string | null {
   if (!message) return null;
+  // Pass 48: an automatic message with nobody to write to.
+  if (!message.to.length) return "not emailed - no email address on file";
   const to = message.to.join(", ");
   if (message.status === "QUEUED") return `sending to ${to}...`;
   if (emailMessageHasProblem(message.status)) return `email to ${to} ${describeEmailMessageStatus(message.status).toLowerCase()}`;
@@ -79,9 +124,32 @@ export function describeLatestDocumentEmail(message: EmailMessageInfo | undefine
 export function DocumentEmailSentLine({ target, prefix = " - " }: { target: DocumentSendTarget; prefix?: string }) {
   const canSend = useCanSend();
   const { data: options } = useDocumentEmailOptions(target, canSend);
-  const latest = options?.messages[0];
+  return canSend ? <LatestEmailText latest={options?.messages[0]} prefix={prefix} /> : null;
+}
+
+const PAYMENT_EMAILS_KEY = "/api/payments/emails/by-location";
+
+/** Pass 48: every receipt and refund notice about a location's payments, newest first. Empty for a role without SEND_INVOICE. */
+export function usePaymentEmails(locationId: string): EmailMessageInfo[] {
+  const canSend = useCanSend();
+  const { data } = useQuery<EmailMessageInfo[]>({
+    queryKey: [PAYMENT_EMAILS_KEY, locationId],
+    enabled: canSend && !!locationId,
+    refetchInterval: (query) => (query.state.data?.some((message) => message.status === "QUEUED") ? 2000 : false),
+  });
+  const queuedCount = data?.filter((message) => message.status === "QUEUED").length ?? 0;
+  const lastQueued = useRef(0);
+  useEffect(() => {
+    if (queuedCount < lastQueued.current) invalidateAuditViews();
+    lastQueued.current = queuedCount;
+  }, [queuedCount]);
+  return data ?? [];
+}
+
+/** "Receipt emailed to X on Dec 16, 2026", or what went wrong with it. Nothing until something was sent. */
+export function LatestEmailText({ latest, prefix = "" }: { latest: EmailMessageInfo | undefined; prefix?: string }) {
   const text = describeLatestDocumentEmail(latest);
-  if (!canSend || !text || !latest) return null;
+  if (!text || !latest) return null;
   return (
     <span className={emailMessageHasProblem(latest.status) ? "font-medium text-destructive" : undefined} title={latest.failureMessage ?? undefined} data-testid="text-document-email-latest">
       {prefix}
@@ -99,8 +167,15 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
   const [note, setNote] = useState("");
   const [ccPayer, setCcPayer] = useState(false);
   const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
-  const queryKey = optionsKey(target);
-  const { data: options } = useDocumentEmailOptions(target, canSend);
+  const { id: testId, optionsKey: queryKey, sendUrl, noun, lazy, buttonLabel, noAddress } = describeTarget(target);
+  const { data: options, isFetching } = useDocumentEmailOptions(target, canSend && (!lazy || open));
+  // A lazy dialog opens before its options are read: fill To once, when they arrive.
+  const toFilled = useRef(true);
+  useEffect(() => {
+    if (!open || toFilled.current || !options || isFetching) return;
+    toFilled.current = true;
+    setTo((current) => current || (options.defaultTo.address ?? ""));
+  }, [open, options, isFetching]);
 
   const queuedCount = options?.messages.filter((message) => message.status === "QUEUED").length ?? 0;
   const lastQueued = useRef(0);
@@ -110,11 +185,13 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
     lastQueued.current = queuedCount;
   }, [queuedCount]);
 
-  const isStatement = target.kind === "statement";
-  const noun = isStatement ? "statement" : "service report";
-
   const openDialog = () => {
-    setTo(options?.defaultTo.address ?? "");
+    if (lazy) {
+      // What was read on an earlier open may be out of date (the address, what was sent).
+      queryClient.removeQueries({ queryKey });
+      toFilled.current = false;
+    }
+    setTo(lazy ? "" : options?.defaultTo.address ?? "");
     setCc("");
     setNote("");
     setCcPayer(false);
@@ -137,16 +214,16 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
 
   const send = useMutation({
     mutationFn: async () =>
-      (await apiRequest("POST", sendUrl(target), {
+      (await apiRequest("POST", sendUrl, {
         to: parsedTo.addresses,
         cc: ccAddresses,
         note: note.trim() || null,
         idempotencyKey: requestKey,
       })).json() as Promise<EmailMessageInfo>,
     onSuccess: (message) => {
-      queryClient.invalidateQueries({ queryKey });
+      queryClient.invalidateQueries({ queryKey: lazy ? [PAYMENT_EMAILS_KEY] : queryKey });
       setOpen(false);
-      toast({ title: `The ${noun} is queued for email`, description: `To ${message.to.join(", ")}. A failure shows beside the Send button.` });
+      toast({ title: `The ${noun} is queued for email`, description: `To ${message.to.join(", ")}. A failure shows ${lazy ? `on the ${target.kind === "refundNotice" ? "refund's" : "payment's"} line` : "beside the Send button"}.` });
     },
     onError: (err: Error) => toast({ title: `The ${noun} was not emailed`, description: getApiErrorMessage(err), variant: "destructive" }),
   });
@@ -155,8 +232,7 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
 
   const latest = options?.messages[0];
   const hasHistory = (options?.messages.length ?? 0) > 0;
-  const label = hasHistory ? "Send again" : "Send";
-  const testId = isStatement ? target.statementId : target.serviceRecordId;
+  const label = buttonLabel ?? (hasHistory ? "Send again" : "Send");
 
   return (
     <>
@@ -166,13 +242,13 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
         size="sm"
         className={compact ? "h-6 gap-1 px-2 text-xs" : "gap-1"}
         onClick={openDialog}
-        title={`Email the ${noun} PDF to the customer`}
+        title={lazy ? `Email the customer a ${noun}` : `Email the ${noun} PDF to the customer`}
         data-testid={`button-send-${target.kind}-${testId}`}
       >
         <Send className="h-3 w-3" />
         {label}
       </Button>
-      {latest && latest.status === "QUEUED" ? (
+      {lazy ? null : latest && latest.status === "QUEUED" ? (
         <span className="text-xs text-muted-foreground" data-testid={`text-document-email-state-${testId}`}>Sending...</span>
       ) : latest && emailMessageHasProblem(latest.status) ? (
         <span className="text-xs font-medium text-destructive" title={latest.failureMessage ?? undefined} data-testid={`text-document-email-state-${testId}`}>
@@ -187,7 +263,7 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
             <DialogDescription>
               {options?.fromLabel
                 ? `Emailed from ${options.fromLabel}${options.replyTo ? `; replies go to ${options.replyTo}` : ""}. Nothing is stamped on the ${noun}: the list below is the record of what was sent.`
-                : `Emails the ${noun} PDF to the customer.`}
+                : lazy ? `Emails the customer a ${noun}.` : `Emails the ${noun} PDF to the customer.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -211,9 +287,7 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
                   ? "Checking..."
                   : options.defaultTo.address
                     ? `${options.defaultTo.sourceLabel}. A change here is for this message only.`
-                    : isStatement
-                      ? "No email address is on file for this statement's Bill To - type one. To keep it, add a billing email to the billing profile."
-                      : "No email address is on file for the service location's primary contact or the customer - type one."}
+                    : noAddress}
               </p>
             </div>
             <div className="space-y-1.5">
@@ -233,10 +307,14 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
               <Label htmlFor="document-send-note">Add a note (optional)</Label>
               <Textarea id="document-send-note" rows={3} maxLength={EMAIL_NOTE_MAX} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Printed above the message's own words" data-testid="input-document-send-note" />
             </div>
-            {options ? (
+            {options?.attachmentName ? (
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                <Paperclip className="h-3 w-3" /> {options.attachmentName} is attached{isStatement ? "" : " - the ticket as it stands now"}.
+                <Paperclip className="h-3 w-3" /> {options.attachmentName} is attached{target.kind === "statement" ? "" : " - the ticket as it stands now"}.
               </p>
+            ) : target.kind === "paymentReceipt" ? (
+              <p className="text-xs text-muted-foreground">The email states the payment as it stands now: the amount, date and method, the invoices it is applied to and what is on account. Nothing is attached.</p>
+            ) : target.kind === "refundNotice" ? (
+              <p className="text-xs text-muted-foreground">The email states the amount refunded and the original payment. The refund's reason and the invoice are not mentioned. Nothing is attached.</p>
             ) : null}
             {addressProblem ? <p className="text-xs text-destructive" data-testid="text-document-send-address-problem">{addressProblem}</p> : null}
           </div>

@@ -19,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   AlertDialog,
@@ -45,6 +46,7 @@ import {
   type EmailMessageInfo,
   type EmailProviderAccountInput,
   type EmailProviderAccountSummary,
+  type PaymentEmailSettings,
 } from "@shared/email";
 import { Mail } from "lucide-react";
 
@@ -116,6 +118,18 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
     },
   });
 
+  // Pass 48 (C6.3c): the two messages nobody clicks - each switch saves at once, off until turned on.
+  const { data: automatic } = useQuery<PaymentEmailSettings>({ queryKey: ["/api/settings/payment-emails"] });
+  const saveAutomatic = useMutation({
+    mutationFn: async (patch: Partial<PaymentEmailSettings>) => (await apiRequest("PATCH", "/api/settings/payment-emails", patch)).json() as Promise<PaymentEmailSettings>,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/settings/payment-emails"] });
+      invalidateAuditViews();
+      toast({ title: "Automatic emails updated" });
+    },
+    onError: (err: Error) => toast({ title: "Automatic emails not updated", description: getApiErrorMessage(err), variant: "destructive" }),
+  });
+
   const configured = !!summary?.configured;
   const encryptionReady = summary?.encryptionReady ?? true;
   const sameProvider = configured && summary?.provider === form.provider;
@@ -145,7 +159,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
             </div>
             <p className="text-xs text-muted-foreground">
               {configured
-                ? "Invoices are emailed from the invoice's Send button, from Batch Invoice's Email all and from Generate & Send; a statement and a service report from the Send button beside each. Receipts and refund notices are not emailed yet."
+                ? "Invoices are emailed from the invoice's Send button, from Batch Invoice's Email all and from Generate & Send; a statement and a service report from the Send button beside each; a payment's receipt and a refund's notice from the payment's row on the location's Invoices tab, or automatically below."
                 : "Connect Resend to email invoices to customers. Until then an invoice can only be marked sent by hand."}
             </p>
             {configured && (
@@ -243,6 +257,36 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
             </div>
           </form>
         )}
+
+        <div className="space-y-2" data-testid="block-automatic-emails">
+          <p className="text-sm font-medium">Automatic emails</p>
+          {([
+            { field: "receipts", label: "Email a receipt when a payment is taken", help: "For a payment recorded against an invoice, collected at a visit, or made by card. Money put straight on the account does not send one - use Receipt on the payment's row." },
+            { field: "refundNotices", label: "Email a notice when a refund is made", help: "For a refund made here, recorded here, or made in the payment provider's dashboard." },
+          ] as const).map(({ field, label, help }) => {
+            const on = automatic?.[field] ?? false;
+            return (
+              <div key={field} className="space-y-0.5">
+                <div className="flex items-center gap-3">
+                  <Switch
+                    id={`automatic-email-${field}`}
+                    checked={on}
+                    onCheckedChange={(value) => saveAutomatic.mutate({ [field]: value })}
+                    disabled={!canManageSettings || !automatic || saveAutomatic.isPending || (!configured && !on)}
+                    data-testid={`switch-automatic-email-${field}`}
+                  />
+                  <Label htmlFor={`automatic-email-${field}`} className="font-normal">{label}</Label>
+                </div>
+                <p className="text-xs text-muted-foreground">{help}</p>
+              </div>
+            );
+          })}
+          <p className="text-xs text-muted-foreground">
+            {configured
+              ? "Each goes once, to the Bill To address, and nothing is sent for payments already taken. If your payment provider also emails customers about payments and refunds, turn that off in its dashboard or a card customer gets two."
+              : "Connect an email provider to turn these on."}
+          </p>
+        </div>
 
         {canSeeMessages && (
           <div className="space-y-2" data-testid="block-email-messages">

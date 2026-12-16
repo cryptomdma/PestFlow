@@ -270,6 +270,19 @@ export type AuditAction =
   | "service_report_email_failed"
   | "service_report_email_bounced"
   | "service_report_email_complained"
+  // Pass 48 (C6.3c): a receipt or a refund notice by email, all on the
+  // `payment`. `*_emailed` is signed by whoever sent it - a user, "System"
+  // for an automatic one, "Customer (pay link)" for one asked for on the pay
+  // page; the other three by "System". The snapshot names what was sent, to /
+  // cc, the subject and the test redirect - never a vendor id.
+  | "receipt_emailed"
+  | "receipt_email_failed"
+  | "receipt_email_bounced"
+  | "receipt_email_complained"
+  | "refund_notice_emailed"
+  | "refund_notice_email_failed"
+  | "refund_notice_email_bounced"
+  | "refund_notice_email_complained"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -352,6 +365,14 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   service_report_email_failed: "Service report email failed",
   service_report_email_bounced: "Service report email bounced",
   service_report_email_complained: "Service report email marked as spam",
+  receipt_emailed: "Receipt emailed",
+  receipt_email_failed: "Receipt email failed",
+  receipt_email_bounced: "Receipt email bounced",
+  receipt_email_complained: "Receipt email marked as spam",
+  refund_notice_emailed: "Refund notice emailed",
+  refund_notice_email_failed: "Refund notice email failed",
+  refund_notice_email_bounced: "Refund notice email bounced",
+  refund_notice_email_complained: "Refund notice email marked as spam",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",

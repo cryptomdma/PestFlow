@@ -43,7 +43,9 @@ const perIpLimiter = createRateLimiter(PAY_LINK_RATE_LIMITS.perIp);
 const unknownPerIpLimiter = createRateLimiter(PAY_LINK_RATE_LIMITS.unknownPerIp);
 const attemptsPerLinkLimiter = createRateLimiter(PAY_LINK_RATE_LIMITS.attemptsPerLink);
 
-const intentSchema = z.object({ amountCents: z.number().int().positive(), payerName: z.string().max(400) }).strict();
+const intentSchema = z
+  .object({ amountCents: z.number().int().positive(), payerName: z.string().max(400), receiptEmail: z.string().max(400).nullable().optional() })
+  .strict();
 const completeSchema = z.object({ paymentIntentId: z.string().trim().min(3).max(255) }).strict();
 
 function setPrivateHeaders(res: Response): void {

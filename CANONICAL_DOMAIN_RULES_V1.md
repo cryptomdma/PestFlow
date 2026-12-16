@@ -1590,7 +1590,7 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   standing - the billing profile's `autoChargeOnFile` as the invoice froze it at issue, or an agreement that
   names its own card (§4, §9) - but the act is the office's: it confirms a list, and each invoice on it becomes
   one card Payment for what the invoice can still take. Nothing in the nightly billing run or in invoice
-  generation charges a card.
+  generation charges a card (an unattended nightly auto-charge is future work - C6.6).
 * A card **keyed in for one payment** (Pass 43, C6.2c - "Process card") is the same kind of Payment: settled by
   the provider, `CAPTURED` at once, never voided or hand-confirmed, refunded through the provider. It names **no invoice**: it
   lands on the Location's account as unapplied money (optionally designated to an Agreement, as a deposit by
@@ -1607,7 +1607,8 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   "Canonical rule - the pay link" below).
 * Cash, check and "other" post `PENDING`; a check confirms on clearance, cash only by a user with
   cash-handling authority. A pending payment may be applied and shows on the invoice; it **counts**
-  only once confirmed.
+  only once confirmed. The customer's receipt does not wait for that (Pass 48). A check that bounces after it
+  was confirmed is undone by hand - release, then void; a returned-payment action is C6.5.
 * The unapplied balance lives at the **Location** (rule 1: location is the canonical customer record),
   never the customer. A payment may be **designated** toward an Agreement — intent, recorded at
   collection. **Application** to an Invoice is the fact, an explicit, role-gated, audit-logged act.
@@ -1697,13 +1698,15 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
   opening until it expires and says "paid"; it takes no payment.
 * The public routes are rate limited per address and per link, answer `no-store` / `no-referrer` /
   `noindex`, and are logged with the token replaced.
+* Since Pass 48, while the organization can send email, the form offers "Email me a receipt (optional)" - the one
+  address the page ever asks for, used for that receipt only (the receipts rule below).
 
 ### Canonical rule — emailing an invoice (PLAN_ROADMAP_V2.md C6.3; Pass 46)
 
 * An **issued** Invoice can be emailed to the customer (`SEND_INVOICE`): **Send** in the invoice modal's
   header, "Email all" after a batch, "Generate & Send" at finalization. A DRAFT or a VOID Invoice is never
-  emailed. A statement and a service report are emailed by the rule after this one (Pass 47); receipts and
-  refund notices are not emailed (C6.3c).
+  emailed. A statement and a service report are emailed by the rule after this one (Pass 47), a payment's
+  receipt and a refund's notice by the one after that (Pass 48).
 * **Who it goes to** follows the Bill To rule: the resolved BillingProfile's `billingEmail`; else the primary
   Contact of the Location that profile bills - the Invoice's own Location when it has an override profile,
   otherwise the Account's primary Location; else the Customer's email; else nobody. It is never the service
@@ -1748,7 +1751,33 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
 * **Sending stamps nothing.** Neither document has a sent date; its messages are the record of what was sent,
   to whom and when. A statement message points at its document; a service report message points at the
   **ticket**, because the stored report is retired when the ticket is rewritten (§12).
-* Nothing is sent without a click: no batch, no schedule (C6.3e), nothing at finalization (C6.3d).
+* Neither document is sent without a click: no batch, no schedule (C6.3e), nothing at finalization (C6.3d).
+
+### Canonical rule — payment receipts and refund notices (PLAN_ROADMAP_V2.md C6.3c; owner 2026-12-16; Pass 48)
+
+* **A receipt is proof that the customer paid, when they paid.** Cash, a check or "other" has one from the moment
+  it is **recorded** - not from the office's confirmation, which proves nothing either: a confirmed check can still
+  bounce. Card and bank money has one once the provider says it moved. A payment that failed, was voided or was
+  refunded in full has none.
+* **By hand, always**: Receipt on the Payment's row, Send notice on each refund's line (`SEND_INVOICE`). **By
+  itself, only if the organization says so**: two switches (`MANAGE_SETTINGS`), both off until turned on. Turning
+  one on says nothing about the past.
+* **An automatic receipt marks a payment being taken**: one recorded against an Invoice, collected at a visit, or
+  made by card or bank debit. Money put straight on the account, a credit, an application made later and the
+  office's confirmation send nothing - a statement already shows those. An automatic notice goes once per completed
+  refund, also one made at the provider. Never more than one automatic message per Payment or refund.
+* **Who it goes to**: the Bill To rule, read from the Payment's Location. A customer paying through a pay link may
+  type an address for that one receipt; it goes there instead, whatever the switch says, and only if the payment
+  succeeds. The address is kept on the message and never written to the Customer, a Contact or a BillingProfile.
+* **What it says**: words only, no document and no pay link, describing the Payment **as it stands when sent**. A
+  receipt: the amount, date and method, each Invoice it is applied to and what that Invoice still owes, what stays
+  on the account, what was refunded. An Invoice is called "paid in full" only when the Payment counts. A refund
+  notice: the refund, the Payment it came from, where the money goes. It **names no Invoice** - a refund is usually
+  followed by a write-off or a Credit Memo - and neither ever carries the Payment's memo or the reason staff typed.
+* **Email never stands in the way of money.** A message that cannot be written or sent changes nothing about the
+  Payment. With nobody to write to, the message is kept as `FAILED` and says so.
+* Nothing is stamped on the Payment; its messages are the record. Voiding a Payment sends nothing; a receipt still
+  queued then is not sent.
 
 ### Required fields
 
@@ -1886,6 +1915,12 @@ can take when the job runs. A decline, a 3-D Secure demand and a rule refusal ar
 event is `SENT` with its result and is never retried; only a job that throws before an answer is retried,
 with a growing delay, up to five attempts. A retry cannot charge twice: the charge's request key is the
 event's id, so a job that already wrote its Payment answers that Payment.
+
+**Receipts and refund notices (Pass 48, C6.3c)** are `email_messages` rows that point at the Payment (`paymentId`)
+and, for a notice, at its `payment_refunds` row (`paymentRefundId`); nothing about them is on the Payment. The
+automatic one is written in the same transaction as the money, behind a savepoint, under the Payment's or the
+refund's own request key - so a repeated request, a worker's retry or a second webhook delivery adds none. The rule
+is §13 "payment receipts and refund notices".
 
 **A keyed-in card (Pass 43, C6.2c - "Process card").** Two routes under `CHARGE_CARD`:
 `POST /api/locations/:locationId/card-payments/intent` asks the provider for an on-session payment intent when
@@ -2140,7 +2175,12 @@ the same four - `statement_emailed` / `statement_email_failed` / `statement_emai
 "emailed", "System" for the other three), with To, CC, the redirect and what the message was about. Neither
 document is an audit entity: a location statement's or a paid-in-full letter's rows are on the `location`, an
 account statement's on the `customer` (account level, no location), a service report's on the
-`service_record`. The org's email provider account (`email_provider_account`: `created` /
+`service_record`. Since Pass 48 (C6.3c) a receipt and a refund notice write the same four on the **`payment`** -
+`receipt_emailed` / `receipt_email_failed` / `receipt_email_bounced` / `receipt_email_complained` and
+`refund_notice_emailed` / `refund_notice_email_failed` / `refund_notice_email_bounced` /
+`refund_notice_email_complained`; an automatic one is signed "System" throughout, one the customer asked for on the
+pay page "Customer (pay link)" when it goes out. One that had nobody to go to writes `*_email_failed` at once. The
+two switches are `app_setting` rows. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the

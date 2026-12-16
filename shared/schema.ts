@@ -1791,7 +1791,7 @@ export const emailProviderAccounts = pgTable("email_provider_accounts", {
 export const emailMessages = pgTable("email_messages", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
-  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT (shared/email.ts EMAIL_MESSAGE_KINDS)
+  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
   invoiceId: varchar("invoice_id").references(() => invoices.id),
   // An INVOICE message: the stored PDF it carried, set when it is sent. A
   // STATEMENT message: the statement's document, set when it is queued (a
@@ -1806,6 +1806,11 @@ export const emailMessages = pgTable("email_messages", {
   serviceRecordId: varchar("service_record_id").references(() => serviceRecords.id),
   customerId: varchar("customer_id").references(() => customers.id),
   locationId: varchar("location_id").references(() => locations.id),
+  // Pass 48 (C6.3c): the payment a receipt or a refund notice is about, and
+  // the refund a notice is about. An automatic message with nobody to write
+  // to has an empty `toAddresses` and is FAILED from the start.
+  paymentId: varchar("payment_id").references(() => payments.id),
+  paymentRefundId: varchar("payment_refund_id").references(() => paymentRefunds.id),
   toAddresses: jsonb("to_addresses").$type<string[]>().notNull(),
   ccAddresses: jsonb("cc_addresses").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   subject: text("subject").notNull(),
@@ -1830,6 +1835,7 @@ export const emailMessages = pgTable("email_messages", {
   batchIdx: index("email_messages_batch_key_idx").on(table.orgId, table.batchKey),
   documentIdx: index("email_messages_document_id_idx").on(table.documentId),
   serviceRecordIdx: index("email_messages_service_record_id_idx").on(table.serviceRecordId),
+  paymentIdx: index("email_messages_payment_id_idx").on(table.paymentId),
 }));
 
 // Pass 46 (C6.3): the vendor's id of a message it accepted - provider-side,

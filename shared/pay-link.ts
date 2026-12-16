@@ -30,6 +30,12 @@
 // Whatever the invoice can no longer take (it was paid another way while the
 // page was open) stays unapplied on the location's account.
 //
+// Pass 48 (C6.3c): while an email provider is connected the form also offers
+// "Email me a receipt". The address travels in the intent's metadata, so the
+// receipt goes out whoever records the payment - the browser or the webhook -
+// and only for money that arrived. It is kept on the message, never on the
+// customer.
+//
 // An unknown, expired or revoked link and a link to a voided invoice all get
 // ONE answer (404, PAY_LINK_GENERIC_MESSAGE) that names nothing. A paid
 // invoice's link keeps showing "paid" until it expires.
@@ -60,6 +66,9 @@ export const PAY_LINK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 export const PAY_LINK_PAYER_NAME_MAX = 100;
 
+/** The intent metadata key that carries the address typed under "Email me a receipt" (Pass 48). */
+export const PAY_LINK_RECEIPT_EMAIL_KEY = "pestflowReceiptEmail";
+
 /** The one answer for an unknown / expired / revoked link and a voided invoice (decision 2e) - it names nothing. */
 export const PAY_LINK_GENERIC_MESSAGE = "This payment link is no longer active. Please contact the company that sent it.";
 
@@ -86,6 +95,8 @@ export const PAY_LINK_ERROR_CODES = {
   UNAVAILABLE: "PAY_LINK_UNAVAILABLE",
   /** 400: the name on the card is missing. */
   PAYER_NAME_REQUIRED: "PAY_LINK_PAYER_NAME_REQUIRED",
+  /** 400: what was typed under "Email me a receipt" is not an email address. */
+  RECEIPT_EMAIL_INVALID: "PAY_LINK_RECEIPT_EMAIL_INVALID",
   /** 400: the intent named was not started from this link. */
   INTENT_MISMATCH: "PAY_LINK_INTENT_MISMATCH",
   // The office side (the invoice modal).
@@ -169,6 +180,8 @@ export interface PublicPayView {
     paymentMethodConfigurationId: string | null;
     currency: string;
   } | null;
+  /** Pass 48: an email provider is connected, so the form may offer "Email me a receipt". */
+  receiptEmailOffered: boolean;
   expiresAt: string | Date;
 }
 
@@ -176,6 +189,8 @@ export interface PublicPayView {
 export interface PublicPayIntentInput {
   amountCents: number;
   payerName: string;
+  /** Pass 48: optional - where the customer wants a receipt. */
+  receiptEmail?: string | null;
 }
 
 /** What the browser needs to confirm the payment with the provider's form. */
@@ -200,6 +215,8 @@ export interface PublicPayResult {
   reference: string | null;
   receivedAt: string | Date | null;
   failureMessage: string | null;
+  /** Pass 48: the receipt the customer asked for on this page is on its way. */
+  receiptEmailed: boolean;
   view: PublicPayView;
 }
 

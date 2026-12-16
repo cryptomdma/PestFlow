@@ -39,6 +39,20 @@
 //   6  email_messages.kind says which; a statement message points at its
 //      document, a report message at its ticket (a report's stored document
 //      is deleted whenever the ticket is written again).
+//
+// Pass 48 (C6.3c) - payment receipts and refund notices, same row, job and
+// port (Part E, "Owner's decisions of 2026-12-16 for Pass 48"):
+//   1  a receipt exists from the moment a payment is taken (shared/payments.ts
+//      describeReceiptBlock); no decline notice.
+//   2  two org switches, both off by default (PAYMENT_EMAIL_SETTING_KEYS),
+//      send one automatically; a button sends one by hand either way. Money
+//      put straight on the account never sends one by itself.
+//   3  the Bill To rule; a payer on the pay page may type an address of
+//      their own, which then gets the one receipt.
+//   4  words only - no attachment. 5  a refund notice names neither the
+//      reason staff typed nor any invoice.
+//   11 an automatic message is signed "System"; one per payment or refund
+//      (its request key); an address missing is a FAILED row, not silence.
 
 export const EMAIL_PROVIDERS = ["resend"] as const;
 export type EmailProviderName = (typeof EMAIL_PROVIDERS)[number] | "fake";
@@ -64,8 +78,24 @@ export interface SendEmailJobResult {
 }
 
 /** What a message carries (email_messages.kind). */
-export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT"] as const;
+export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE"] as const;
 export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
+
+/** app_settings keys of the two automatic messages (Pass 48, decisions 2a / 5b). "on" | "off"; no row = off. */
+export const PAYMENT_EMAIL_SETTING_KEYS = { receipts: "email_payment_receipts", refundNotices: "email_refund_notices" } as const;
+
+/** GET / PATCH /api/settings/payment-emails. */
+export interface PaymentEmailSettings {
+  receipts: boolean;
+  refundNotices: boolean;
+}
+
+export function normalizePaymentEmailSetting(value: string | null | undefined): boolean {
+  return value === "on";
+}
+
+/** What an automatic message records when nobody can be written to (decision 11b). */
+export const EMAIL_NO_ADDRESS_MESSAGE = "No email address is on file - add a billing email, a primary contact's email or the customer's email, or send it by hand.";
 
 // QUEUED     written, waiting for the worker (or being retried)
 // SENT       the vendor accepted it - the invoice is stamped Sent here
@@ -123,6 +153,9 @@ export const EMAIL_ERROR_CODES = {
   INVOICE_NOT_ISSUED: "EMAIL_INVOICE_NOT_ISSUED",
   STATEMENT_NOT_FOUND: "EMAIL_STATEMENT_NOT_FOUND",
   SERVICE_RECORD_NOT_FOUND: "EMAIL_SERVICE_RECORD_NOT_FOUND",
+  PAYMENT_NOT_FOUND: "EMAIL_PAYMENT_NOT_FOUND",
+  PAYMENT_HAS_NO_RECEIPT: "EMAIL_PAYMENT_HAS_NO_RECEIPT",
+  REFUND_NOT_FOUND: "EMAIL_REFUND_NOT_FOUND",
   KEY_REUSED: "EMAIL_REQUEST_KEY_REUSED",
   REQUEST_FAILED: "EMAIL_PROVIDER_REQUEST_FAILED",
   WEBHOOK_SECRET_MISSING: "EMAIL_WEBHOOK_SECRET_MISSING",
@@ -211,7 +244,11 @@ export interface EmailMessageInfo {
   statementId: string | null;
   /** Pass 47: a SERVICE_REPORT message's ticket. */
   serviceRecordId: string | null;
-  /** What it was about, as the org-wide list prints it: "INV-000101", "Account statement 2026-12-01 to 2026-12-15 - Golden Gate Foods", "Service report 2026-12-10 - Main Office". */
+  /** Pass 48: a PAYMENT_RECEIPT or REFUND_NOTICE message's payment. */
+  paymentId: string | null;
+  /** Pass 48: a REFUND_NOTICE message's refund. */
+  paymentRefundId: string | null;
+  /** What it was about, as the org-wide list prints it: "INV-000101", "Account statement 2026-12-01 to 2026-12-15 - Golden Gate Foods", "Service report 2026-12-10 - Main Office", "Receipt $120.00 - Main Office". */
   aboutLabel: string | null;
   to: string[];
   cc: string[];
@@ -262,12 +299,16 @@ export interface SendInvoiceEmailInput {
 // link and without a manual stamp (neither document has a sent stamp).
 // ---------------------------------------------------------------------------
 
-/** GET /api/statements/:id/email-options and GET /api/service-records/:id/report-email-options. */
+/**
+ * GET /api/statements/:id/email-options, /api/service-records/:id/report-email-options
+ * and, since Pass 48, /api/payments/:id/receipt-email-options and
+ * /api/payment-refunds/:id/notice-email-options.
+ */
 export interface DocumentEmailOptions {
-  kind: "STATEMENT" | "SERVICE_REPORT";
+  kind: "STATEMENT" | "SERVICE_REPORT" | "PAYMENT_RECEIPT" | "REFUND_NOTICE";
   /** "Account statement 2026-12-01 to 2026-12-15", "Service report 2026-12-10" - the dialog's title. */
   documentLabel: string;
-  /** Why it cannot be emailed right now (no provider connected); null = it can. */
+  /** Why it cannot be emailed right now (no provider connected; a payment with no receipt to send); null = it can. */
   blockedReason: string | null;
   providerConfigured: boolean;
   fromLabel: string | null;
@@ -277,13 +318,13 @@ export interface DocumentEmailOptions {
   defaultTo: InvoiceEmailRecipient;
   /** A service report only: the payer's address by the Bill To rule when it differs from defaultTo - offered as an unchecked CC. Null otherwise. */
   payer: InvoiceEmailRecipient | null;
-  /** The attached PDF's name - the one Download uses. */
-  attachmentName: string;
+  /** The attached PDF's name - the one Download uses. Null = words only (a receipt, a refund notice). */
+  attachmentName: string | null;
   /** This document's messages, newest first. */
   messages: EmailMessageInfo[];
 }
 
-/** POST /api/statements/:id/email and POST /api/service-records/:id/report-email. */
+/** POST /api/statements/:id/email, /api/service-records/:id/report-email, /api/payments/:id/receipt-email and /api/payment-refunds/:id/notice-email. */
 export interface SendDocumentEmailInput {
   to: string[];
   cc?: string[];
@@ -520,4 +561,95 @@ export function buildServiceReportEmail(input: ServiceReportEmailTemplateInput):
     `Thank you,\n${input.orgName}`,
   );
   return plainEmail(serviceReportEmailSubject(input.orgName, input.serviceDay), paragraphs);
+}
+
+// ---------------------------------------------------------------------------
+// Pass 48 (C6.3c): the receipt and the refund notice (decisions 4 and 5) -
+// words only, no attachment, no link. Both state the payment as it stands
+// when the message is sent. Never in them: the payment's memo, the reason
+// staff typed for a refund, and - in a refund notice - any invoice.
+// ---------------------------------------------------------------------------
+
+/** How the customer paid, as a receipt says it: "Visa •••• 4242", "check #1042", "cash", "reference 8841". Null = nothing worth saying. */
+export function describePaymentInstrument(payment: { method: string; checkNumber: string | null; referenceNumber: string | null }): string | null {
+  const reference = payment.referenceNumber?.trim() || null;
+  switch (payment.method) {
+    case "CASH":
+      return "cash";
+    case "CHECK":
+      return payment.checkNumber?.trim() ? `check #${payment.checkNumber.trim()}` : "check";
+    case "CARD":
+      return reference ?? "card";
+    case "ACH":
+      return reference ?? "bank debit";
+    default:
+      return reference ? `reference ${reference}` : null;
+  }
+}
+
+export function paymentReceiptEmailSubject(orgName: string, amountCents: number): string {
+  return `Receipt from ${orgName} - ${money(amountCents)}`;
+}
+
+export interface PaymentReceiptEmailTemplateInput {
+  orgName: string;
+  amountCents: number;
+  receivedAt: string | Date;
+  instrument: string | null;
+  /** Where the money sits now, one entry per invoice. `remainingCents` is what that invoice still needs, payments awaiting confirmation counted. */
+  applied: Array<{ invoiceNumber: string; amountCents: number; remainingCents: number }>;
+  /** False while the office has not confirmed the payment: an invoice it covers is then not called "paid in full". */
+  counted: boolean;
+  onAccountCents: number;
+  refundedCents: number;
+  remitToPhone: string | null;
+  note: string | null;
+}
+
+export function buildPaymentReceiptEmail(input: PaymentReceiptEmailTemplateInput): BuiltEmail {
+  const paragraphs: string[] = ["Hello,"];
+  if (input.note?.trim()) paragraphs.push(input.note.trim());
+  const received = day(input.receivedAt);
+  const sentences = [`We received your payment of ${money(input.amountCents)}${received ? ` on ${received}` : ""}${input.instrument ? ` (${input.instrument})` : ""}.`];
+  for (const row of input.applied) {
+    sentences.push(
+      `${money(row.amountCents)} was applied to invoice ${row.invoiceNumber}, ${row.remainingCents <= 0 && input.counted ? "which is now paid in full" : `leaving a balance of ${money(Math.max(row.remainingCents, 0))}`}.`,
+    );
+  }
+  if (input.refundedCents > 0) sentences.push(`${money(input.refundedCents)} of it has been refunded.`);
+  if (input.onAccountCents > 0) {
+    sentences.push(input.applied.length || input.refundedCents > 0 ? `${money(input.onAccountCents)} remains on your account.` : "It is on your account.");
+  }
+  paragraphs.push(sentences.join(" "), questionsLine("payment", input.remitToPhone), `Thank you,\n${input.orgName}`);
+  return plainEmail(paymentReceiptEmailSubject(input.orgName, input.amountCents), paragraphs);
+}
+
+export function refundNoticeEmailSubject(orgName: string, amountCents: number): string {
+  return `Refund notice from ${orgName} - ${money(amountCents)}`;
+}
+
+export interface RefundNoticeEmailTemplateInput {
+  orgName: string;
+  refundCents: number;
+  refundedAt: string | Date;
+  paymentCents: number;
+  receivedAt: string | Date;
+  method: string;
+  instrument: string | null;
+  remitToPhone: string | null;
+  note: string | null;
+}
+
+export function buildRefundNoticeEmail(input: RefundNoticeEmailTemplateInput): BuiltEmail {
+  const paragraphs: string[] = ["Hello,"];
+  if (input.note?.trim()) paragraphs.push(input.note.trim());
+  const refunded = day(input.refundedAt);
+  const received = day(input.receivedAt);
+  const what = input.refundCents >= input.paymentCents ? `your payment of ${money(input.paymentCents)}` : `${money(input.refundCents)} of your payment of ${money(input.paymentCents)}`;
+  const sentences = [`We refunded ${what}${received ? ` made on ${received}` : ""}${input.instrument ? ` (${input.instrument})` : ""}${refunded ? `. The refund was made on ${refunded}` : ""}.`];
+  if (input.method === "CARD" || input.method === "ACH") {
+    sentences.push(`It goes back to the same ${input.method === "CARD" ? "card" : "bank account"} and usually appears within 5 to 10 business days.`);
+  }
+  paragraphs.push(sentences.join(" "), questionsLine("refund", input.remitToPhone), `Thank you,\n${input.orgName}`);
+  return plainEmail(refundNoticeEmailSubject(input.orgName, input.refundCents), paragraphs);
 }
