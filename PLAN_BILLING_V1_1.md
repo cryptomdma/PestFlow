@@ -268,9 +268,13 @@ with a new pay link to the Bill To's address (the billing profile's new `billing
 location's primary contact, else the customer's email), editable per message; every message is a row in
 `email_messages` sent through the outbox worker, and the invoice is stamped Sent when the vendor accepts
 it; "Email all" after a batch and "Generate & Send" at finalization use the same path and skip, by name, an
-invoice with no address; the vendor's webhook marks a message delivered, bounced or failed. Still to come:
-statements, service reports, receipts and refund notices by email (C6.3b, C6.3c), ACH as a designed
-instrument (C6.4). The Record Payment
+invoice with no address; the vendor's webhook marks a message delivered, bounced or failed. **Landed in Pass 47 (C6.3b, 2026-12-15):**
+a stored statement (location, account, paid-in-full letter) and a posted ticket's service report by email,
+from **Send** beside each document - the same message row, job and port; a statement goes to the Bill To's
+address and states the balance it printed with no pay link, a service report goes to the service location's
+primary contact with the payer offered as a CC; neither is stamped - the message log is the record, and
+History is written on the location, the customer or the ticket. Still to come: receipts and refund notices by
+email (C6.3c), statements in a batch or on a schedule (C6.3e), ACH as a designed instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:
 

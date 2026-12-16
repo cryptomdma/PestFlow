@@ -145,7 +145,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
             </div>
             <p className="text-xs text-muted-foreground">
               {configured
-                ? "Invoices are emailed from the invoice's Send button, from Batch Invoice's Email all and from Generate & Send. Statements, service reports and receipts are not emailed yet."
+                ? "Invoices are emailed from the invoice's Send button, from Batch Invoice's Email all and from Generate & Send; a statement and a service report from the Send button beside each. Receipts and refund notices are not emailed yet."
                 : "Connect Resend to email invoices to customers. Until then an invoice can only be marked sent by hand."}
             </p>
             {configured && (

@@ -48,7 +48,8 @@ export function EmailMessageLine({ message, showInvoice = false }: { message: Em
     <div className="rounded-md border px-2 py-1.5 text-xs" data-testid={`row-email-message-${message.id}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
         <span className="min-w-0 break-all">
-          {showInvoice && message.invoiceNumber ? <span className="font-medium">{message.invoiceNumber} · </span> : null}
+          {/* Pass 47: the org-wide list names what each message carried - an invoice's number, a statement, a service report. */}
+          {showInvoice && (message.aboutLabel ?? message.invoiceNumber) ? <span className="font-medium">{message.aboutLabel ?? message.invoiceNumber} · </span> : null}
           To {message.to.join(", ")}
           {message.cc.length ? <span className="text-muted-foreground"> · CC {message.cc.join(", ")}</span> : null}
         </span>

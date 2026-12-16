@@ -2,16 +2,19 @@ import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
 import { serviceReportFileName } from "@shared/service-report";
 import type { ServiceRecord } from "@shared/schema";
+import { DocumentSendControl } from "@/components/document-send-control";
 import { Download, FileText } from "lucide-react";
 
 // The service report of a posted ticket (PLAN_ROADMAP_V2.md C3.5, Pass 22) -
 // the StatementDocumentActions pattern (Pass 15): Open shows the PDF in a new
 // tab (GET /api/service-records/:id/report answers inline, rendering and
 // storing it on the first request), Download asks the same route for an
-// attachment named the way the route names it. No Mark Sent and no Email:
-// the report carries no sent stamp and is not emailed on its own (Pass 46,
-// C6.3, emails invoices only - a visit invoice's PDF may carry the report),
-// so the office delivers the PDF itself.
+// attachment named the way the route names it, and since Pass 47 (C6.3b)
+// Send emails the report to the SERVICE location's primary contact
+// (DocumentSendControl - SEND_INVOICE holders only; it renders nothing for
+// anyone else). No Mark Sent: the report carries no sent stamp - the Send
+// dialog's list is the record, and a report sent again after the ticket was
+// edited is the ticket as it then stands.
 
 export function serviceReportUrl(record: Pick<ServiceRecord, "id">, download = false): string {
   return `/api/service-records/${record.id}/report${download ? "?download=1" : ""}`;
@@ -64,6 +67,7 @@ export function ServiceReportActions({
       >
         <Download className="h-3 w-3" />
       </Button>
+      <DocumentSendControl target={{ kind: "serviceReport", serviceRecordId: record.id }} compact={compact} />
     </>
   );
 }

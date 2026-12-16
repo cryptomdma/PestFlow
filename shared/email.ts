@@ -23,6 +23,22 @@
 //
 // No vendor id appears here: the vendor's message id lives in
 // email_provider_messages and reaches no answer, audit row or log.
+//
+// Pass 47 (C6.3b) - statements and service reports by email, on the same
+// row, job and port (Part E, "Owner's decisions of 2026-12-15 for Pass 47"):
+//   2  a statement - all three variants - goes to the Bill To's address by
+//      the invoice's rule above; an account statement resolves it from the
+//      primary location.
+//   3  a service report goes to the SERVICE location's primary contact, else
+//      the customer's email - never the billing email: it is about the visit,
+//      not the bill. The payer's address is offered as an unchecked CC.
+//   4  a fixed template each (buildStatementEmail, buildServiceReportEmail),
+//      the stored PDF attached under its download name; a statement email
+//      carries nothing payable.
+//   5  neither document is stamped: the message log is the record.
+//   6  email_messages.kind says which; a statement message points at its
+//      document, a report message at its ticket (a report's stored document
+//      is deleted whenever the ticket is written again).
 
 export const EMAIL_PROVIDERS = ["resend"] as const;
 export type EmailProviderName = (typeof EMAIL_PROVIDERS)[number] | "fake";
@@ -46,6 +62,10 @@ export interface SendEmailJobResult {
   state: "sent" | "failed" | "skipped";
   message: string | null;
 }
+
+/** What a message carries (email_messages.kind). */
+export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT"] as const;
+export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
 
 // QUEUED     written, waiting for the worker (or being retried)
 // SENT       the vendor accepted it - the invoice is stamped Sent here
@@ -101,6 +121,8 @@ export const EMAIL_ERROR_CODES = {
   TOO_MANY_RECIPIENTS: "EMAIL_TOO_MANY_RECIPIENTS",
   INVOICE_NOT_FOUND: "EMAIL_INVOICE_NOT_FOUND",
   INVOICE_NOT_ISSUED: "EMAIL_INVOICE_NOT_ISSUED",
+  STATEMENT_NOT_FOUND: "EMAIL_STATEMENT_NOT_FOUND",
+  SERVICE_RECORD_NOT_FOUND: "EMAIL_SERVICE_RECORD_NOT_FOUND",
   KEY_REUSED: "EMAIL_REQUEST_KEY_REUSED",
   REQUEST_FAILED: "EMAIL_PROVIDER_REQUEST_FAILED",
   WEBHOOK_SECRET_MISSING: "EMAIL_WEBHOOK_SECRET_MISSING",
@@ -185,6 +207,12 @@ export interface EmailMessageInfo {
   kind: string;
   invoiceId: string | null;
   invoiceNumber: string | null;
+  /** Pass 47: a STATEMENT message's statement (its document id). */
+  statementId: string | null;
+  /** Pass 47: a SERVICE_REPORT message's ticket. */
+  serviceRecordId: string | null;
+  /** What it was about, as the org-wide list prints it: "INV-000101", "Account statement 2026-12-01 to 2026-12-15 - Golden Gate Foods", "Service report 2026-12-10 - Main Office". */
+  aboutLabel: string | null;
   to: string[];
   cc: string[];
   subject: string;
@@ -224,6 +252,42 @@ export interface SendInvoiceEmailInput {
   cc?: string[];
   note?: string | null;
   includePayLink?: boolean;
+  /** One per dialog open, so a double click is one message. */
+  idempotencyKey: string;
+}
+
+// ---------------------------------------------------------------------------
+// Pass 47 (C6.3b): a statement or a service report by email. One options
+// shape and one input for both - the dialog is the invoice's without the pay
+// link and without a manual stamp (neither document has a sent stamp).
+// ---------------------------------------------------------------------------
+
+/** GET /api/statements/:id/email-options and GET /api/service-records/:id/report-email-options. */
+export interface DocumentEmailOptions {
+  kind: "STATEMENT" | "SERVICE_REPORT";
+  /** "Account statement 2026-12-01 to 2026-12-15", "Service report 2026-12-10" - the dialog's title. */
+  documentLabel: string;
+  /** Why it cannot be emailed right now (no provider connected); null = it can. */
+  blockedReason: string | null;
+  providerConfigured: boolean;
+  fromLabel: string | null;
+  replyTo: string | null;
+  redirectTo: string | null;
+  /** A statement: the Bill To rule. A service report: the service location's primary contact, else the customer's email. */
+  defaultTo: InvoiceEmailRecipient;
+  /** A service report only: the payer's address by the Bill To rule when it differs from defaultTo - offered as an unchecked CC. Null otherwise. */
+  payer: InvoiceEmailRecipient | null;
+  /** The attached PDF's name - the one Download uses. */
+  attachmentName: string;
+  /** This document's messages, newest first. */
+  messages: EmailMessageInfo[];
+}
+
+/** POST /api/statements/:id/email and POST /api/service-records/:id/report-email. */
+export interface SendDocumentEmailInput {
+  to: string[];
+  cc?: string[];
+  note?: string | null;
   /** One per dialog open, so a double click is one message. */
   idempotencyKey: string;
 }
@@ -361,4 +425,99 @@ export function buildInvoiceEmail(input: InvoiceEmailTemplateInput): BuiltEmail 
   htmlParts.push(htmlParagraph(questions), htmlParagraph(input.orgName));
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111827;">${htmlParts.join("")}</div>`;
   return { subject, text, html };
+}
+
+// ---------------------------------------------------------------------------
+// Pass 47 (C6.3b): the statement and the service report emails (decision 4) -
+// a fixed template each, the same plain text and simple HTML, no logo. The
+// office's note, when there is one, is the first paragraph after the
+// greeting. Neither carries a link: a statement email has nothing payable in
+// it (decision 4d) - the balance and the phone number are.
+// ---------------------------------------------------------------------------
+
+function plainEmail(subject: string, paragraphs: string[]): BuiltEmail {
+  const htmlParagraph = (value: string) => `<p style="margin:0 0 14px 0;">${escapeHtml(value).replace(/\r?\n/g, "<br>")}</p>`;
+  return {
+    subject,
+    text: paragraphs.join("\n\n"),
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111827;">${paragraphs.map(htmlParagraph).join("")}</div>`,
+  };
+}
+
+function questionsLine(about: string, phone: string | null): string {
+  return `If you have questions about this ${about}, reply to this email${phone?.trim() ? ` or call ${phone.trim()}` : ""}.`;
+}
+
+/** The statement's period as the subject and the log print it: "2026-12-01 to 2026-12-15", "as of 2026-12-15". */
+function statementPeriodText(periodFrom: string | null, periodTo: string): string {
+  return periodFrom ? `${periodFrom} to ${periodTo}` : `as of ${periodTo}`;
+}
+
+export type StatementEmailVariant = "LOCATION" | "ACCOUNT" | "ZERO_BALANCE_LETTER";
+
+export function statementEmailSubject(orgName: string, variant: StatementEmailVariant, periodFrom: string | null, periodTo: string): string {
+  if (variant === "ZERO_BALANCE_LETTER") return `Paid-in-full letter from ${orgName}`;
+  return `Statement from ${orgName} - ${statementPeriodText(periodFrom, periodTo)}`;
+}
+
+export interface StatementEmailTemplateInput {
+  orgName: string;
+  variant: StatementEmailVariant;
+  /** YYYY-MM-DD; null on a letter. */
+  periodFrom: string | null;
+  /** YYYY-MM-DD - the period's last day, or the letter's as-of day. */
+  periodTo: string;
+  /** The closing balance the statement printed; null = not on record (the line is left out). */
+  balanceCents: number | null;
+  /** An ACCOUNT statement: how many locations the customer has. */
+  locationCount: number | null;
+  /** A letter: the address it speaks for. */
+  locationAddress: string | null;
+  remitToPhone: string | null;
+  note: string | null;
+}
+
+export function buildStatementEmail(input: StatementEmailTemplateInput): BuiltEmail {
+  const subject = statementEmailSubject(input.orgName, input.variant, input.periodFrom, input.periodTo);
+  const to = day(input.periodTo) ?? input.periodTo;
+  const from = day(input.periodFrom);
+  const paragraphs: string[] = ["Hello,"];
+  if (input.note?.trim()) paragraphs.push(input.note.trim());
+  if (input.variant === "ZERO_BALANCE_LETTER") {
+    paragraphs.push(
+      `Attached is a letter confirming that ${input.locationAddress?.trim() || "your location"} has no outstanding balance with ${input.orgName} as of ${to}.`,
+      questionsLine("letter", input.remitToPhone),
+    );
+  } else {
+    const scope = input.variant === "ACCOUNT" && input.locationCount && input.locationCount > 1 ? ` for your ${input.locationCount} locations,` : " for";
+    paragraphs.push(`Attached is your statement from ${input.orgName}${scope} ${from ? `${from} to ${to}` : `the period ending ${to}`}.`);
+    if (input.balanceCents != null) paragraphs.push(`Balance as of ${to}: ${money(input.balanceCents)}.`);
+    paragraphs.push(questionsLine("statement", input.remitToPhone));
+  }
+  paragraphs.push(`Thank you,\n${input.orgName}`);
+  return plainEmail(subject, paragraphs);
+}
+
+export function serviceReportEmailSubject(orgName: string, serviceDay: string): string {
+  return `Service report from ${orgName} - ${serviceDay}`;
+}
+
+export interface ServiceReportEmailTemplateInput {
+  orgName: string;
+  /** YYYY-MM-DD, the ticket's service date as the report prints it. */
+  serviceDay: string;
+  locationAddress: string | null;
+  remitToPhone: string | null;
+  note: string | null;
+}
+
+export function buildServiceReportEmail(input: ServiceReportEmailTemplateInput): BuiltEmail {
+  const paragraphs: string[] = ["Hello,"];
+  if (input.note?.trim()) paragraphs.push(input.note.trim());
+  paragraphs.push(
+    `Attached is the report for the service ${input.orgName} performed${input.locationAddress?.trim() ? ` at ${input.locationAddress.trim()}` : ""} on ${day(input.serviceDay) ?? input.serviceDay}.`,
+    questionsLine("visit", input.remitToPhone),
+    `Thank you,\n${input.orgName}`,
+  );
+  return plainEmail(serviceReportEmailSubject(input.orgName, input.serviceDay), paragraphs);
 }
