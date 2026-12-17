@@ -55,6 +55,7 @@ import { AGREEMENT_UNITS, AGREEMENT_UNIT_LABELS, SCHEDULING_MODES, SCHEDULING_MO
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { AuditLogEntryCard, type AuditLogEntry } from "@/components/audit-log-entry-card";
 import { PaymentProviderSettingsCard } from "@/components/payment-provider-settings-card";
+import { ReturnedPaymentSettingsFields } from "@/components/returned-payment-settings";
 import { EmailProviderSettingsCard } from "@/components/email-provider-settings-card";
 import { describeAppSettingKey } from "@shared/app-settings";
 import { describeInvoiceTerms } from "@shared/invoice-detail";
@@ -793,7 +794,7 @@ function TaxRuleForm({ rule, onClose }: { rule?: TaxRule | null; onClose: () => 
 }
 
 // Pass 25 (PLAN_ROADMAP_V2.md C4.1): the reason list behind an opportunity's
-// category. Label, order and the active flag only - the five keys are fixed
+// category. Label, order and the active flag only - the six keys are fixed
 // (owner, second review of 2026-09-19), so there is no key field, no Add and
 // no Delete; the server answers 405 to both.
 function OpportunityCategoryForm({ category, onClose }: { category: OpportunityCategory; onClose: () => void }) {
@@ -2593,7 +2594,8 @@ export default function Settings() {
               <p className="text-xs text-destructive" data-testid="text-default-billing-template-inactive">This template is inactive, so new customers get no billing profile until another is chosen.</p>
             ) : null}
           </div>
-          {!canManageSettings ? <p className="text-xs text-muted-foreground">Only {settingsManagers} can change this setting (Manage Settings).</p> : null}
+          <ReturnedPaymentSettingsFields canManageSettings={canManageSettings} />
+          {!canManageSettings ? <p className="text-xs text-muted-foreground">Only {settingsManagers} can change these settings (Manage Settings).</p> : null}
         </CardContent>
       </Card>
 
@@ -2915,7 +2917,7 @@ export default function Settings() {
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Opportunity Categories</CardTitle>
           {/* Pass 39 (C5.8): the category PATCH is MANAGE_SETTINGS since this pass; the Edit buttons
-              below disable for everyone else (there is no Add - the five keys are fixed). */}
+              below disable for everyone else (there is no Add - the six keys are fixed). */}
           {!canManageSettings ? <p className="text-xs text-muted-foreground" data-testid="text-opportunity-categories-admin-only">Opportunity categories are managed by {settingsManagers} (Manage Settings).</p> : null}
           <Dialog open={categoryDialogOpen} onOpenChange={(open) => { setCategoryDialogOpen(open); if (!open) setEditingCategory(null); }}>
             <DialogContent>

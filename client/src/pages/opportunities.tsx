@@ -20,6 +20,8 @@ import {
   OPPORTUNITY_ASSIGNEE_UNASSIGNED,
   OPPORTUNITY_SOURCES,
   OPPORTUNITY_WORK_TYPES,
+  RETURNED_PAYMENT_SOURCE,
+  compareOpportunities,
   describeOpportunitySource,
   describeOpportunityWorkType,
   type OpportunityWorkType,
@@ -28,6 +30,7 @@ import { OpportunityDispositionDialog } from "@/components/opportunity-dispositi
 import { OpportunityHistoryDialog } from "@/components/opportunity-history-dialog";
 import { OpportunityConvertDialog } from "@/components/opportunity-convert-dialog";
 import { OpportunityTaxonomyChips } from "@/components/opportunity-taxonomy-chips";
+import { PaymentDialog } from "@/components/payment-dialog";
 import { ChevronDown, ExternalLink, Target } from "lucide-react";
 import type { Customer, Location, Opportunity, OpportunityCategory, OpportunityDisposition, Service, ServiceRecord, ServiceType, UserSummary } from "@shared/schema";
 
@@ -59,9 +62,6 @@ function customerLabel(customer?: Customer) {
   return customer.companyName || `${customer.firstName} ${customer.lastName}`.trim();
 }
 
-function actionableDate(opportunity: Opportunity) {
-  return opportunity.nextActionDate || opportunity.dueDate;
-}
 
 // What the PATCH accepts from this screen (Pass 25): the two taxonomy axes
 // and the assignee. Notes and dates are not edited here.
@@ -87,6 +87,7 @@ export default function Opportunities() {
   const [selectedDispositionId, setSelectedDispositionId] = useState<string | null>(null);
   const [historyOpportunity, setHistoryOpportunity] = useState<Opportunity | null>(null);
   const [convertOpportunity, setConvertOpportunity] = useState<Opportunity | null>(null);
+  const [openPaymentId, setOpenPaymentId] = useState<string | null>(null);
 
   const queryString = useMemo(() => {
     const params = new URLSearchParams();
@@ -188,7 +189,8 @@ export default function Opportunities() {
     setLocationText("");
   };
 
-  const rows = [...(opportunities ?? [])].sort((a, b) => actionableDate(a).localeCompare(actionableDate(b)));
+  // Pass 49: high priority first, then the next action.
+  const rows = [...(opportunities ?? [])].sort(compareOpportunities);
   const activeDispositions = (dispositions ?? []).filter((item) => item.isActive && item.key !== "CONVERTED_TO_SERVICE");
   const myOpportunitiesActive = assignee === OPPORTUNITY_ASSIGNEE_ME && status === "OPEN";
 
@@ -325,6 +327,9 @@ export default function Opportunities() {
             const sourceRecord = opportunity.sourceServiceRecordId ? serviceRecordById.get(opportunity.sourceServiceRecordId) : undefined;
             const sourceServiceType = sourceService?.serviceTypeId ? serviceTypeById.get(sourceService.serviceTypeId) : serviceType;
             const isTerminal = opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED";
+            // Pass 49 (C6.5): an alert, not a sale - no Convert and no closing disposition; it is resolved from its payment.
+            const isReturnedPayment = opportunity.source === RETURNED_PAYMENT_SOURCE;
+            const offeredDispositions = isReturnedPayment ? activeDispositions.filter((item) => !item.isTerminal) : activeDispositions;
             const isPatching = patchOpportunity.isPending && patchOpportunity.variables?.id === opportunity.id;
             // The assign control lists the session user first, then every
             // other active user, plus the current assignee even when inactive
@@ -338,6 +343,7 @@ export default function Opportunities() {
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-medium">{opportunity.opportunityType || serviceType?.name || "Opportunity"}</p>
                       <Badge variant={opportunity.status === "OPEN" ? "default" : "secondary"}>{opportunity.status}</Badge>
+                      {opportunity.priority === "HIGH" && !isTerminal ? <Badge variant="destructive" data-testid={`badge-opportunity-priority-${opportunity.id}`}>High priority</Badge> : null}
                     </div>
                     <OpportunityTaxonomyChips
                       className="mt-1.5"
@@ -361,8 +367,12 @@ export default function Opportunities() {
                     {location?.zip ? <p className="text-xs text-muted-foreground">{[location.city, location.state, location.zip].filter(Boolean).join(", ")}</p> : null}
                   </div>
                   <div className="text-sm text-muted-foreground">
-                    <p>Service: {sourceServiceType?.name || "Service"}</p>
-                    <p>{sourceRecord?.serviceDate ? formatDateOnly(String(sourceRecord.serviceDate)) : "Service date unknown"}</p>
+                    {isReturnedPayment ? null : (
+                      <>
+                        <p>Service: {sourceServiceType?.name || "Service"}</p>
+                        <p>{sourceRecord?.serviceDate ? formatDateOnly(String(sourceRecord.serviceDate)) : "Service date unknown"}</p>
+                      </>
+                    )}
                     {opportunity.lastDispositionLabel ? <p className="mt-1 text-xs">Last disposition: {opportunity.lastDispositionLabel}</p> : null}
                   </div>
                   <div className="flex flex-wrap items-center justify-start gap-2 lg:justify-end">
@@ -398,12 +408,12 @@ export default function Opportunities() {
                     )}
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button type="button" variant="outline" size="sm" disabled={isTerminal || !activeDispositions.length}>
+                        <Button type="button" variant="outline" size="sm" disabled={isTerminal || !offeredDispositions.length}>
                           Disposition <ChevronDown className="ml-1 h-3 w-3" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        {activeDispositions.map((disposition) => (
+                        {offeredDispositions.map((disposition) => (
                           <DropdownMenuItem
                             key={disposition.id}
                             onClick={() => {
@@ -419,9 +429,15 @@ export default function Opportunities() {
                     <Button type="button" variant="outline" size="sm" onClick={() => setHistoryOpportunity(opportunity)}>
                       View History
                     </Button>
-                    <Button type="button" size="sm" disabled={isTerminal} onClick={() => setConvertOpportunity(opportunity)}>
-                      Convert to Service
-                    </Button>
+                    {isReturnedPayment ? (
+                      <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)} data-testid={`button-opportunity-payment-${opportunity.id}`}>
+                        Open payment
+                      </Button>
+                    ) : (
+                      <Button type="button" size="sm" disabled={isTerminal} onClick={() => setConvertOpportunity(opportunity)}>
+                        Convert to Service
+                      </Button>
+                    )}
                   </div>
                   {opportunity.notes ? <p className="text-sm text-muted-foreground lg:col-span-4">{opportunity.notes}</p> : null}
                 </CardContent>
@@ -431,6 +447,7 @@ export default function Opportunities() {
         </div>
       )}
 
+      <PaymentDialog paymentId={openPaymentId} onOpenChange={(open) => !open && setOpenPaymentId(null)} />
       <OpportunityDispositionDialog
         open={!!dispositionOpportunity && !!selectedDispositionId}
         onOpenChange={(open) => {

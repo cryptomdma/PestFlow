@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { EmailMessageLine } from "@/components/invoice-send-control";
+import { formatCents } from "@shared/money";
 import { can, PERMISSIONS } from "@shared/permissions";
 import {
   EMAIL_MAX_RECIPIENTS,
@@ -44,7 +45,9 @@ export type DocumentSendTarget =
   | { kind: "statement"; statementId: string }
   | { kind: "serviceReport"; serviceRecordId: string }
   | { kind: "paymentReceipt"; paymentId: string }
-  | { kind: "refundNotice"; refundId: string };
+  | { kind: "refundNotice"; refundId: string }
+  // Pass 49 (C6.5): the bank returned the payment - the invoices' PDFs and their pay links are boxes.
+  | { kind: "returnNotice"; paymentId: string };
 
 /** Everything that differs by what is being sent. */
 function describeTarget(target: DocumentSendTarget): { id: string; optionsKey: string[]; sendUrl: string; noun: string; lazy: boolean; buttonLabel: string | null; noAddress: string } {
@@ -85,6 +88,16 @@ function describeTarget(target: DocumentSendTarget): { id: string; optionsKey: s
         optionsKey: ["/api/payment-refunds", target.refundId, "notice-email-options"],
         sendUrl: `/api/payment-refunds/${target.refundId}/notice-email`,
         noun: "refund notice",
+        lazy: true,
+        buttonLabel: "Send notice",
+        noAddress: "No email address is on file for this location's Bill To - type one. To keep it, add a billing email to the billing profile.",
+      };
+    case "returnNotice":
+      return {
+        id: target.paymentId,
+        optionsKey: ["/api/payments", target.paymentId, "return-notice-email-options"],
+        sendUrl: `/api/payments/${target.paymentId}/return-notice-email`,
+        noun: "returned payment notice",
         lazy: true,
         buttonLabel: "Send notice",
         noAddress: "No email address is on file for this location's Bill To - type one. To keep it, add a billing email to the billing profile.",
@@ -166,6 +179,8 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
   const [cc, setCc] = useState("");
   const [note, setNote] = useState("");
   const [ccPayer, setCcPayer] = useState(false);
+  const [attachInvoices, setAttachInvoices] = useState(true);
+  const [includePayLinks, setIncludePayLinks] = useState(true);
   const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
   const { id: testId, optionsKey: queryKey, sendUrl, noun, lazy, buttonLabel, noAddress } = describeTarget(target);
   const { data: options, isFetching } = useDocumentEmailOptions(target, canSend && (!lazy || open));
@@ -195,6 +210,8 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
     setCc("");
     setNote("");
     setCcPayer(false);
+    setAttachInvoices(true);
+    setIncludePayLinks(true);
     setRequestKey(crypto.randomUUID());
     setOpen(true);
   };
@@ -219,6 +236,7 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
         cc: ccAddresses,
         note: note.trim() || null,
         idempotencyKey: requestKey,
+        ...(target.kind === "returnNotice" ? { attachInvoices, includePayLinks: includePayLinks && !options?.returnNotice?.payLinkBlockedReason } : {}),
       })).json() as Promise<EmailMessageInfo>,
     onSuccess: (message) => {
       queryClient.invalidateQueries({ queryKey: lazy ? [PAYMENT_EMAILS_KEY] : queryKey });
@@ -307,7 +325,37 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
               <Label htmlFor="document-send-note">Add a note (optional)</Label>
               <Textarea id="document-send-note" rows={3} maxLength={EMAIL_NOTE_MAX} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Printed above the message's own words" data-testid="input-document-send-note" />
             </div>
-            {options?.attachmentName ? (
+            {target.kind === "returnNotice" ? (
+              options?.returnNotice ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground" data-testid="text-return-notice-invoices">
+                    The email says the payment was returned and no longer counts{options.returnNotice.invoices.length ? `, and lists what is owed: ${options.returnNotice.invoices.map((invoice) => `${invoice.invoiceNumber}${invoice.isFee ? " (fee)" : ""} ${formatCents(invoice.balanceDueCents)}`).join(", ")}` : ""}. It does not say why the bank returned it.
+                  </p>
+                  {options.returnNotice.invoices.length ? (
+                    <>
+                      <div className="flex items-start gap-2">
+                        <Checkbox id="return-notice-attach" className="mt-0.5" checked={attachInvoices} onCheckedChange={(checked) => setAttachInvoices(checked === true)} data-testid="checkbox-return-notice-attach" />
+                        <Label htmlFor="return-notice-attach" className="font-normal">Attach the {options.returnNotice.invoices.length === 1 ? "invoice" : "invoices"} (PDF)</Label>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <Checkbox
+                          id="return-notice-links"
+                          className="mt-0.5"
+                          checked={includePayLinks && !options.returnNotice.payLinkBlockedReason}
+                          disabled={!!options.returnNotice.payLinkBlockedReason}
+                          onCheckedChange={(checked) => setIncludePayLinks(checked === true)}
+                          data-testid="checkbox-return-notice-links"
+                        />
+                        <Label htmlFor="return-notice-links" className="space-y-0.5 font-normal">
+                          <span className="block">Include a link to pay each invoice online</span>
+                          {options.returnNotice.payLinkBlockedReason ? <span className="block text-xs text-muted-foreground">{options.returnNotice.payLinkBlockedReason}</span> : null}
+                        </Label>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : null
+            ) : options?.attachmentName ? (
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Paperclip className="h-3 w-3" /> {options.attachmentName} is attached{target.kind === "statement" ? "" : " - the ticket as it stands now"}.
               </p>

@@ -24,6 +24,8 @@ export const APP_SETTING_KEY_LABELS: Record<string, string> = {
   dispatch_default_start_hour: "Dispatch board: default start hour",
   dispatch_default_end_hour: "Dispatch board: default end hour",
   default_billing_profile_template_id: "Billing defaults: default template",
+  returned_check_fee_cents: "Billing defaults: returned-check fee (cents)",
+  returned_payment_allow_pending: "Billing defaults: unconfirmed payments can be marked returned",
   email_payment_receipts: "Email: automatic payment receipts",
   email_refund_notices: "Email: automatic refund notices",
 };

@@ -53,6 +53,12 @@
 //      reason staff typed nor any invoice.
 //   11 an automatic message is signed "System"; one per payment or refund
 //      (its request key); an address missing is a FAILED row, not silence.
+//
+// Pass 49 (C6.5) - the notice of a payment the bank returned, decision 6: one
+// message per returned payment, sent by hand only, to the Bill To address.
+// It lists every invoice the return reopened and the fee, with their
+// balances; their PDFs and one pay link each are boxes, both on by default.
+// It never names the bank's reason.
 
 export const EMAIL_PROVIDERS = ["resend"] as const;
 export type EmailProviderName = (typeof EMAIL_PROVIDERS)[number] | "fake";
@@ -78,7 +84,7 @@ export interface SendEmailJobResult {
 }
 
 /** What a message carries (email_messages.kind). */
-export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE"] as const;
+export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE"] as const;
 export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
 
 /** app_settings keys of the two automatic messages (Pass 48, decisions 2a / 5b). "on" | "off"; no row = off. */
@@ -156,6 +162,7 @@ export const EMAIL_ERROR_CODES = {
   PAYMENT_NOT_FOUND: "EMAIL_PAYMENT_NOT_FOUND",
   PAYMENT_HAS_NO_RECEIPT: "EMAIL_PAYMENT_HAS_NO_RECEIPT",
   REFUND_NOT_FOUND: "EMAIL_REFUND_NOT_FOUND",
+  PAYMENT_NOT_RETURNED: "EMAIL_PAYMENT_NOT_RETURNED",
   KEY_REUSED: "EMAIL_REQUEST_KEY_REUSED",
   REQUEST_FAILED: "EMAIL_PROVIDER_REQUEST_FAILED",
   WEBHOOK_SECRET_MISSING: "EMAIL_WEBHOOK_SECRET_MISSING",
@@ -244,7 +251,7 @@ export interface EmailMessageInfo {
   statementId: string | null;
   /** Pass 47: a SERVICE_REPORT message's ticket. */
   serviceRecordId: string | null;
-  /** Pass 48: a PAYMENT_RECEIPT or REFUND_NOTICE message's payment. */
+  /** Pass 48: a PAYMENT_RECEIPT or REFUND_NOTICE message's payment; Pass 49: a PAYMENT_RETURN_NOTICE's. */
   paymentId: string | null;
   /** Pass 48: a REFUND_NOTICE message's refund. */
   paymentRefundId: string | null;
@@ -305,7 +312,7 @@ export interface SendInvoiceEmailInput {
  * /api/payment-refunds/:id/notice-email-options.
  */
 export interface DocumentEmailOptions {
-  kind: "STATEMENT" | "SERVICE_REPORT" | "PAYMENT_RECEIPT" | "REFUND_NOTICE";
+  kind: "STATEMENT" | "SERVICE_REPORT" | "PAYMENT_RECEIPT" | "REFUND_NOTICE" | "PAYMENT_RETURN_NOTICE";
   /** "Account statement 2026-12-01 to 2026-12-15", "Service report 2026-12-10" - the dialog's title. */
   documentLabel: string;
   /** Why it cannot be emailed right now (no provider connected; a payment with no receipt to send); null = it can. */
@@ -320,6 +327,11 @@ export interface DocumentEmailOptions {
   payer: InvoiceEmailRecipient | null;
   /** The attached PDF's name - the one Download uses. Null = words only (a receipt, a refund notice). */
   attachmentName: string | null;
+  /** Pass 49: a PAYMENT_RETURN_NOTICE only - the invoices it will list, and why no pay link can go with it (null = it can). */
+  returnNotice?: {
+    invoices: Array<{ invoiceNumber: string; balanceDueCents: number; isFee: boolean }>;
+    payLinkBlockedReason: string | null;
+  } | null;
   /** This document's messages, newest first. */
   messages: EmailMessageInfo[];
 }
@@ -331,6 +343,12 @@ export interface SendDocumentEmailInput {
   note?: string | null;
   /** One per dialog open, so a double click is one message. */
   idempotencyKey: string;
+}
+
+/** Pass 49: POST /api/payments/:id/return-notice-email. Both boxes are on when omitted. */
+export interface SendReturnNoticeEmailInput extends SendDocumentEmailInput {
+  attachInvoices?: boolean;
+  includePayLinks?: boolean;
 }
 
 /** POST /api/invoices/batch-email - invoice ids only; the server resolves each one's address. */
@@ -652,4 +670,63 @@ export function buildRefundNoticeEmail(input: RefundNoticeEmailTemplateInput): B
   }
   paragraphs.push(sentences.join(" "), questionsLine("refund", input.remitToPhone), `Thank you,\n${input.orgName}`);
   return plainEmail(refundNoticeEmailSubject(input.orgName, input.refundCents), paragraphs);
+}
+
+// ---------------------------------------------------------------------------
+// Pass 49 (C6.5, decision 6): the bank returned a payment. One message for
+// the payment however many invoices it had covered. Never in it: why the bank
+// returned it - the office can say so in the note.
+// ---------------------------------------------------------------------------
+
+export function returnedPaymentNoticeSubject(orgName: string, method: string): string {
+  return `Your ${method === "CHECK" ? "check" : "payment"} was returned - ${orgName}`;
+}
+
+export interface ReturnedPaymentNoticeTemplateInput {
+  orgName: string;
+  method: string;
+  checkNumber: string | null;
+  amountCents: number;
+  receivedAt: string | Date;
+  /** The invoices still owing something, as they stand when the message is sent. */
+  invoices: Array<{ invoiceNumber: string; balanceDueCents: number; isFee: boolean; payLinkUrl: string | null; payLinkExpiresAt: string | Date | null }>;
+  attached: boolean;
+  remitToPhone: string | null;
+  note: string | null;
+}
+
+export function buildReturnedPaymentNoticeEmail(input: ReturnedPaymentNoticeTemplateInput): BuiltEmail {
+  const subject = returnedPaymentNoticeSubject(input.orgName, input.method);
+  const received = day(input.receivedAt);
+  const what = input.method === "CHECK" ? `check${input.checkNumber?.trim() ? ` #${input.checkNumber.trim()}` : ""}` : "payment";
+  const before: string[] = ["Hello,"];
+  if (input.note?.trim()) before.push(input.note.trim());
+  before.push(
+    `Your ${what} for ${money(input.amountCents)}${received ? `, received ${received},` : ""} was returned by your bank. The payment no longer counts toward your balance, and any receipt for it no longer applies.`,
+  );
+  const reopened = input.invoices.filter((invoice) => !invoice.isFee);
+  const fees = input.invoices.filter((invoice) => invoice.isFee);
+  const attachedText = input.attached && input.invoices.length ? (input.invoices.length === 1 ? " (attached)" : " (all attached)") : "";
+  const intro = reopened.length
+    ? `${reopened.length === 1 ? "This invoice is" : "These invoices are"} open again${fees.length ? ", and a returned payment fee was added" : ""}${attachedText}:`
+    : fees.length
+      ? `A returned payment fee was added${attachedText}:`
+      : null;
+  const label = (invoice: ReturnedPaymentNoticeTemplateInput["invoices"][number]) =>
+    `${invoice.invoiceNumber}${invoice.isFee ? " (returned payment fee)" : ""} - ${money(invoice.balanceDueCents)} due`;
+  const after: string[] = [];
+  if (input.invoices.length > 1) after.push(`Total due: ${money(input.invoices.reduce((sum, invoice) => sum + invoice.balanceDueCents, 0))}.`);
+  after.push(questionsLine("payment", input.remitToPhone), `Thank you,\n${input.orgName}`);
+
+  const head = plainEmail(subject, intro ? [...before, intro] : before);
+  const tail = plainEmail(subject, after);
+  const textRows = input.invoices.map((invoice) => {
+    const expires = day(invoice.payLinkExpiresAt);
+    return `${label(invoice)}${invoice.payLinkUrl ? `\nPay online: ${invoice.payLinkUrl}${expires ? ` (good until ${expires})` : ""}` : ""}`;
+  });
+  const htmlRows = input.invoices.map((invoice) => {
+    const expires = day(invoice.payLinkExpiresAt);
+    return `<p style="margin:0 0 10px 12px;">${escapeHtml(label(invoice))}${invoice.payLinkUrl ? `<br><a href="${escapeHtml(invoice.payLinkUrl)}">Pay ${escapeHtml(invoice.invoiceNumber)} online</a>${expires ? ` <span style="color:#6b7280;">(good until ${escapeHtml(expires)})</span>` : ""}` : ""}</p>`;
+  });
+  return { subject, text: [head.text, ...textRows, tail.text].join("\n\n"), html: `${head.html}${htmlRows.join("")}${tail.html}` };
 }

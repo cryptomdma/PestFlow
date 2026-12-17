@@ -286,7 +286,27 @@ import {
 } from "@shared/pay-link";
 import { getAppBaseUrl, APP_BASE_URL_ENV } from "./app-base-url";
 import { mintPayLinkToken } from "./pay-link-token";
-import { taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
+import { isOpportunityOpen, OPPORTUNITY_STATUSES, RETURNED_PAYMENT_SOURCE, taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
+import {
+  describePaymentReturn,
+  describeReturnBlock,
+  describeReturnDateProblem,
+  isReturnablePaymentMethod,
+  normalizeReturnedPaymentSettings,
+  PAYMENT_RETURN_ERROR_CODES,
+  PAYMENT_RETURN_NOTE_MAX,
+  PAYMENT_RETURN_REASONS,
+  RETURNED_ALERT_SETTLED_REASON,
+  RETURNED_CHECK_FEE_MAX_CENTS,
+  RETURNED_PAYMENT_SETTING_KEYS,
+  returnedInvoiceIsSettled,
+  type PaymentDetails,
+  type PaymentReturnErrorCode,
+  type ReturnedPaymentAlert,
+  type ReturnedPaymentInvoice,
+  type ReturnedPaymentSettings,
+  type ReturnPaymentInput,
+} from "@shared/returned-payments";
 import { describeAssignmentRule, resolveAssignmentRule, sortAssignmentRules } from "@shared/opportunity-assignment";
 import { normalizeZipCodes } from "@shared/zones";
 import {
@@ -445,6 +465,7 @@ import {
   buildInvoiceEmail,
   buildPaymentReceiptEmail,
   buildRefundNoticeEmail,
+  buildReturnedPaymentNoticeEmail,
   buildServiceReportEmail,
   buildStatementEmail,
   describePaymentInstrument,
@@ -454,11 +475,13 @@ import {
   normalizePaymentEmailSetting,
   paymentReceiptEmailSubject,
   refundNoticeEmailSubject,
+  returnedPaymentNoticeSubject,
   serviceReportEmailSubject,
   statementEmailSubject,
   type BuiltEmail,
   type DocumentEmailOptions,
   type SendDocumentEmailInput,
+  type SendReturnNoticeEmailInput,
   type BatchEmailEnqueueResult,
   type BatchEmailInput,
   type BatchEmailItem,
@@ -539,6 +562,8 @@ type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 // A helper that only reads can run inside a transaction or straight off the
 // pool (the document render, which is outside any transaction).
 type DbReader = DbTransaction | typeof db;
+/** One file of an outgoing message. */
+type EmailAttachmentFile = { filename: string; contentBase64: string; contentType: string };
 
 // One line, the way every customer-facing document prints a location:
 // "1100 W Pipeline Rd, Hurst, TX, 76053". Null when the row has no address
@@ -1449,6 +1474,19 @@ export class PaymentMethodError extends Error {
 // shared/payment-charges.ts). A DECLINE is not one of these - it is an
 // answer, recorded as a FAILED payment; these are the requests that never
 // reach the provider, plus a refund the provider did not complete.
+/** Pass 49 (C6.5): a return that is refused - the status and a code (shared/returned-payments.ts). */
+export class PaymentReturnError extends Error {
+  readonly details = undefined;
+  constructor(
+    readonly status: number,
+    readonly code: PaymentReturnErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "PaymentReturnError";
+  }
+}
+
 export class PaymentChargeError extends Error {
   // Pass 43 (C6.2c): "Process card" refuses through the same class with its own codes (shared/process-card.ts).
   // Pass 44 (C6.2d): so does the pay link (shared/pay-link.ts).
@@ -2350,6 +2388,9 @@ export interface IStorage {
   sendPaymentReceiptEmail(paymentId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
   getRefundNoticeEmailOptions(refundId: string): Promise<DocumentEmailOptions | undefined>;
   sendRefundNoticeEmail(refundId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
+  /** Pass 49 (C6.5): the notice of a payment the bank returned - by hand only. */
+  getReturnNoticeEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined>;
+  sendReturnNoticeEmail(paymentId: string, input: SendReturnNoticeEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
   runSendEmailJob(payload: SendEmailJobPayload, lastAttempt: boolean): Promise<SendEmailJobResult>;
   handleEmailProviderWebhook(providerAccountId: string, rawBody: Buffer, headers: EmailWebhookHeaders): Promise<{ outcome: string }>;
   updateInvoice(id: string, data: Partial<InsertInvoice>, actor?: AuditActor | null): Promise<Invoice | undefined>;
@@ -2381,6 +2422,16 @@ export interface IStorage {
   getPaymentRefundOptions(id: string): Promise<PaymentRefundOptions | undefined>;
   /** The completed refunds of a location's payments, newest first - listed under each payment's row. */
   getPaymentRefundsByLocation(locationId: string): Promise<PaymentRefundInfo[]>;
+  /** Pass 49 (C6.5): the payment modal's read. */
+  getPaymentDetails(id: string): Promise<PaymentDetails | undefined>;
+  getReturnedPaymentSettings(): Promise<ReturnedPaymentSettings>;
+  setReturnedPaymentSettings(patch: Partial<ReturnedPaymentSettings>, actor?: AuditActor | null): Promise<ReturnedPaymentSettings>;
+  /** Pass 49: the bank sent a check or "other" payment back - release and reopen every invoice, raise the follow-up, optionally issue the fee. Final. */
+  returnPayment(id: string, input: ReturnPaymentInput, actor?: AuditActor | null): Promise<Payment | undefined>;
+  /** The returned payments whose follow-up is open, oldest return first. */
+  getReturnedPaymentAlerts(customerId?: string): Promise<ReturnedPaymentAlert[]>;
+  /** Close a follow-up by hand. */
+  resolveReturnedPayment(paymentId: string, note: string | null, actor?: AuditActor | null): Promise<void>;
   applyPayment(paymentId: string, input: ApplyLedgerSourceInput): Promise<{ application: PaymentApplication; invoice: Invoice } | undefined>;
   releasePaymentApplication(input: ReleaseApplicationInput): Promise<{ application: PaymentApplication; invoice: Invoice } | undefined>;
   getCreditMemosByLocation(locationId: string): Promise<CreditMemo[]>;
@@ -6674,6 +6725,18 @@ export class DatabaseStorage implements IStorage {
       if (!disposition) {
         throw new Error("Opportunity disposition not found");
       }
+      // Pass 49 (C6.5): a returned payment's follow-up takes a call like any
+      // other, but money closes it, or "Mark resolved" - never a sales
+      // outcome, and a closed one is not reopened by a call.
+      if (opportunity.source === RETURNED_PAYMENT_SOURCE && (disposition.isTerminal || !isOpportunityOpen(disposition.resultingStatus) || !isOpportunityOpen(opportunity.status))) {
+        throw new PaymentReturnError(
+          409,
+          PAYMENT_RETURN_ERROR_CODES.ALERT_STATE,
+          isOpportunityOpen(opportunity.status)
+            ? "A returned payment's follow-up closes when its invoices are paid, or with Mark resolved - not with this disposition"
+            : "This returned payment's follow-up is already closed",
+        );
+      }
 
       const normalizedOverride = normalizeDateOnly(input.nextActionDate);
       const defaultNextActionDate = disposition.isTerminal
@@ -6738,6 +6801,9 @@ export class DatabaseStorage implements IStorage {
       if (!opportunity) return undefined;
       if (opportunity.status === "DISMISSED") {
         throw new Error("Dismissed opportunities cannot be converted");
+      }
+      if (opportunity.source === RETURNED_PAYMENT_SOURCE) {
+        throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.ALERT_STATE, "A returned payment's follow-up is not work to schedule, so it does not convert to a service");
       }
 
       if (opportunity.convertedServiceId) {
@@ -10979,6 +11045,42 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
+  // Pass 49 (C6.5): two keys, no seed row - no fee by default, and a payment
+  // the office has not confirmed yet cannot be marked returned.
+  async getReturnedPaymentSettings(): Promise<ReturnedPaymentSettings> {
+    return this.readReturnedPaymentSettingsTx(db);
+  }
+
+  private async readReturnedPaymentSettingsTx(reader: DbReader): Promise<ReturnedPaymentSettings> {
+    return normalizeReturnedPaymentSettings({
+      feeCents: await this.readSettingValueTx(reader, RETURNED_PAYMENT_SETTING_KEYS.feeCents),
+      allowPending: await this.readSettingValueTx(reader, RETURNED_PAYMENT_SETTING_KEYS.allowPending),
+    });
+  }
+
+  async setReturnedPaymentSettings(patch: Partial<ReturnedPaymentSettings>, actor?: AuditActor | null): Promise<ReturnedPaymentSettings> {
+    return db.transaction(async (tx) => {
+      if (patch.feeCents !== undefined) {
+        if (patch.feeCents === null) {
+          await this.clearSettingTx(tx, RETURNED_PAYMENT_SETTING_KEYS.feeCents, actor);
+        } else {
+          this.assertReturnFee(patch.feeCents);
+          await this.upsertSettingTx(tx, RETURNED_PAYMENT_SETTING_KEYS.feeCents, String(patch.feeCents), actor);
+        }
+      }
+      if (patch.allowPending !== undefined) {
+        await this.upsertSettingTx(tx, RETURNED_PAYMENT_SETTING_KEYS.allowPending, patch.allowPending ? "on" : "off", actor);
+      }
+      return this.readReturnedPaymentSettingsTx(tx);
+    });
+  }
+
+  private assertReturnFee(feeCents: number): void {
+    if (!Number.isInteger(feeCents) || feeCents <= 0 || feeCents > RETURNED_CHECK_FEE_MAX_CENTS) {
+      throw new PaymentReturnError(400, PAYMENT_RETURN_ERROR_CODES.INVALID, `The returned-check fee must be more than $0.00 and at most ${formatCents(RETURNED_CHECK_FEE_MAX_CENTS)}`);
+    }
+  }
+
   async getProductApplicationsByServiceRecord(serviceRecordId: string): Promise<ProductApplication[]> {
     return db.select().from(productApplications).where(and(eq(productApplications.orgId, this.orgId), eq(productApplications.serviceRecordId, serviceRecordId)));
   }
@@ -12057,78 +12159,82 @@ export class DatabaseStorage implements IStorage {
       throw new Error("A manual invoice must be billed to a location");
     }
 
-    return db.transaction(async (tx) => {
-      // The location is the customer record (canon rule 1), so the invoice
-      // must land on one of this customer's locations - never on another
-      // customer's, and never on none.
-      const [location] = await tx.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, input.locationId)));
-      if (!location) {
-        throw new Error("Location not found");
-      }
-      if (location.customerId !== input.customerId) {
-        throw new Error("The location belongs to a different customer");
-      }
+    return db.transaction((tx) => this.createManualInvoiceTx(tx, input));
+  }
 
-      const taxCents = input.taxCents ?? 0;
-      const totalAmountCents = input.amountCents + taxCents;
-      const invoiceNumber = await this.getNextInvoiceNumber(tx);
-      // The parties and profile terms are frozen here like on every other
-      // issuing path (Pass 11c). The office may type its own due date; left
-      // blank, the location's billing terms decide it (Pass 13, the default
-      // Pass 11c left for C2.3), and no resolved terms means no due date.
-      // The tax entry stays the office's own, below.
-      const terms = await this.resolveInvoiceTermsForLocationTx(tx, location.id);
+  // Pass 49: inside the caller's transaction, so a returned check's fee is
+  // issued with the return or not at all.
+  private async createManualInvoiceTx(tx: DbTransaction, input: CreateManualInvoiceInput): Promise<Invoice> {
+    // The location is the customer record (canon rule 1), so the invoice
+    // must land on one of this customer's locations - never on another
+    // customer's, and never on none.
+    const [location] = await tx.select().from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, input.locationId)));
+    if (!location) {
+      throw new Error("Location not found");
+    }
+    if (location.customerId !== input.customerId) {
+      throw new Error("The location belongs to a different customer");
+    }
 
-      const [invoice] = await tx
-        .insert(invoices)
-        .values({
-          orgId: this.orgId,
-          customerId: input.customerId,
-          locationId: location.id,
-          serviceRecordId: null,
-          invoiceNumber,
-          billingProfileSnapshot: terms.billingProfileSnapshot,
-          // The manual/ad-hoc path keeps its direct tax entry rather than
-          // running the tax engine: it has a location now, but no service
-          // type for a tax rule to key off, and the office types the tax it
-          // means to charge. Snapshotted as "manual" so it's still visible
-          // in the invoice's tax history, just not engine-derived.
-          taxSnapshot: { taxable: taxCents > 0, reason: "MANUAL", taxCents, snapshottedAt: new Date().toISOString() },
-          amountCents: input.amountCents,
-          taxCents,
-          totalAmountCents,
-          status: deriveInvoiceStatus({ totalAmountCents }),
-          balanceDueCents: totalAmountCents,
-          issuedAt: new Date(),
-          dueDate: input.dueDate ?? terms.dueDate ?? null,
-          notes: input.notes?.trim() || null,
-        })
-        .returning();
+    const taxCents = input.taxCents ?? 0;
+    const totalAmountCents = input.amountCents + taxCents;
+    const invoiceNumber = await this.getNextInvoiceNumber(tx);
+    // The parties and profile terms are frozen here like on every other
+    // issuing path (Pass 11c). The office may type its own due date; left
+    // blank, the location's billing terms decide it (Pass 13, the default
+    // Pass 11c left for C2.3), and no resolved terms means no due date.
+    // The tax entry stays the office's own, below.
+    const terms = await this.resolveInvoiceTermsForLocationTx(tx, location.id);
 
-      await tx.insert(invoiceLineItems).values({
+    const [invoice] = await tx
+      .insert(invoices)
+      .values({
         orgId: this.orgId,
-        invoiceId: invoice.id,
-        lineType: "ADJUSTMENT",
-        description: input.description?.trim() || "Manual adjustment",
-        quantity: 1,
-        unitPriceCents: input.amountCents,
+        customerId: input.customerId,
+        locationId: location.id,
+        serviceRecordId: null,
+        invoiceNumber,
+        billingProfileSnapshot: terms.billingProfileSnapshot,
+        // The manual/ad-hoc path keeps its direct tax entry rather than
+        // running the tax engine: it has a location now, but no service
+        // type for a tax rule to key off, and the office types the tax it
+        // means to charge. Snapshotted as "manual" so it's still visible
+        // in the invoice's tax history, just not engine-derived.
+        taxSnapshot: { taxable: taxCents > 0, reason: "MANUAL", taxCents, snapshottedAt: new Date().toISOString() },
         amountCents: input.amountCents,
-        taxable: taxCents > 0,
         taxCents,
-        sortOrder: 0,
-      });
+        totalAmountCents,
+        status: deriveInvoiceStatus({ totalAmountCents }),
+        balanceDueCents: totalAmountCents,
+        issuedAt: new Date(),
+        dueDate: input.dueDate ?? terms.dueDate ?? null,
+        notes: input.notes?.trim() || null,
+      })
+      .returning();
 
-      await this.recordAuditLogTx(tx, {
-        entityType: "invoice",
-        entityId: invoice.id,
-        action: "invoice_issued",
-        actor: input.actor,
-        before: null,
-        after: invoice,
-      });
-
-      return invoice;
+    await tx.insert(invoiceLineItems).values({
+      orgId: this.orgId,
+      invoiceId: invoice.id,
+      lineType: "ADJUSTMENT",
+      description: input.description?.trim() || "Manual adjustment",
+      quantity: 1,
+      unitPriceCents: input.amountCents,
+      amountCents: input.amountCents,
+      taxable: taxCents > 0,
+      taxCents,
+      sortOrder: 0,
     });
+
+    await this.recordAuditLogTx(tx, {
+      entityType: "invoice",
+      entityId: invoice.id,
+      action: "invoice_issued",
+      actor: input.actor,
+      before: null,
+      after: invoice,
+    });
+
+    return invoice;
   }
 
   // Decision order per PLAN_BILLING_V1.md §1.5: exemption certificate ->
@@ -13261,6 +13367,7 @@ export class DatabaseStorage implements IStorage {
       before: invoice,
       after: voided,
     });
+    await this.syncReturnedPaymentAlertsTx(tx, voided.id);
 
     return voided;
   }
@@ -13666,6 +13773,9 @@ export class DatabaseStorage implements IStorage {
       confirmedAt: payment.confirmedAt ? payment.confirmedAt.toISOString() : null,
       voidReason: payment.voidReason ?? null,
       refundReason: payment.refundReason ?? null,
+      returnedOn: payment.returnedOn ?? null,
+      returnReason: payment.returnReason ?? null,
+      returnNote: payment.returnNote ?? null,
       failureMessage: payment.failureMessage ?? null,
       customerLabel: `${customer.firstName ?? ""} ${customer.lastName ?? ""}`.trim() || customer.companyName || location.name,
       locationName: location.name,
@@ -13694,9 +13804,15 @@ export class DatabaseStorage implements IStorage {
       })
       .from(payments)
       .where(and(eq(payments.orgId, this.orgId), gte(payments.receivedAt, start), lt(payments.receivedAt, endExclusive)));
+    // Pass 49 (decision 8b): by the day the bank returned it, whenever it was received.
+    const [returned] = await db
+      .select({ n: count(), cents: sql<string>`coalesce(sum(${payments.amountCents}), 0)` })
+      .from(payments)
+      .where(and(eq(payments.orgId, this.orgId), eq(payments.status, "RETURNED"), gte(payments.returnedOn, range.receivedFrom), lte(payments.returnedOn, range.receivedTo)));
     return summarizeCollections(
       rows.map((row) => ({ ...row, receivedAt: row.receivedAt.toISOString() })),
       range,
+      { count: Number(returned.n), cents: Number(returned.cents) },
     );
   }
 
@@ -13803,7 +13919,357 @@ export class DatabaseStorage implements IStorage {
       })
       .where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoice.id)))
       .returning();
+    await this.syncReturnedPaymentAlertsTx(tx, updated.id);
     return updated;
+  }
+
+  // =========================================================================
+  // Pass 49 (PLAN_ROADMAP_V2.md C6.5): a payment the bank returned.
+  //
+  // returnPayment is one transaction: every live application is released (the
+  // invoice recomputed and audited like a hand release, the row marked
+  // released_by_return), the fee invoice is issued if asked for, the payment
+  // turns RETURNED for good, and the follow-up opportunity is raised through
+  // the one insert path, so an assignment rule can route it.
+  //
+  // The follow-up then follows the ledger: syncReturnedPaymentAlertsTx runs
+  // wherever an invoice's rollup is recomputed or the invoice is voided. It
+  // closes the alert once every invoice the return reopened, and the fee, is
+  // PAID or VOID, and reopens one IT closed when one of them is owed again -
+  // unless a later returned payment reopened it, which raised its own alert.
+  // Neither writes an audit row (decision 9); both leave an activity.
+  // =========================================================================
+
+  /** Each returned payment's reopened invoices (what it had covered, as they stand now), then its fee invoice. */
+  private async returnedPaymentInvoicesTx(reader: DbReader, paymentIds: string[]): Promise<Map<string, ReturnedPaymentInvoice[]>> {
+    const result = new Map<string, ReturnedPaymentInvoice[]>();
+    if (!paymentIds.length) return result;
+    const columns = { id: invoices.id, invoiceNumber: invoices.invoiceNumber, status: invoices.status, totalAmountCents: invoices.totalAmountCents, balanceDueCents: invoices.balanceDueCents };
+    const released = await reader
+      .select({ paymentId: paymentApplications.paymentId, amountCents: paymentApplications.amountCents, invoice: columns })
+      .from(paymentApplications)
+      .innerJoin(invoices, eq(paymentApplications.invoiceId, invoices.id))
+      .where(and(eq(paymentApplications.orgId, this.orgId), inArray(paymentApplications.paymentId, paymentIds), eq(paymentApplications.releasedByReturn, true)))
+      .orderBy(asc(invoices.invoiceNumber));
+    const fees = await reader
+      .select({ paymentId: payments.id, invoice: columns })
+      .from(payments)
+      .innerJoin(invoices, eq(payments.returnFeeInvoiceId, invoices.id))
+      .where(and(eq(payments.orgId, this.orgId), inArray(payments.id, paymentIds)));
+    const add = (paymentId: string, invoice: (typeof fees)[number]["invoice"], reopenedCents: number, isFee: boolean) => {
+      const list = result.get(paymentId) ?? [];
+      const same = list.find((item) => item.invoiceId === invoice.id);
+      if (same) same.reopenedCents += reopenedCents;
+      else list.push({ invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, status: invoice.status, totalAmountCents: invoice.totalAmountCents, balanceDueCents: invoice.balanceDueCents, reopenedCents, isFee });
+      result.set(paymentId, list);
+    };
+    for (const row of released) add(row.paymentId, row.invoice, row.amountCents, false);
+    for (const row of fees) add(row.paymentId, row.invoice, 0, true);
+    return result;
+  }
+
+  private async syncReturnedPaymentAlertsTx(tx: DbTransaction, invoiceId: string): Promise<void> {
+    const reopenedBy = await tx
+      .select({ paymentId: paymentApplications.paymentId })
+      .from(paymentApplications)
+      .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.invoiceId, invoiceId), eq(paymentApplications.releasedByReturn, true)));
+    const feeOf = await tx.select({ paymentId: payments.id }).from(payments).where(and(eq(payments.orgId, this.orgId), eq(payments.returnFeeInvoiceId, invoiceId)));
+    const paymentIds = Array.from(new Set([...reopenedBy, ...feeOf].map((row) => row.paymentId)));
+    if (!paymentIds.length) return;
+    // Locked before the invoices are read: two invoices of one returned
+    // payment settling at the same moment take turns, and the second sees both.
+    const alerts = await tx
+      .select()
+      .from(opportunities)
+      .where(and(eq(opportunities.orgId, this.orgId), inArray(opportunities.paymentId, paymentIds)))
+      .orderBy(asc(opportunities.id))
+      .for("update");
+    if (!alerts.length) return;
+    const invoicesByPayment = await this.returnedPaymentInvoicesTx(tx, paymentIds);
+    const now = new Date();
+    for (const alert of alerts) {
+      const list = invoicesByPayment.get(alert.paymentId!) ?? [];
+      const unsettled = list.filter((invoice) => !returnedInvoiceIsSettled(invoice));
+      if (isOpportunityOpen(alert.status)) {
+        // Decision 5d: one that reopened no invoice is closed by hand only.
+        if (unsettled.length || !list.some((invoice) => !invoice.isFee)) continue;
+        await tx
+          .update(opportunities)
+          .set({ status: "DISMISSED", dismissedAt: now, dismissedReason: RETURNED_ALERT_SETTLED_REASON, nextActionDate: null, updatedAt: now })
+          .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.id, alert.id)));
+        await this.createOpportunityActivityTx(tx, {
+          opportunityId: alert.id,
+          dispositionKey: "PAYMENT_SETTLED",
+          dispositionLabel: "Closed - settled",
+          notes: "Every invoice of the returned payment is paid or void",
+          nextActionDate: null,
+          createdByUserId: null,
+          createdByLabel: SYSTEM_AUDIT_ACTOR.actorLabel ?? null,
+        });
+        continue;
+      }
+      if (alert.status !== "DISMISSED" || alert.dismissedReason !== RETURNED_ALERT_SETTLED_REASON || !unsettled.length) continue;
+      const returns = await tx
+        .select({ invoiceId: paymentApplications.invoiceId, paymentId: paymentApplications.paymentId })
+        .from(paymentApplications)
+        .where(and(eq(paymentApplications.orgId, this.orgId), inArray(paymentApplications.invoiceId, unsettled.map((invoice) => invoice.invoiceId)), eq(paymentApplications.releasedByReturn, true)))
+        .orderBy(desc(paymentApplications.releasedAt));
+      const owedAgain = unsettled.filter((invoice) => {
+        const latest = returns.find((row) => row.invoiceId === invoice.invoiceId);
+        return !latest || latest.paymentId === alert.paymentId;
+      });
+      if (!owedAgain.length) continue;
+      await tx
+        .update(opportunities)
+        .set({ status: "OPEN", dismissedAt: null, dismissedReason: null, updatedAt: now })
+        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.id, alert.id)));
+      await this.createOpportunityActivityTx(tx, {
+        opportunityId: alert.id,
+        dispositionKey: "PAYMENT_OWED_AGAIN",
+        dispositionLabel: "Reopened - owed again",
+        notes: `Owed again: ${owedAgain.map((invoice) => invoice.invoiceNumber).join(", ")}`,
+        nextActionDate: null,
+        createdByUserId: null,
+        createdByLabel: SYSTEM_AUDIT_ACTOR.actorLabel ?? null,
+      });
+    }
+  }
+
+  /** "check #1234", "payment #ref", "payment". */
+  private describeReturnedInstrument(payment: Pick<Payment, "method" | "checkNumber" | "referenceNumber">): string {
+    const number = payment.checkNumber?.trim() || payment.referenceNumber?.trim();
+    return `${payment.method === "CHECK" ? "check" : "payment"}${number ? ` #${number}` : ""}`;
+  }
+
+  async returnPayment(id: string, input: ReturnPaymentInput, actor?: AuditActor | null): Promise<Payment | undefined> {
+    const invalid = (message: string) => new PaymentReturnError(400, PAYMENT_RETURN_ERROR_CODES.INVALID, message);
+    if (!(PAYMENT_RETURN_REASONS as readonly string[]).includes(input.reason)) {
+      throw invalid("Choose why the bank returned the payment");
+    }
+    const note = input.note?.trim().slice(0, PAYMENT_RETURN_NOTE_MAX) || null;
+    if (input.reason === "OTHER" && !note) {
+      throw invalid("Say why the bank returned the payment");
+    }
+    const feeCents = input.feeCents ?? null;
+    if (feeCents !== null) {
+      this.assertReturnFee(feeCents);
+    }
+    return db.transaction(async (tx) => {
+      const payment = await this.lockPaymentTx(tx, id);
+      if (!payment) {
+        return undefined;
+      }
+      const block = describeReturnBlock(payment, await this.readReturnedPaymentSettingsTx(tx));
+      if (block) {
+        throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.NOT_RETURNABLE, block);
+      }
+      const dateProblem = describeReturnDateProblem(input.returnedOn, payment.receivedAt);
+      if (dateProblem) {
+        throw invalid(dateProblem);
+      }
+
+      const label = describePaymentReturn({ returnReason: input.reason, returnNote: note });
+      const reopened: Array<{ invoiceNumber: string; amountCents: number }> = [];
+      for (const { application } of await this.liveApplicationsOfPaymentTx(tx, payment.id)) {
+        const invoice = await this.lockInvoiceTx(tx, application.invoiceId);
+        if (!invoice) {
+          throw new Error("Invoice not found");
+        }
+        const [released] = await tx
+          .update(paymentApplications)
+          .set({
+            released: true,
+            releasedByUserId: actor?.userId ?? null,
+            releasedByLabel: actor?.actorLabel ?? null,
+            releasedAt: new Date(),
+            releaseReason: `Returned - ${label}`,
+            releasedByReturn: true,
+          })
+          .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.id, application.id)))
+          .returning();
+        const updated = await this.recomputeInvoiceRollupTx(tx, invoice);
+        await this.recordAuditLogTx(tx, { entityType: "invoice", entityId: invoice.id, action: "payment_released", actor, before: invoice, after: { ...updated, application: released } });
+        reopened.push({ invoiceNumber: invoice.invoiceNumber, amountCents: application.amountCents });
+      }
+
+      const instrument = this.describeReturnedInstrument(payment);
+      const feeInvoice = feeCents === null
+        ? null
+        : await this.createManualInvoiceTx(tx, {
+            customerId: payment.customerId,
+            locationId: payment.locationId,
+            description: `Returned ${payment.method === "CHECK" ? "check" : "payment"} fee - ${instrument}, ${formatCents(payment.amountCents)}`,
+            amountCents: feeCents,
+            actor,
+          });
+
+      const [returned] = await tx
+        .update(payments)
+        .set({
+          status: "RETURNED",
+          returnedByUserId: actor?.userId ?? null,
+          returnedByLabel: actor?.actorLabel ?? null,
+          returnedAt: new Date(),
+          returnedOn: input.returnedOn,
+          returnReason: input.reason,
+          returnNote: note,
+          returnFeeInvoiceId: feeInvoice?.id ?? null,
+        })
+        .where(and(eq(payments.orgId, this.orgId), eq(payments.id, payment.id)))
+        .returning();
+      await this.recordAuditLogTx(tx, {
+        entityType: "payment",
+        entityId: payment.id,
+        action: "payment_returned",
+        actor,
+        before: payment,
+        after: { ...returned, reopenedInvoices: reopened, feeInvoiceNumber: feeInvoice?.invoiceNumber ?? null },
+      });
+
+      await this.insertOpportunityTx(tx, {
+        locationId: payment.locationId,
+        source: RETURNED_PAYMENT_SOURCE,
+        ...opportunityTaxonomyColumns(RETURNED_PAYMENT_SOURCE, false),
+        opportunityType: `Returned ${instrument}`,
+        dueDate: normalizeDateOnly(new Date())!,
+        status: "OPEN",
+        priority: "HIGH",
+        paymentId: payment.id,
+        notes: `${formatCents(payment.amountCents)} returned by the bank on ${input.returnedOn}: ${label}. ${
+          reopened.length ? `Reopened ${Array.from(new Set(reopened.map((item) => item.invoiceNumber))).join(", ")}` : "It was not applied to an invoice"
+        }${feeInvoice ? `; fee invoice ${feeInvoice.invoiceNumber}` : ""}.`,
+      });
+      return returned;
+    });
+  }
+
+  async getReturnedPaymentAlerts(customerId?: string): Promise<ReturnedPaymentAlert[]> {
+    const rows = await db
+      .select({ alert: opportunities, payment: payments, customer: customers, locationName: locations.name })
+      .from(opportunities)
+      .innerJoin(payments, eq(opportunities.paymentId, payments.id))
+      .innerJoin(customers, eq(payments.customerId, customers.id))
+      .innerJoin(locations, eq(payments.locationId, locations.id))
+      .where(and(
+        eq(opportunities.orgId, this.orgId),
+        eq(opportunities.source, RETURNED_PAYMENT_SOURCE),
+        inArray(opportunities.status, OPPORTUNITY_STATUSES.filter(isOpportunityOpen)),
+        ...(customerId ? [eq(payments.customerId, customerId)] : []),
+      ))
+      .orderBy(asc(payments.returnedOn), asc(opportunities.createdAt));
+    const invoicesByPayment = await this.returnedPaymentInvoicesTx(db, rows.map((row) => row.payment.id));
+    const assigneeIds = Array.from(new Set(rows.map((row) => row.alert.assignedUserId).filter((userId): userId is string => !!userId)));
+    const labels = new Map<string, string | null>();
+    for (const userId of assigneeIds) labels.set(userId, await this.describeUserTx(db, userId));
+    return rows.map(({ alert, payment, customer, locationName }) => ({
+      opportunityId: alert.id,
+      opportunityStatus: alert.status,
+      nextActionDate: alert.nextActionDate ?? null,
+      assignedToLabel: alert.assignedUserId ? labels.get(alert.assignedUserId) ?? null : null,
+      paymentId: payment.id,
+      customerId: payment.customerId,
+      customerLabel: this.customerDisplayName(customer),
+      locationId: payment.locationId,
+      locationName,
+      method: payment.method,
+      checkNumber: payment.checkNumber ?? null,
+      referenceNumber: payment.referenceNumber ?? null,
+      amountCents: payment.amountCents,
+      returnedOn: payment.returnedOn ?? null,
+      returnLabel: describePaymentReturn(payment),
+      invoices: invoicesByPayment.get(payment.id) ?? [],
+    }));
+  }
+
+  async resolveReturnedPayment(paymentId: string, note: string | null, actor?: AuditActor | null): Promise<void> {
+    const trimmed = note?.trim().slice(0, PAYMENT_RETURN_NOTE_MAX) || null;
+    await db.transaction(async (tx) => {
+      const [alert] = await tx
+        .select()
+        .from(opportunities)
+        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.paymentId, paymentId), eq(opportunities.source, RETURNED_PAYMENT_SOURCE)))
+        .for("update");
+      if (!alert) {
+        throw new PaymentReturnError(404, PAYMENT_RETURN_ERROR_CODES.ALERT_NOT_FOUND, "This payment has no returned-payment follow-up");
+      }
+      if (!isOpportunityOpen(alert.status)) {
+        throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.ALERT_STATE, "This returned payment's follow-up is already closed");
+      }
+      const now = new Date();
+      const closedReason = trimmed ? `Resolved by hand: ${trimmed}` : "Resolved by hand";
+      await tx
+        .update(opportunities)
+        .set({ status: "DISMISSED", dismissedAt: now, dismissedReason: closedReason, nextActionDate: null, updatedAt: now })
+        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.id, alert.id)));
+      await this.createOpportunityActivityTx(tx, {
+        opportunityId: alert.id,
+        dispositionKey: "PAYMENT_RESOLVED",
+        dispositionLabel: "Resolved by hand",
+        notes: trimmed,
+        nextActionDate: null,
+        createdByUserId: actor?.userId ?? null,
+        createdByLabel: actor?.actorLabel ?? null,
+      });
+      await this.recordAuditLogTx(tx, {
+        entityType: "payment",
+        entityId: paymentId,
+        action: "payment_return_resolved",
+        actor,
+        before: { followUp: alert.status },
+        after: { followUp: "Resolved", note: trimmed },
+      });
+    });
+  }
+
+  async getPaymentDetails(id: string): Promise<PaymentDetails | undefined> {
+    const payment = await this.getPayment(id);
+    if (!payment) return undefined;
+    const [customer] = await db.select().from(customers).where(and(eq(customers.orgId, this.orgId), eq(customers.id, payment.customerId)));
+    const [location] = await db.select({ name: locations.name }).from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, payment.locationId)));
+    const live = await this.liveApplicationsOfPaymentTx(db, payment.id);
+    const appliedCents = live.reduce((sum, row) => sum + row.application.amountCents, 0);
+    const settings = await this.getReturnedPaymentSettings();
+    const [alert] = await db
+      .select({ status: opportunities.status, dismissedReason: opportunities.dismissedReason })
+      .from(opportunities)
+      .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.paymentId, payment.id)));
+    return {
+      id: payment.id,
+      customerId: payment.customerId,
+      customerLabel: this.customerDisplayName(customer),
+      locationId: payment.locationId,
+      locationName: location?.name ?? "",
+      method: payment.method,
+      status: payment.status,
+      amountCents: payment.amountCents,
+      refundedCents: payment.refundedCents,
+      unappliedCents: paymentHoldsValue(payment.status) ? Math.max(paymentNetCents(payment) - appliedCents, 0) : 0,
+      checkNumber: payment.checkNumber ?? null,
+      referenceNumber: payment.referenceNumber ?? null,
+      memo: payment.memo ?? null,
+      receivedAt: payment.receivedAt.toISOString(),
+      collectedByLabel: payment.collectedByLabel ?? null,
+      confirmedByLabel: payment.confirmedByLabel ?? null,
+      confirmedAt: payment.confirmedAt ? payment.confirmedAt.toISOString() : null,
+      failureMessage: payment.failureMessage ?? null,
+      voidReason: payment.voidReason ?? null,
+      applications: live.map((row) => ({ applicationId: row.application.id, invoiceId: row.application.invoiceId, invoiceNumber: row.invoiceNumber, amountCents: row.application.amountCents })),
+      refunds: (await this.getPaymentRefundsByLocation(payment.locationId)).filter((refund) => refund.paymentId === payment.id),
+      refundBlockedReason: this.describeRefundBlock(payment),
+      returnBlockedReason: describeReturnBlock(payment, settings),
+      defaultFeeCents: isReturnablePaymentMethod(payment.method) ? settings.feeCents : null,
+      returned: payment.status === "RETURNED"
+        ? {
+            on: payment.returnedOn ?? null,
+            label: describePaymentReturn(payment),
+            byLabel: payment.returnedByLabel ?? null,
+            at: payment.returnedAt ? payment.returnedAt.toISOString() : null,
+            invoices: (await this.returnedPaymentInvoicesTx(db, [payment.id])).get(payment.id) ?? [],
+            alertOpen: !!alert && isOpportunityOpen(alert.status),
+            closedReason: alert?.dismissedReason ?? null,
+          }
+        : null,
+    };
   }
 
   // sum of unreleased applications per source, for "how much is left".
@@ -16331,6 +16797,15 @@ export class DatabaseStorage implements IStorage {
       }
     }
 
+    // Pass 49 (decision 2e): the latest returned payment that reopened each invoice.
+    const returnRows = await reader
+      .select({ invoiceId: paymentApplications.invoiceId, returnedOn: payments.returnedOn })
+      .from(paymentApplications)
+      .innerJoin(payments, eq(paymentApplications.paymentId, payments.id))
+      .where(and(eq(paymentApplications.orgId, this.orgId), inArray(paymentApplications.invoiceId, rows.map((row) => row.id)), eq(paymentApplications.releasedByReturn, true)))
+      .orderBy(asc(paymentApplications.releasedAt));
+    const lastReturnByInvoice = new Map(returnRows.map((row) => [row.invoiceId, { returnedOn: row.returnedOn ?? null }]));
+
     const customerIds = Array.from(new Set(rows.map((row) => row.customerId)));
     const customerRows = await reader.select().from(customers).where(and(eq(customers.orgId, this.orgId), inArray(customers.id, customerIds)));
     const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
@@ -16382,6 +16857,7 @@ export class DatabaseStorage implements IStorage {
         cardSource: context.source,
         agreementName: context.agreement?.agreementName ?? null,
         lastDecline: attempt?.status === "FAILED" ? { at: attempt.createdAt, message: attempt.failureMessage } : null,
+        lastReturn: lastReturnByInvoice.get(invoice.id) ?? null,
       });
     }
     return { offered, skipped, inFlight };
@@ -17034,7 +17510,7 @@ export class DatabaseStorage implements IStorage {
     const ids = (pick: (row: EmailMessageRow) => string | null) => Array.from(new Set(others.map(pick).filter((id): id is string => !!id)));
     const documentIds = ids((row) => (row.kind === "STATEMENT" ? row.documentId : null));
     const recordIds = ids((row) => row.serviceRecordId);
-    const paymentIds = ids((row) => (row.kind === "PAYMENT_RECEIPT" ? row.paymentId : null));
+    const paymentIds = ids((row) => (row.kind === "PAYMENT_RECEIPT" || row.kind === "PAYMENT_RETURN_NOTICE" ? row.paymentId : null));
     const refundIds = ids((row) => row.paymentRefundId);
     const paymentRows = paymentIds.length
       ? await db.select({ id: payments.id, amountCents: payments.amountCents }).from(payments).where(and(eq(payments.orgId, this.orgId), inArray(payments.id, paymentIds)))
@@ -17070,6 +17546,9 @@ export class DatabaseStorage implements IStorage {
       } else if (row.kind === "REFUND_NOTICE") {
         const refund = refundRows.find((candidate) => candidate.id === row.paymentRefundId);
         what = refund ? `Refund notice ${formatCents(refund.amountCents)}` : "Refund notice";
+      } else if (row.kind === "PAYMENT_RETURN_NOTICE") {
+        const payment = paymentRows.find((candidate) => candidate.id === row.paymentId);
+        what = payment ? `Returned payment notice ${formatCents(payment.amountCents)}` : "Returned payment notice";
       } else {
         const record = recordRows.find((candidate) => candidate.id === row.serviceRecordId);
         what = record ? `Service report ${serviceReportDay(record.serviceDate)}` : "Service report";
@@ -17227,6 +17706,9 @@ export class DatabaseStorage implements IStorage {
       customerId: string | null;
       locationId: string | null;
       subject: string;
+      /** Pass 49: a returned payment's notice only. */
+      includePayLink?: boolean;
+      includeAttachments?: boolean;
     },
     input: SendDocumentEmailInput,
     actor: AuditActor | null | undefined,
@@ -17273,7 +17755,8 @@ export class DatabaseStorage implements IStorage {
             ccAddresses: cc,
             subject: target.subject,
             note,
-            includePayLink: false,
+            includePayLink: target.includePayLink ?? false,
+            includeAttachments: target.includeAttachments ?? true,
             status: "QUEUED",
             idempotencyKey: input.idempotencyKey,
             sentByUserId: actor?.userId ?? null,
@@ -17541,6 +18024,132 @@ export class DatabaseStorage implements IStorage {
     );
   }
 
+  // Pass 49 (C6.5, decision 6): the notice of a payment the bank returned. It
+  // lists the reopened invoices and the fee that still owe something - read
+  // again when the message leaves.
+  private async openReturnedInvoices(paymentId: string): Promise<ReturnedPaymentInvoice[]> {
+    const list = (await this.returnedPaymentInvoicesTx(db, [paymentId])).get(paymentId) ?? [];
+    return list.filter((invoice) => !returnedInvoiceIsSettled(invoice) && invoice.balanceDueCents > 0);
+  }
+
+  async getReturnNoticeEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined> {
+    const payment = await this.getPayment(paymentId);
+    if (!payment) return undefined;
+    const rows = await db
+      .select()
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "PAYMENT_RETURN_NOTICE"), eq(emailMessages.paymentId, payment.id)))
+      .orderBy(desc(emailMessages.createdAt));
+    const base = await this.documentEmailOptionsBase();
+    const open = await this.openReturnedInvoices(payment.id);
+    let payLinkBlockedReason: string | null = open.length ? null : "Nothing is owed on these invoices.";
+    if (open.length) {
+      const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, open[0].invoiceId)));
+      payLinkBlockedReason = invoice ? (await this.describePayLinkBlockTx(db, invoice))?.message ?? null : null;
+    }
+    return {
+      kind: "PAYMENT_RETURN_NOTICE",
+      documentLabel: `Returned payment notice for ${formatCents(payment.amountCents)}`,
+      ...base,
+      blockedReason: payment.status === "RETURNED" ? base.blockedReason : "This payment has not been marked returned.",
+      defaultTo: await this.resolveInvoiceEmailRecipientTx(db, payment),
+      payer: null,
+      attachmentName: open.length ? open.map((invoice) => `invoice-${invoice.invoiceNumber}.pdf`).join(", ") : null,
+      returnNotice: { invoices: open.map(({ invoiceNumber, balanceDueCents, isFee }) => ({ invoiceNumber, balanceDueCents, isFee })), payLinkBlockedReason },
+      messages: await this.describeDocumentEmailMessages(rows),
+    };
+  }
+
+  async sendReturnNoticeEmail(paymentId: string, input: SendReturnNoticeEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
+    const payment = await this.getPayment(paymentId);
+    if (!payment) {
+      throw new EmailProviderError(404, EMAIL_ERROR_CODES.PAYMENT_NOT_FOUND, "Payment not found");
+    }
+    if (payment.status !== "RETURNED") {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.PAYMENT_NOT_RETURNED, "This payment has not been marked returned, so there is no notice to send.");
+    }
+    return this.enqueueDocumentEmail(
+      {
+        kind: "PAYMENT_RETURN_NOTICE",
+        paymentId: payment.id,
+        customerId: payment.customerId,
+        locationId: payment.locationId,
+        subject: returnedPaymentNoticeSubject(await this.orgNameTx(db), payment.method),
+        includePayLink: input.includePayLinks ?? true,
+        includeAttachments: input.attachInvoices ?? true,
+      },
+      input,
+      actor,
+    );
+  }
+
+  // The notice as it leaves. The PDFs are rendered from the invoices as they
+  // NOW stand and not stored: an invoice's stored document is pinned when it
+  // is first made, and one made while the check counted still says "Balance
+  // Due $0.00". The pay links are minted once per message and kept encrypted
+  // on the row until it is sent, like an invoice message's one link, so a
+  // retry sends the same body; one that cannot be made is left out.
+  private async prepareReturnNoticeEmail(
+    message: EmailMessageRow,
+    branding: { orgName: string; remitToPhone: string | null; remitToEmail: string | null },
+  ): Promise<{ failure: string } | { built: BuiltEmail; attachments: EmailAttachmentFile[]; remitToEmail: string | null; payLinkIncluded: boolean }> {
+    const payment = message.paymentId ? await this.getPayment(message.paymentId) : undefined;
+    if (!payment || payment.status !== "RETURNED") {
+      return { failure: "The payment is not marked returned, so its notice was not emailed." };
+    }
+    const open = await this.openReturnedInvoices(payment.id);
+    let links: Array<{ invoiceId: string; url: string; expiresAt: string }> = [];
+    if (message.includePayLink && open.length) {
+      if (message.payLinkEncrypted) {
+        links = JSON.parse(decryptCredential(message.payLinkEncrypted));
+      } else {
+        for (const invoice of open) {
+          try {
+            const created = await this.createInvoicePayLink(invoice.invoiceId, { userId: message.sentByUserId, actorLabel: message.sentByLabel });
+            links.push({ invoiceId: invoice.invoiceId, url: created.payLinkUrl, expiresAt: new Date(created.expiresAt).toISOString() });
+          } catch (error) {
+            if (!(error instanceof PaymentChargeError) && !(error instanceof PaymentProviderError)) throw error;
+          }
+        }
+        if (links.length) {
+          await db
+            .update(emailMessages)
+            .set({ payLinkEncrypted: encryptCredential(JSON.stringify(links)) })
+            .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+        }
+      }
+    }
+    const attachments: EmailAttachmentFile[] = [];
+    if (message.includeAttachments) {
+      for (const invoice of open) {
+        const context = await this.getInvoiceDocumentContext(invoice.invoiceId);
+        if (!context) {
+          return { failure: `The PDF of invoice ${invoice.invoiceNumber} could not be produced.` };
+        }
+        attachments.push({ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: (await renderInvoicePdf(context)).toString("base64"), contentType: "application/pdf" });
+      }
+    }
+    return {
+      built: buildReturnedPaymentNoticeEmail({
+        orgName: branding.orgName,
+        method: payment.method,
+        checkNumber: payment.checkNumber ?? null,
+        amountCents: payment.amountCents,
+        receivedAt: payment.receivedAt,
+        invoices: open.map((invoice) => {
+          const link = links.find((candidate) => candidate.invoiceId === invoice.invoiceId);
+          return { invoiceNumber: invoice.invoiceNumber, balanceDueCents: invoice.balanceDueCents, isFee: invoice.isFee, payLinkUrl: link?.url ?? null, payLinkExpiresAt: link?.expiresAt ?? null };
+        }),
+        attached: attachments.length > 0,
+        remitToPhone: branding.remitToPhone,
+        note: message.note,
+      }),
+      attachments,
+      remitToEmail: branding.remitToEmail,
+      payLinkIncluded: links.length > 0,
+    };
+  }
+
   // The words of a receipt or a refund notice, from the ledger as it stands
   // when the message leaves. A payment voided or wholly refunded while its
   // receipt was queued fails with that reason (decision 10c).
@@ -17645,6 +18254,14 @@ export class DatabaseStorage implements IStorage {
         about: {},
       };
     }
+    if (row.kind === "PAYMENT_RETURN_NOTICE" && row.paymentId) {
+      return {
+        entityType: "payment",
+        entityId: row.paymentId,
+        actions: { emailed: "return_notice_emailed", failed: "return_notice_email_failed", bounced: "return_notice_email_bounced", complained: "return_notice_email_complained" },
+        about: {},
+      };
+    }
     if (row.kind === "SERVICE_REPORT" && row.serviceRecordId) {
       const [record] = await reader.select({ serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, row.serviceRecordId)));
       return {
@@ -17662,12 +18279,15 @@ export class DatabaseStorage implements IStorage {
   // generated. A report is the ticket AS IT NOW STANDS (decision 5c): the
   // stored document when the ticket has not been written since, a fresh
   // render otherwise - the same bytes Open shows at that moment.
-  private async prepareDocumentEmail(message: EmailMessageRow): Promise<{ failure: string } | { built: BuiltEmail; attachment: { filename: string; contentBase64: string; contentType: string } | null; remitToEmail: string | null }> {
+  private async prepareDocumentEmail(message: EmailMessageRow): Promise<{ failure: string } | { built: BuiltEmail; attachments: EmailAttachmentFile[]; remitToEmail: string | null; payLinkIncluded?: boolean }> {
     const [org] = await db.select().from(organizations).where(eq(organizations.id, this.orgId));
     const branding = this.documentBrandingOf(org);
     if (message.kind === "PAYMENT_RECEIPT" || message.kind === "REFUND_NOTICE") {
       const prepared = await this.preparePaymentEmail(message, branding);
-      return "failure" in prepared ? prepared : { built: prepared.built, attachment: null, remitToEmail: branding.remitToEmail };
+      return "failure" in prepared ? prepared : { built: prepared.built, attachments: [], remitToEmail: branding.remitToEmail };
+    }
+    if (message.kind === "PAYMENT_RETURN_NOTICE") {
+      return this.prepareReturnNoticeEmail(message, branding);
     }
     if (message.kind === "STATEMENT") {
       const document = message.documentId ? await this.getStatementDocument(message.documentId) : undefined;
@@ -17693,7 +18313,7 @@ export class DatabaseStorage implements IStorage {
           remitToPhone: branding.remitToPhone,
           note: message.note,
         }),
-        attachment: { filename: statementFileName(info), contentBase64: document.contentBase64, contentType: document.mimeType },
+        attachments: [{ filename: statementFileName(info), contentBase64: document.contentBase64, contentType: document.mimeType }],
         remitToEmail: branding.remitToEmail,
       };
     }
@@ -17715,7 +18335,7 @@ export class DatabaseStorage implements IStorage {
         remitToPhone: branding.remitToPhone,
         note: message.note,
       }),
-      attachment: { filename: report.fileName, contentBase64: report.document.contentBase64, contentType: report.document.mimeType },
+      attachments: [{ filename: report.fileName, contentBase64: report.document.contentBase64, contentType: report.document.mimeType }],
       remitToEmail: branding.remitToEmail,
     };
   }
@@ -17776,20 +18396,22 @@ export class DatabaseStorage implements IStorage {
 
     let result: EmailSendResult;
     let payLink: { url: string; expiresAt: string } | null = null;
+    let payLinkIncluded = false;
     // An invoice message records the PDF it carried; a statement message was
     // written pointing at its document; a report message points at none.
     let documentId: string | null = message.documentId;
     const redirectedTo = account.redirectTo ?? null;
     try {
       let built: BuiltEmail;
-      let attachment: { filename: string; contentBase64: string; contentType: string } | null;
+      let attachments: EmailAttachmentFile[];
       let remitToEmail: string | null;
       if (!invoice) {
         const prepared = await this.prepareDocumentEmail(message);
         if ("failure" in prepared) {
           return this.failEmailMessage(message, prepared.failure);
         }
-        ({ built, attachment, remitToEmail } = prepared);
+        ({ built, attachments, remitToEmail } = prepared);
+        payLinkIncluded = prepared.payLinkIncluded ?? false;
       } else {
       const document = await this.getOrCreateInvoiceDocument(invoice.id);
       const context = await this.getInvoiceDocumentContext(invoice.id);
@@ -17828,7 +18450,8 @@ export class DatabaseStorage implements IStorage {
         remitToPhone: context.branding.remitToPhone,
         note: message.note,
       });
-      attachment = { filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType };
+      payLinkIncluded = !!payLink;
+      attachments = [{ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType }];
       remitToEmail = context.branding.remitToEmail;
       }
       const addressedTo = `To ${message.toAddresses.join(", ")}${message.ccAddresses.length ? `; CC ${message.ccAddresses.join(", ")}` : ""}`;
@@ -17841,7 +18464,7 @@ export class DatabaseStorage implements IStorage {
         subject: redirectedTo ? `[Test redirect] ${built.subject}` : built.subject,
         text: redirectedTo ? `${redirectNote}\n\n${built.text}` : built.text,
         html: redirectedTo ? `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#92400e;">${redirectNote.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>${built.html}` : built.html,
-        attachments: attachment ? [attachment] : [],
+        attachments,
         idempotencyKey: `email-${message.id}`,
       });
     } catch (error) {
@@ -17859,7 +18482,7 @@ export class DatabaseStorage implements IStorage {
       const now = new Date();
       const [sent] = await tx
         .update(emailMessages)
-        .set({ status: "SENT", sentAt: now, statusAt: now, payLinkIncluded: !!payLink, payLinkEncrypted: null, redirectedTo, documentId, failureMessage: null })
+        .set({ status: "SENT", sentAt: now, statusAt: now, payLinkIncluded, payLinkEncrypted: null, redirectedTo, documentId, failureMessage: null })
         .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
         .returning();
       if (!sent) return;
@@ -19160,6 +19783,7 @@ export class DatabaseStorage implements IStorage {
         receivedAt: payment.receivedAt,
         refundedAt: payment.refundedAt ?? null,
         refunds: refundsByPayment.get(payment.id) ?? [],
+        returnedOn: payment.returnedOn ?? null,
       })),
       creditMemos: creditRows.map((memo) => ({
         id: memo.id,

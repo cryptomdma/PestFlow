@@ -320,6 +320,38 @@ on recording a payment mails the customer's address on file without another clic
 ORDER BY created_at DESC` shows them. If an automatic message could not even be written, the server prints
 `[payment-email] the receipt for payment ... was not queued` and the payment stands.
 
+### Bounced checks and returned payments - Pass 49 (C6.5)
+
+**Restart `npm run dev:full` after the merge** - the restart adds the columns (a dozen "added column" lines, once) and the
+"Billing" opportunity category.
+
+**Set up first** (Settings): under Billing Defaults, the returned-check fee's default amount (blank = none) and whether
+a payment nobody has confirmed yet may be marked returned (off). Under the opportunity assignment rules, one rule with
+Source = "Returned payment" and the AR manager - without it the alerts arrive unassigned. Keep the test redirect on
+(Settings → Email) while trying the notice.
+
+**What to check by hand** (none of it has been rendered in a browser):
+- **The payment modal**: a location's Invoices tab → "Payments and credits" → **Details** on any payment. Refund moved here
+  from the row. Returned shows for a manager or admin, on a check or "other" only. On an unconfirmed check it is
+  greyed out and the modal says why, unless the setting allows it.
+- **Returned**: record a check against an invoice, confirm it, open Details → Returned. Pick a reason and the day, tick the
+  fee. The invoice reopens for exactly the check's amount, the fee is a new invoice, the payment reads Returned. Then it
+  asks whether to email the customer; "Not now" sends nothing.
+- **The notice**: both boxes are checked (PDFs, pay links). Each attached PDF shows the balance as it stands now.
+- **The alert**: a red count on Opportunities in the sidebar, "High priority" at the top of the queue, a flag on the
+  location's Opportunities tab, a red chip in the customer's header, and "Returned - needs follow-up" on the Payments
+  screen. Pay and confirm every reopened invoice and void or pay the fee: it disappears everywhere by itself. "Mark resolved"
+  in the modal closes it by hand.
+- **Reports**: Payments → Collections for the day of the return says "Returned in this range"; the day it was received
+  no longer counts it. A statement over both dates shows the payment and its return.
+
+`SELECT status, returned_on, return_reason, return_fee_invoice_id FROM payments WHERE status = 'RETURNED'` and `SELECT status,
+priority, dismissed_reason, assigned_user_id FROM opportunities WHERE payment_id IS NOT NULL` show the two halves.
+
+**Known, older than this pass**: an invoice's stored PDF is made once. One made while the invoice was paid still says
+"Balance Due $0.00" after it reopens, from Open PDF, the invoice's own Send and the pay page. Only the returned-payment
+notice makes fresh ones.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

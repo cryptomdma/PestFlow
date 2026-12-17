@@ -33,6 +33,9 @@ export function invalidateInvoiceViews() {
         || (head.startsWith("/api/customers") && query.queryKey.includes("aging"))
         || head.startsWith("/api/reports")
         || head.startsWith("/api/agreements")
+        // Pass 49: a returned payment's follow-up is an opportunity the ledger opens and closes.
+        || head.startsWith("/api/opportunities")
+        || head.startsWith("/api/location-counts")
       );
     },
   });

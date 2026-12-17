@@ -1,4 +1,4 @@
-﻿import type { Express } from "express";
+import type { Express } from "express";
 import { createServer, type Server } from "http";
 import {
   insertCustomerSchema, insertContactSchema, insertLocationSchema,
@@ -37,7 +37,7 @@ import { BATCH_EMAIL_MAX_INVOICES, EMAIL_ADDRESS_MAX, EMAIL_LOG_MAX_LIMIT, EMAIL
 import { ZodError, z } from "zod";
 import type { Request } from "express";
 import { requirePermission } from "./auth";
-import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
+import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PaymentReturnError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
 import { PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { registerPublicPayRoutes } from "./public-pay-routes";
@@ -56,6 +56,7 @@ import { APPOINTMENT_DISPOSITION_MODES, DISPOSITION_OPPORTUNITY_CHOICES } from "
 import { COMPOSITION_ORIGINS } from "@shared/appointment-composition";
 import { can, describePermission, describePermissionHolders, PERMISSIONS, type UserRole } from "@shared/permissions";
 import { PROCESS_CARD_ERROR_CODES } from "@shared/process-card";
+import { PAYMENT_RETURN_NOTE_MAX, PAYMENT_RETURN_REASONS, RETURNED_CHECK_FEE_MAX_CENTS } from "@shared/returned-payments";
 import { ROLE_PROFILE_DESCRIPTION_MAX_LENGTH, ROLE_PROFILE_ERROR_CODES, ROLE_PROFILE_KEY_MAX_LENGTH, ROLE_PROFILE_NAME_MAX_LENGTH } from "@shared/role-profiles";
 import { INVOICE_ON_FINALIZE_MODES, normalizeInvoiceOnFinalizeMode } from "@shared/invoice-on-finalize";
 import { normalizeAttachServiceReport } from "@shared/service-report";
@@ -698,7 +699,7 @@ export async function registerRoutes(
   // Pass 40 (C6.1): a provider-side failure or configuration gap, or a
   // card-on-file rule - both carry a status and a code.
   const respondPaymentError = (res: any, e: unknown): boolean => {
-    if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError) && !(e instanceof PaymentChargeError)) return false;
+    if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError) && !(e instanceof PaymentChargeError) && !(e instanceof PaymentReturnError)) return false;
     res.status(e.status).json({ code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) });
     return true;
   };
@@ -2263,7 +2264,7 @@ export async function registerRoutes(
   // Pass 25 (C4.1): the settings-managed category list. Read by everyone
   // (the queue's filters and chips need it); edited on the dispositions
   // pattern - MANAGE_SETTINGS since Pass 39 (C5.8), like every Settings
-  // reference list. No create and no delete: the five keys are the
+  // reference list. No create and no delete: the six keys are the
   // list (owner, second review of 2026-09-19), so POST and DELETE answer 405
   // with the reason rather than falling through to the client catch-all.
   app.get("/api/opportunity-categories", async (req, res) => {
@@ -2285,7 +2286,7 @@ export async function registerRoutes(
 
   app.post("/api/opportunity-categories", (_req, res) => {
     res.status(405).json({
-      message: "Opportunity categories are a fixed list of five (NEW_SALE, SERVICE_DUE, RESCHEDULE, WINBACK, RETENTION); edit a label, its order or its active flag instead",
+      message: "Opportunity categories are a fixed list of six (NEW_SALE, SERVICE_DUE, RESCHEDULE, WINBACK, RETENTION, BILLING); edit a label, its order or its active flag instead",
     });
   });
 
@@ -2447,6 +2448,7 @@ export async function registerRoutes(
       res.json(data);
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
   });
@@ -2458,6 +2460,7 @@ export async function registerRoutes(
       res.status(201).json(data);
     } catch (e: any) {
       if (e instanceof ServiceKindError) return res.status(e.status).json({ code: e.code, message: e.message });
+      if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
   });
@@ -3519,6 +3522,28 @@ export async function registerRoutes(
     }
   });
 
+  // Pass 49 (PLAN_ROADMAP_V2.md C6.5): returned payments - the default fee
+  // (null = none) and whether an unconfirmed payment can be marked returned.
+  // Read by anyone; the PATCH takes either or both.
+  const returnedPaymentSettingsSchema = z
+    .object({ feeCents: z.number().int().positive().max(RETURNED_CHECK_FEE_MAX_CENTS).nullable().optional(), allowPending: z.boolean().optional() })
+    .strict();
+
+  app.get("/api/settings/returned-payments", async (req, res) => {
+    res.json(await req.storage.getReturnedPaymentSettings());
+  });
+
+  app.patch("/api/settings/returned-payments", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const validated = returnedPaymentSettingsSchema.parse(req.body ?? {});
+      res.json(await req.storage.setReturnedPaymentSettings(validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
   // Material Products - Pass 39 (C5.8): the writes are MANAGE_SETTINGS like
   // every Settings reference list; reads stay open (the ticket fills from them).
   app.get("/api/material-products", async (req, res) => {
@@ -3936,6 +3961,29 @@ export async function registerRoutes(
     try {
       const validated = sendDocumentEmailSchema.parse(req.body ?? {});
       const data = await req.storage.sendPaymentReceiptEmail(req.params.id, validated, getAuditActor(req));
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 49 (C6.5): the notice of a payment the bank returned - the same
+  // dialog, plus a box for the invoices' PDFs and one for their pay links.
+  app.get("/api/payments/:id/return-notice-email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getReturnNoticeEmailOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Payment not found" });
+    res.json(data);
+  });
+
+  const sendReturnNoticeEmailSchema = sendDocumentEmailSchema.extend({ attachInvoices: z.boolean().optional(), includePayLinks: z.boolean().optional() }).strict();
+
+  app.post("/api/payments/:id/return-notice-email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = sendReturnNoticeEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.sendReturnNoticeEmail(req.params.id, validated, getAuditActor(req));
       kickOutboxWorker();
       res.status(202).json(data);
     } catch (e: any) {
@@ -4426,6 +4474,59 @@ export async function registerRoutes(
       const data = await req.storage.voidPayment(req.params.id, reason, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Payment not found" });
       res.json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 49 (PLAN_ROADMAP_V2.md C6.5): the payment modal's read, the bank's
+  // return and the follow-up. The reads are open like the payments list.
+  // Returning is VOID_PAYMENT (the owner: "manager/admin for now"); a fee is
+  // an invoice, so it also needs GENERATE_INVOICE; resolving the follow-up by
+  // hand is APPLY_PAYMENT, the office role that works the ledger.
+  app.get("/api/payments/returned", async (req, res) => {
+    const customerId = typeof req.query.customerId === "string" && req.query.customerId ? req.query.customerId : undefined;
+    res.json(await req.storage.getReturnedPaymentAlerts(customerId));
+  });
+
+  app.get("/api/payments/:id/details", async (req, res) => {
+    const data = await req.storage.getPaymentDetails(req.params.id);
+    if (!data) return res.status(404).json({ message: "Payment not found" });
+    res.json(data);
+  });
+
+  const returnPaymentSchema = z
+    .object({
+      reason: z.enum(PAYMENT_RETURN_REASONS),
+      note: z.string().trim().max(PAYMENT_RETURN_NOTE_MAX).nullable().optional(),
+      returnedOn: dateOnlySchema,
+      feeCents: z.number().int().positive().max(RETURNED_CHECK_FEE_MAX_CENTS).nullable().optional(),
+    })
+    .strict();
+
+  app.post("/api/payments/:id/return", requirePermission(PERMISSIONS.VOID_PAYMENT), async (req, res) => {
+    try {
+      const validated = returnPaymentSchema.parse(req.body ?? {});
+      if (validated.feeCents && !can(req.user!.role, PERMISSIONS.GENERATE_INVOICE)) {
+        return res.status(403).json({ message: `Only ${describePermissionHolders(PERMISSIONS.GENERATE_INVOICE)} can bill a returned-check fee` });
+      }
+      const data = await req.storage.returnPayment(req.params.id, validated, getAuditActor(req));
+      if (!data) return res.status(404).json({ message: "Payment not found" });
+      res.json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/payments/:id/return/resolve", requirePermission(PERMISSIONS.APPLY_PAYMENT), async (req, res) => {
+    try {
+      const { note } = z.object({ note: z.string().trim().max(PAYMENT_RETURN_NOTE_MAX).nullable().optional() }).strict().parse(req.body ?? {});
+      await req.storage.resolveReturnedPayment(req.params.id, note ?? null, getAuditActor(req));
+      res.json({ resolved: true });
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondPaymentError(res, e)) return;

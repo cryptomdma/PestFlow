@@ -28,11 +28,12 @@ import {
   isPartiallyRefunded,
   paymentCountsAsPaid,
   paymentHoldsValue,
-  paymentIsRefundable,
   type LocationLedgerSummary,
   type PaymentRefundInfo,
 } from "@shared/payments";
-import { RefundPaymentDialog } from "@/components/refund-payment-dialog";
+import { PaymentDialog } from "@/components/payment-dialog";
+import { describePaymentReturn } from "@shared/returned-payments";
+import { formatDayKey } from "@/lib/returned-payments";
 import type { Agreement, CreditApplication, CreditMemo, Invoice, Payment, PaymentApplication } from "@shared/schema";
 import { RecordPaymentDialog } from "@/components/record-payment-dialog";
 import { AddFeeAdjustmentDialog } from "@/components/add-fee-adjustment-dialog";
@@ -75,6 +76,7 @@ function paymentStatusClass(status: string) {
     // Pass 41: a card charge the provider approved counts like a confirmed payment; a failed one never did.
     case "CAPTURED": return "bg-primary/10 text-primary";
     case "FAILED": return "bg-destructive/10 text-destructive";
+    case "RETURNED": return "bg-destructive/10 text-destructive";
     case "PENDING": return "bg-chart-3/10 text-chart-3";
     default: return "bg-muted text-muted-foreground";
   }
@@ -494,7 +496,7 @@ export function LocationLedgerPanel({
   const canApply = can(role, PERMISSIONS.APPLY_PAYMENT);
   const authority = { canConfirm: can(role, PERMISSIONS.CONFIRM_PAYMENT), canConfirmCash: can(role, PERMISSIONS.CONFIRM_CASH_PAYMENT) };
   const canVoid = can(role, PERMISSIONS.VOID_PAYMENT);
-  const canRefund = can(role, PERMISSIONS.REFUND_PAYMENT);
+
   const canProcessCard = can(role, PERMISSIONS.CHARGE_CARD);
   const canCredit = can(role, PERMISSIONS.ISSUE_CREDIT_MEMO);
   const canAddFee = can(role, PERMISSIONS.GENERATE_INVOICE);
@@ -549,8 +551,8 @@ export function LocationLedgerPanel({
   const [statementOpen, setStatementOpen] = useState(false);
   const [applySource, setApplySource] = useState<{ kind: "payment" | "credit_memo"; id: string; label: string; unappliedCents: number } | null>(null);
   const [reasonAct, setReasonAct] = useState<{ kind: "void_payment" | "void_credit"; id: string; label: string } | null>(null);
-  // Pass 45: a refund has its own dialog (an amount, and the invoice it is taken from when the money is applied).
-  const [refundTarget, setRefundTarget] = useState<{ payment: Payment; label: string } | null>(null);
+  // Pass 49 (C6.5): the payment modal - its facts, Refund and Returned.
+  const [openPaymentId, setOpenPaymentId] = useState<string | null>(null);
 
   const confirmMutation = useConfirmPaymentMutation();
 
@@ -656,12 +658,18 @@ export function LocationLedgerPanel({
                       {payment.status === "VOIDED" && payment.voidReason ? ` - voided: ${payment.voidReason}` : ""}
                       {payment.status === "REFUNDED" && payment.refundReason && refunds.length === 0 ? ` - refunded: ${payment.refundReason}` : ""}
                       {payment.status === "FAILED" && payment.failureMessage ? ` - not charged: ${payment.failureMessage}` : ""}
+                      {payment.status === "RETURNED" ? ` - returned${payment.returnedOn ? ` ${formatDayKey(payment.returnedOn)}` : ""}: ${describePaymentReturn(payment)}` : ""}
                       {payment.memo ? ` - ${payment.memo}` : ""}
                     </p>
                     {/* Pass 48: the latest receipt email - or that there was nobody to send it to. */}
                     <p className="text-xs text-muted-foreground empty:hidden" data-testid={`text-payment-receipt-email-${payment.id}`}>
                       <LatestEmailText latest={paymentEmails.find((message) => message.kind === "PAYMENT_RECEIPT" && message.paymentId === payment.id)} prefix="Receipt " />
                     </p>
+                    {payment.status === "RETURNED" ? (
+                      <p className="text-xs text-muted-foreground empty:hidden" data-testid={`text-payment-return-email-${payment.id}`}>
+                        <LatestEmailText latest={paymentEmails.find((message) => message.kind === "PAYMENT_RETURN_NOTICE" && message.paymentId === payment.id)} prefix="Returned payment notice " />
+                      </p>
+                    ) : null}
                     {/* Each refund on its own line, with its notice (Pass 48: a payment refunded once, whole, has one too). */}
                     {refunds.map((refund) => (
                       <div key={refund.id} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid={`row-refund-${refund.id}`}>
@@ -685,16 +693,14 @@ export function LocationLedgerPanel({
                     ) : null}
                     {/* Pass 48 (C6.3c): a receipt, from the moment the payment is recorded; renders nothing without SEND_INVOICE. */}
                     {describeReceiptBlock(payment) === null ? <DocumentSendControl target={{ kind: "paymentReceipt", paymentId: payment.id }} compact /> : null}
-                    {/* Pass 41: a CAPTURED card charge refunds like a CONFIRMED payment - through the provider, back to the card.
-                        Pass 45: whenever something is left to refund, applied or not - the dialog names the invoice it is taken from. */}
-                    {paymentIsRefundable(payment) && canRefund ? (
-                      <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setRefundTarget({ payment, label })} data-testid={`button-refund-payment-${payment.id}`}>Refund</Button>
-                    ) : null}
+
                     {/* A card charge is refunded, never voided - except an attempt still pending, which the server voids only when it never reached the provider.
                         A payment refunded in part is not voided either: the rest is refunded. */}
                     {live && untouched && canVoid && (!isProviderBackedPaymentMethod(payment.method) || payment.status === "PENDING") ? (
                       <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setReasonAct({ kind: "void_payment", id: payment.id, label })} data-testid={`button-void-payment-${payment.id}`}>Void</Button>
                     ) : null}
+                    {/* Pass 49 (C6.5, decision 3a): Refund and Returned are in the payment modal. */}
+                    <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOpenPaymentId(payment.id)} data-testid={`button-open-payment-${payment.id}`}>Details</Button>
                   </div>
                 </div>
               );
@@ -779,7 +785,7 @@ export function LocationLedgerPanel({
         onCreated={(invoice) => onOpenInvoice?.(invoice.id)}
       />
       <ApplySourceDialog source={applySource} invoices={invoices} onOpenChange={(open) => !open && setApplySource(null)} />
-      <RefundPaymentDialog payment={refundTarget?.payment ?? null} label={refundTarget?.label ?? ""} onOpenChange={(open) => !open && setRefundTarget(null)} />
+      <PaymentDialog paymentId={openPaymentId} onOpenChange={(open) => !open && setOpenPaymentId(null)} />
       <ReasonDialog
         title={reasonCopy.title}
         description={reasonCopy.description}

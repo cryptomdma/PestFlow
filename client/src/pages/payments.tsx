@@ -15,6 +15,9 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
 import { invalidateInvoiceViews } from "@/lib/invalidate-invoice-views";
+import { describeReturnedAlert, formatDayKey, useReturnedPaymentAlerts } from "@/lib/returned-payments";
+import { PaymentDialog } from "@/components/payment-dialog";
+import { describePaymentReturn, returnedInvoiceIsSettled } from "@shared/returned-payments";
 import { formatCents } from "@shared/money";
 import { can, describePermissionHolders, PERMISSIONS } from "@shared/permissions";
 import {
@@ -55,6 +58,7 @@ const STATUS_OPTIONS: Array<{ value: "all" | PaymentStatus; label: string }> = [
   { value: "FAILED", label: "Failed (card)" },
   { value: "VOIDED", label: "Voided" },
   { value: "REFUNDED", label: "Refunded" },
+  { value: "RETURNED", label: "Returned" },
   { value: "all", label: "All statuses" },
 ];
 
@@ -88,6 +92,7 @@ function paymentStatusClass(status: string) {
     // Pass 41: a card charge the provider approved counts like a confirmed payment; a failed one never did.
     case "CAPTURED": return "bg-primary/10 text-primary";
     case "FAILED": return "bg-destructive/10 text-destructive";
+    case "RETURNED": return "bg-destructive/10 text-destructive";
     case "PENDING": return "bg-chart-3/10 text-chart-3";
     default: return "bg-muted text-muted-foreground";
   }
@@ -99,8 +104,8 @@ function localDateKey(instant: string) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** A UTC day key rendered as a calendar date, without the viewer's zone shifting it. */
-function formatDayKey(key: string) {
+/** A UTC day key with its weekday, for the collections report. */
+function formatReportDay(key: string) {
   return new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
@@ -134,6 +139,39 @@ function SummaryTile({ icon, label, cents, count, note, testId }: { icon: React.
   );
 }
 
+// Pass 49 (C6.5, decision 5b): the returned payments still owed, over the
+// list whatever its filters say. Nothing renders when there are none.
+function ReturnedFollowUps({ onOpen }: { onOpen: (paymentId: string) => void }) {
+  const { data: alerts } = useReturnedPaymentAlerts();
+  if (!alerts?.length) return null;
+  return (
+    <Card className="border-destructive/40" data-testid="card-returned-follow-ups">
+      <CardHeader className="pb-2"><CardTitle className="text-base font-semibold">Returned - needs follow-up ({alerts.length})</CardTitle></CardHeader>
+      <CardContent className="space-y-2">
+        {alerts.map((alert) => {
+          const owed = alert.invoices.filter((invoice) => !returnedInvoiceIsSettled(invoice));
+          return (
+            <div key={alert.paymentId} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2 text-sm" data-testid={`row-returned-${alert.paymentId}`}>
+              <div className="min-w-0">
+                <p>
+                  <span className="font-medium">{describeReturnedAlert(alert)}</span>{" - "}
+                  <Link href={`/customers/${alert.customerId}?locationId=${alert.locationId}&tab=invoices`} className="hover:underline">{alert.customerLabel} - {alert.locationName}</Link>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {alert.returnedOn ? `${formatDayKey(alert.returnedOn)} - ` : ""}{alert.returnLabel}
+                  {owed.length ? ` - owed: ${owed.map((invoice) => `${invoice.invoiceNumber} ${formatCents(invoice.balanceDueCents)}`).join(", ")}` : " - no invoice reopened"}
+                  {` - ${alert.assignedToLabel ? `assigned to ${alert.assignedToLabel}` : "unassigned"}`}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onOpen(alert.paymentId)} data-testid={`button-open-returned-${alert.paymentId}`}>Open</Button>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 interface BatchOutcome {
   result: BatchConfirmResult;
   labels: Map<string, string>;
@@ -149,6 +187,7 @@ function PaymentsList() {
   );
 
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [openPaymentId, setOpenPaymentId] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState("");
   useEffect(() => {
     const handle = setTimeout(() => setFilters((current) => (current.search === searchInput ? current : { ...current, search: searchInput })), 300);
@@ -201,6 +240,8 @@ function PaymentsList() {
 
   return (
     <div className="space-y-4">
+      <ReturnedFollowUps onOpen={setOpenPaymentId} />
+      <PaymentDialog paymentId={openPaymentId} onOpenChange={(open) => !open && setOpenPaymentId(null)} />
       <div className="grid gap-4 md:grid-cols-3">
         {summary ? (
           <>
@@ -381,6 +422,7 @@ function PaymentsList() {
                         {row.status === "REFUNDED" && row.refundReason ? <div className="text-xs text-muted-foreground mt-0.5">Refunded: {row.refundReason}</div> : null}
                         {isPartiallyRefunded(row) ? <div className="text-xs text-muted-foreground mt-0.5" data-testid={`text-payment-partial-refund-${row.id}`}>Partially refunded: {formatCents(row.refundedCents)} of {formatCents(row.amountCents)}</div> : null}
                         {row.status === "FAILED" && row.failureMessage ? <div className="text-xs text-muted-foreground mt-0.5" data-testid={`text-payment-failure-${row.id}`}>Not charged: {row.failureMessage}</div> : null}
+                        {row.status === "RETURNED" ? <div className="text-xs text-muted-foreground mt-0.5" data-testid={`text-payment-returned-${row.id}`}>Returned{row.returnedOn ? ` ${formatDayKey(row.returnedOn)}` : ""}: {describePaymentReturn(row)}</div> : null}
                         {needsCashAuthority(row, authority) ? <div className="text-xs text-muted-foreground mt-0.5">{CASH_CONFIRM_NOTE}</div> : null}
                       </TableCell>
                       <TableCell className="py-2">
@@ -516,7 +558,7 @@ function CollectionsReportView() {
             </div>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Days are UTC calendar days, the same clock the billing run and every other date in PestFlow keep. Pending money is listed against confirmed; voided and refunded payments are counted as excluded and never summed. A payment refunded in part counts for what is left of it, on the day it was received.
+            Days are UTC calendar days, the same clock the billing run and every other date in PestFlow keep. Pending money is listed against confirmed; voided, refunded and returned payments are counted as excluded and never summed. A payment refunded in part counts for what is left of it, on the day it was received. Payments the bank returned are also counted on their own line, by the day they came back.
           </p>
         </CardContent>
       </Card>
@@ -532,11 +574,11 @@ function CollectionsReportView() {
           <div className="grid gap-4 md:grid-cols-3">
             <SummaryTile icon={<CheckCircle2 className="h-5 w-5 text-primary" />} label="Confirmed" cents={data.totals.confirmedCents} count={data.totals.confirmedCount} testId="text-collections-confirmed" />
             <SummaryTile icon={<Clock className="h-5 w-5 text-chart-3" />} label="Pending confirmation" cents={data.totals.pendingCents} count={data.totals.pendingCount} testId="text-collections-pending" />
-            <SummaryTile icon={<Banknote className="h-5 w-5 text-primary" />} label="Total collected" cents={data.totals.totalCents} count={data.totals.confirmedCount + data.totals.pendingCount} note={`${formatDayKey(data.receivedFrom)}${data.receivedFrom === data.receivedTo ? "" : ` to ${formatDayKey(data.receivedTo)}`}`} testId="text-collections-total" />
+            <SummaryTile icon={<Banknote className="h-5 w-5 text-primary" />} label="Total collected" cents={data.totals.totalCents} count={data.totals.confirmedCount + data.totals.pendingCount} note={`${formatReportDay(data.receivedFrom)}${data.receivedFrom === data.receivedTo ? "" : ` to ${formatReportDay(data.receivedTo)}`}`} testId="text-collections-total" />
           </div>
           {data.totals.excludedCount > 0 ? (
             <p className="text-xs text-muted-foreground -mt-2" data-testid="text-collections-excluded">
-              {data.totals.excludedCount === 1 ? "1 voided or refunded payment" : `${data.totals.excludedCount} voided or refunded payments`} ({formatCents(data.totals.excludedCents)}, partial refunds included) in this range {data.totals.excludedCount === 1 ? "is" : "are"} not counted.
+              {data.totals.excludedCount === 1 ? "1 voided, refunded or returned payment" : `${data.totals.excludedCount} voided, refunded or returned payments`} ({formatCents(data.totals.excludedCents)}, partial refunds included) in this range {data.totals.excludedCount === 1 ? "is" : "are"} not counted.
             </p>
           ) : data.totals.excludedCents > 0 ? (
             // Pass 45: nothing voided or wholly refunded, but part of a payment in the range went back.
@@ -544,8 +586,13 @@ function CollectionsReportView() {
               {formatCents(data.totals.excludedCents)} refunded in part from payments in this range is not counted.
             </p>
           ) : null}
+          {data.returned.count > 0 ? (
+            <p className="text-sm" data-testid="text-collections-returned">
+              Returned in this range: {data.returned.count === 1 ? "1 payment" : `${data.returned.count} payments`}, {formatCents(data.returned.cents)}
+            </p>
+          ) : null}
           <div className="grid gap-4 lg:grid-cols-2">
-            <BucketTable title="By day" column="Day" buckets={data.byDay} totals={data.totals} labelFor={(bucket) => formatDayKey(bucket.key)} testId="table-collections-by-day" />
+            <BucketTable title="By day" column="Day" buckets={data.byDay} totals={data.totals} labelFor={(bucket) => formatReportDay(bucket.key)} testId="table-collections-by-day" />
             <BucketTable title="By collector" column="Collected by" buckets={data.byCollector} totals={data.totals} testId="table-collections-by-collector" />
             <BucketTable title="By method" column="Method" buckets={data.byMethod} totals={data.totals} testId="table-collections-by-method" />
           </div>

@@ -800,6 +800,12 @@ export const opportunities = pgTable("opportunities", {
   assignedUserId: varchar("assigned_user_id").references(() => users.id),
   assignedAt: timestamp("assigned_at"),
   assignedByRuleId: varchar("assigned_by_rule_id").references((): AnyPgColumn => opportunityAssignmentRules.id),
+  // Pass 49 (C6.5): NORMAL | HIGH (shared/opportunities.ts). HIGH is flagged
+  // in the queue, the sidebar and the location's tab; only a returned payment
+  // is HIGH, and nothing edits it. payment_id is that payment - one
+  // opportunity per returned payment (partial unique index).
+  priority: text("priority").notNull().default("NORMAL"),
+  paymentId: varchar("payment_id").references((): AnyPgColumn => payments.id),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -823,8 +829,8 @@ export const opportunityDispositions = pgTable("opportunity_dispositions", {
 // opportunities.category_key, on the dispositions pattern (key, label,
 // isActive, sortOrder) but org-scoped from the start - unique on (org_id,
 // key), where dispositions carry a pre-tenancy global unique key. Seeded per
-// org with the five keys in shared/opportunities.ts and no others (owner,
-// second review of 2026-09-19): Settings edits labels, order and the active
+// org with the six keys in shared/opportunities.ts and no others (owner,
+// second review of 2026-09-19; BILLING since Pass 49): Settings edits labels, order and the active
 // flag; no route creates or deletes a key.
 export const opportunityCategories = pgTable("opportunity_categories", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -1269,6 +1275,18 @@ export const payments = pgTable("payments", {
   // paymentNetCents), and its status turns REFUNDED - with the four stamps
   // above, the last refund's - only when nothing is left.
   refundedCents: integer("refunded_cents").notNull().default(0),
+  // Pass 49 (C6.5): the bank returned it (status RETURNED; shared/
+  // returned-payments.ts). returned_at is when the office recorded it,
+  // returned_on the day the bank did it - what the reports and the statement
+  // are dated by. return_fee_invoice_id is the fee's own invoice, when one
+  // was issued with the return.
+  returnedByUserId: varchar("returned_by_user_id"),
+  returnedByLabel: text("returned_by_label"),
+  returnedAt: timestamp("returned_at"),
+  returnedOn: date("returned_on"),
+  returnReason: text("return_reason"),
+  returnNote: text("return_note"),
+  returnFeeInvoiceId: varchar("return_fee_invoice_id").references((): AnyPgColumn => invoices.id),
   // Pass 41 (C6.2a): a CARD payment names the card on file it was charged to
   // (PestFlow's own id - display fields only behind it) and, when the charge
   // did not go through, why. The provider's payment and refund ids are NOT
@@ -1431,6 +1449,9 @@ export const paymentApplications = pgTable("payment_applications", {
   releasedByLabel: text("released_by_label"),
   releasedAt: timestamp("released_at"),
   releaseReason: text("release_reason"),
+  // Pass 49 (C6.5): released because the bank returned the payment - which
+  // invoices a return reopened, as opposed to one released by hand earlier.
+  releasedByReturn: boolean("released_by_return").notNull().default(false),
 });
 
 // The ledger's ONLY correction mechanism (PLAN_BILLING_V1.md §1.4): a credit
@@ -1791,7 +1812,7 @@ export const emailProviderAccounts = pgTable("email_provider_accounts", {
 export const emailMessages = pgTable("email_messages", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
-  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
+  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE | PAYMENT_RETURN_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
   invoiceId: varchar("invoice_id").references(() => invoices.id),
   // An INVOICE message: the stored PDF it carried, set when it is sent. A
   // STATEMENT message: the statement's document, set when it is queued (a
@@ -1816,6 +1837,8 @@ export const emailMessages = pgTable("email_messages", {
   subject: text("subject").notNull(),
   note: text("note"),
   includePayLink: boolean("include_pay_link").notNull().default(true),
+  // Pass 49: a PAYMENT_RETURN_NOTICE can go without the invoices' PDFs; every other kind ignores it.
+  includeAttachments: boolean("include_attachments").notNull().default(true),
   payLinkIncluded: boolean("pay_link_included").notNull().default(false),
   payLinkEncrypted: text("pay_link_encrypted"),
   status: text("status").notNull().default("QUEUED"), // QUEUED | SENT | DELIVERED | BOUNCED | COMPLAINED | FAILED

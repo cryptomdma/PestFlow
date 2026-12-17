@@ -458,9 +458,10 @@ zones from C4.1b, and only the last exists by then.
 | C6.3d | **Email leftovers** (from Pass 46's decisions): an "Email unsent invoices" door on the Invoices screen for the nightly billing run's invoices, like "Charge cards on file" (6c); the invoice email's wording editable in Settings (4c); a BCC / "copy the office on everything" setting (3d). From Pass 47's decision 9: a finalized ticket's service report emailed automatically at finalization - it needs a setting, a rule for a location with no address and a decision about sending again after a reopen. Unscheduled - the owner sequences it. | — | C6.3 |
 | C6.3e | **Statements in a batch** (owner, decision 8 of Pass 47: later). "Email all statements" - the month-end run for every customer with a balance - together with the never-built scheduled monthly statement (C2.5's "later Settings toggle"). To decide: who gets one (every customer, only those with a balance or with activity), which variant (one account statement per payer or one per location), the period, what is skipped and listed (no address, a zero balance), whether it is a button, a schedule or both, and how a run that mails several hundred messages is paced against the vendor's rate limit. Each message is the single send of C6.3b (the same row, job and template). Unscheduled - the owner sequences it. | — | C6.3b |
 | C6.3f | **The customer has a receipt before the technician leaves** (owner, decision 9b of Pass 48, 2026-12-16: "mark this for future work. The customer should be able to receive a receipt before the tech leaves. A copy of the service ticket showing the amount paid would also suffice."). Today a technician's collection at a visit sends the automatic receipt when the switch is on, to the Bill To address; a technician has no button and cannot type an address (`SEND_INVOICE`). Two shapes, either will do: a "Send receipt" in the Tech View's collect step (the same message, with the customer's address read back or typed on the spot), or the service report emailed from the field with a line for the amount paid (today the report prints a surcharge at most, never a payment). To decide: which shape, the permission (Pass 47's decision 7b foresaw `SEND_SERVICE_REPORT`), and whether a text message is wanted beside email. Unscheduled - the owner sequences it. | — | C6.3c |
-| C6.5 | **Bounced checks and returned payments** (owner, Pass 48, 2026-12-16: "Bounced checks need a revert method, preferably one that creates an alert and prompts for a notification to the customer, which should usually include the open invoice, and potentially a pay link (optional?)"). A check typically takes 3-5 business days to bounce, so it is usually CONFIRMED and applied, and its receipt has gone out. Today the only way back is by hand: release each application, then void the payment with a reason - which reads as "recorded in error". To build: one **Returned** action on a confirmed check that releases its applications, reopens the invoice(s) and records why, as its own state rather than a void; an **alert** the office sees until it is dealt with; and a **prompt to notify the customer**, the open invoice attached and a pay link optional. To decide: where the alert lives (the Payments screen, the customer screen, both), a returned-check fee (a fee adjustment exists), who may do it, and whether the notice is offered or automatic. The same path is what C6.4 needs for a bank debit returned after it looked paid, and what a refund that fails late lacks (Pass 45, 5d). Unscheduled - the owner sequences it. | — | C6.3c, C6.2e |
+| C6.3g | **Who an automatic email goes to, and when** (owner, 2026-12-17: FB-029 and FB-030 in `OWNER_FEEDBACK.md`; given this row by decision 0 of Pass 49). **(1) FB-029** - under the receipts switch on Settings → Email, a checkbox per case: a payment recorded against an invoice, collected at a visit, made by card or settled bank debit, recorded straight on the account - starting from today's rule (the last one off, Pass 48's 1d). **(2) FB-030** - who a refund notice goes to when the payer typed an address on the pay-link page: the Bill To address (today), the typed address, or both; the owner is undecided. The typed address was given for one receipt only (Pass 48, 3c), so using it for a refund needs the pay page to say so. Recommendation: both in one small pass, Bill To as the default. Unscheduled - the owner sequences it. | FB-029, FB-030 | C6.3c |
+| C6.5 (**Pass 49**) — **done** (`feature/phase-6-returned-payments`, 2026-12-17; see "Shipped in Pass 49" at the end of Part D) | **Bounced checks and returned payments.** As built, decision by decision (Part E, "Owner's decisions of 2026-12-17 for Pass 49" - as recommended except 1c, 3a and 5a, which the owner changed; 7a "for now"): **(1a) what it is** - a payment status of its own, `RETURNED`, beside Voided and Refunded. **(1b)** checks and "other" (money order, cashier's check) only; cash is released and voided, a card refunded. **(1c, owner)** a payment still awaiting confirmation: a setting under Settings → Billing Defaults, off by default; while off the refusal names both ways forward. **(1d)** nothing for bank debits yet; C6.4 can use the same status and release step. **(2a) the money** - one step releases the payment from every invoice it is applied to and each reopens for exactly that amount. **(2b)** a partly refunded check may be returned, with a warning. **(2c)** one refunded in full may not. **(2d)** final: a mistake is corrected by recording the payment again. **(2e)** a reopened invoice comes back to "Charge cards on file" unchecked, marked "Check returned <date>". **(3a, owner) where** - a new **payment modal** (Details on the payment's row): the payment's facts, **Refund** and **Returned**; Refund left the row; nothing on the invoice modal. **(3b)** five reasons - insufficient funds, account closed, stop payment, refused by the bank, other (which needs a note). **(3c)** the date it came back: today by default, not before it was received, not in the future. **(4a) the fee** - an "Add a returned-check fee" box, unchecked, its amount editable: its own untaxed invoice naming the check; the original invoice's prices never change. **(4b)** the default amount is a setting, blank until set. **(4c)** waiving it is voiding that invoice. **(5a, owner) the alert** - an **Opportunity** (source "Returned payment", category Billing, priority High): assignable, routed by the assignment rules, flagged in the queue, on the sidebar and on the location's Opportunities tab. **(5b)** and a "Returned - needs follow-up" list on top of the Payments screen and a red chip in the customer's header. **(5c)** it closes by itself once every reopened invoice and the fee are paid or void; money awaiting confirmation does not count. **(5d)** or by hand with an optional note; a return that reopened no invoice only by hand. **(6a) the notice** - offered right after the return, never automatic, and available later from the modal. **(6b)** one message per returned payment listing each reopened invoice and the fee with its balance. **(6c)** their PDFs attached, a box, checked. **(6d)** a pay link each, a box, checked. **(6f)** the bank's reason is left out. **(6g)** to the Bill To address, editable. **(7a) who** - `VOID_PAYMENT` (manager and admin, "for now"). **(7b)** resolving needs `APPLY_PAYMENT`, the notice `SEND_INVOICE`, adding a fee also `GENERATE_INVOICE`; no new permission. **(8a) reports** - it stops counting on the day it was received. **(8b)** the collections report says "Returned in this range" by the day it came back. **(8c)** a Returned status filter. **(8d)** a statement line on the return date. **(8e)** the reopened invoice ages from its own dates. **(9)** History as listed in canon §17. **(10a)** a receipt still queued is not sent; one already sent is not recalled. **(10b)** a re-deposited check is a new payment; if it bounces it is a second return with its own alert and fee. | — | C6.3c, C6.2e |
 | C6.6 | **Nightly auto-charge (auto-draft)** (owner, Pass 48, 2026-12-16: "Is the nightly auto-charge built yet? If not, make sure it is marked for future work."). **Not built.** What exists is Pass 42's (C6.2b): the standing instruction (the billing profile's auto-charge, or an agreement's own card) and the batch charge the office CONFIRMS; by decision 3b of that pass the nightly billing run writes invoices and charges nothing. To build: the run (or a job after it) charges each new invoice that carries the instruction, through the same charge job, with nobody confirming. With it belongs the **decline notice** the owner would accept for an auto-draft payment only (Pass 48, 1c). To decide: an organization switch and who may turn it on; whether the customer's agreement to be charged unattended must be on record; on the issue date or the due date; retries after a decline (how many, how far apart) and who is told; what the decline notice says and whether it carries a pay link; an overlap guard on the run (decision 4c of Pass 42 left it out because nothing was charged). The receipt for an approved one goes out by itself when the switch is on. Unscheduled - the owner sequences it. | Batch auto-charges cards on file | C6.2b, C6.3c |
-| C6.4 | **ACH (bank account) payments** (owner, 2026-12-07, after Pass 43: "those should definitely be in the roadmap, as the fees are often much closer to 0%"; unscheduled - the owner sequences it). Stripe's name for it is "ACH Direct Debit" / "US bank account" - the "bank debits" Pass 43's decision 3b turns off in the dashboard for now, because until this row exists a bank debit is only tolerated (recorded `ACH`, PENDING until the webhook), not designed for. To decide and build: a **bank account on file** (`payment_methods.type = ach` is named and never captured; the capture is Stripe's own bank-link / micro-deposit verification and needs the customer's authorization - a mandate - on record); charging it from the invoice, the batch list and auto-charge beside a card (which one an invoice prefers when an account has both); the **settlement delay** - a debit takes days, so the payment is PENDING and the invoice is not paid until the provider confirms; a debit that **fails or is returned AFTER it looked paid** (insufficient funds, a dispute up to 60 days later) - today nothing reverses a CAPTURED payment except a refund, so this needs a "returned" path that releases the applications and reopens the invoice; where the customer enters bank details (the pay-link page, C6.2d, is the natural place - the office should not key in a bank account read over the phone without the mandate); the wording on screens that say "card". Turning bank debits back on in the dashboard for a given form is the per-form Payment Method Configuration id of C6.2d. | ACH | C6.2d (the pay-link page and the per-form configuration), C6.2a |
+| C6.4 | **ACH (bank account) payments** (owner, 2026-12-07, after Pass 43: "those should definitely be in the roadmap, as the fees are often much closer to 0%"; unscheduled - the owner sequences it). Stripe's name for it is "ACH Direct Debit" / "US bank account" - the "bank debits" Pass 43's decision 3b turns off in the dashboard for now, because until this row exists a bank debit is only tolerated (recorded `ACH`, PENDING until the webhook), not designed for. To decide and build: a **bank account on file** (`payment_methods.type = ach` is named and never captured; the capture is Stripe's own bank-link / micro-deposit verification and needs the customer's authorization - a mandate - on record); charging it from the invoice, the batch list and auto-charge beside a card (which one an invoice prefers when an account has both); the **settlement delay** - a debit takes days, so the payment is PENDING and the invoice is not paid until the provider confirms; a debit that **fails or is returned AFTER it looked paid** (insufficient funds, a dispute up to 60 days later) - today nothing reverses a CAPTURED payment except a refund, so this needs a "returned" path that releases the applications and reopens the invoice (since Pass 49, C6.5, the status `RETURNED`, the release step, the alert and the customer's notice exist, for checks and "other" only); where the customer enters bank details (the pay-link page, C6.2d, is the natural place - the office should not key in a bank account read over the phone without the mandate); the wording on screens that say "card". Turning bank debits back on in the dashboard for a given form is the per-form Payment Method Configuration id of C6.2d. | ACH | C6.2d (the pay-link page and the per-form configuration), C6.2a |
 
 ### Phase 7 — Compensation engine (V1's "Phase 2.5")
 
@@ -5893,6 +5894,107 @@ Known limits, on purpose: a technician cannot send a receipt (C6.3f); no decline
 returned-check path (C6.5); nothing tells a customer that a payment was voided. Docs versus code, left as found: `server/seed.ts`
 :67-70, V1 §1.4, and the PAID-with-no-application invoices at location 687b485c.
 
+**Shipped in Pass 49** (`feature/phase-6-returned-payments`, 2026-12-17) — the C6.5 row as built: a check the bank sent back is
+marked Returned in one step, the invoices it paid reopen, the office gets a follow-up it can assign, and the customer can be told.
+The owner's decisions are in Part E ("Owner's decisions of 2026-12-17 for Pass 49"). Signatures:
+
+```ts
+// shared/schema.ts
+payments += returnedByUserId, returnedByLabel, returnedAt, returnedOn (date), returnReason, returnNote,
+            returnFeeInvoiceId                     // FK invoices NULL
+paymentApplications += releasedByReturn            // boolean, default false - which invoices a return reopened
+opportunities += priority                          // "NORMAL" | "HIGH", default NORMAL
+opportunities += paymentId                         // FK payments NULL; partial unique index opportunities_payment_id_uidx
+emailMessages.kind += PAYMENT_RETURN_NOTICE; emailMessages += includeAttachments   // boolean, default true
+// app_settings keys: returned_check_fee_cents (no row = no default), returned_payment_allow_pending ("on", no row = off)
+
+// shared/returned-payments.ts (new)
+PAYMENT_RETURN_REASONS; describePaymentReturnReason(reason); describePaymentReturn(payment)
+isReturnablePaymentMethod(method); describeReturnBlock(payment, settings): string | null      // null = it can be returned
+describeReturnDateProblem(returnedOn, receivedAt, now?): string | null                        // UTC days
+returnedInvoiceIsSettled(invoice); RETURNED_CHECK_FEE_MAX_CENTS 100_000; RETURNED_ALERT_SETTLED_REASON
+interface ReturnedPaymentSettings { feeCents; allowPending }; ReturnPaymentInput { reason; note?; returnedOn; feeCents? }
+interface PaymentDetails, ReturnedPaymentInvoice, ReturnedPaymentAlert
+PAYMENT_RETURN_ERROR_CODES  // NOT_RETURNABLE 409, INVALID 400, ALERT_STATE 409, ALERT_NOT_FOUND 404
+
+// shared/payments.ts: PAYMENT_STATUSES += RETURNED (neither predicate includes it); CollectionsReport += returned { count, cents };
+//   summarizeCollections(rows, range, returned?)
+// shared/opportunities.ts: OPPORTUNITY_CATEGORY_KEYS += BILLING; OPPORTUNITY_SOURCES += PAYMENT_RETURNED (RETURNED_PAYMENT_SOURCE);
+//   OPPORTUNITY_PRIORITIES; isOpportunityOpen(status); compareOpportunities(a, b)
+// shared/email.ts: buildReturnedPaymentNoticeEmail(input); SendReturnNoticeEmailInput += attachInvoices?, includePayLinks?;
+//   DocumentEmailOptions.returnNotice?; EMAIL_ERROR_CODES += PAYMENT_NOT_RETURNED (409)
+// shared/statements.ts: line kind PAYMENT_RETURNED; shared/auto-charge.ts: AutoChargeCandidate.lastReturn
+// shared/audit.ts: AuditAction += payment_returned | payment_return_resolved | return_notice_emailed | return_notice_email_failed |
+//   return_notice_email_bounced | return_notice_email_complained
+
+// server/storage.ts
+class PaymentReturnError(status, code, message)
+getReturnedPaymentSettings(); setReturnedPaymentSettings(patch, actor)
+returnPayment(id, input, actor): Payment | undefined
+getPaymentDetails(id): PaymentDetails | undefined
+getReturnedPaymentAlerts(customerId?): ReturnedPaymentAlert[]; resolveReturnedPayment(paymentId, note, actor)
+getReturnNoticeEmailOptions(paymentId); sendReturnNoticeEmail(paymentId, input, actor)
+syncReturnedPaymentAlertsTx(tx, invoiceId)   // private: closes / reopens the follow-up; called by recomputeInvoiceRollupTx and voidInvoiceTx
+createManualInvoiceTx(tx, input)             // private, extracted from createManualInvoice: the fee is issued in the return's transaction
+prepareDocumentEmail(...)                    // now answers attachments: EmailAttachmentFile[] (was one file)
+
+// server/routes.ts
+GET   /api/settings/returned-payments        // open
+PATCH /api/settings/returned-payments        // MANAGE_SETTINGS; strict { feeCents?, allowPending? }
+GET   /api/payments/returned?customerId=     // open; the follow-ups still open
+GET   /api/payments/:id/details              // open
+POST  /api/payments/:id/return               // VOID_PAYMENT (a fee also GENERATE_INVOICE)
+POST  /api/payments/:id/return/resolve       // APPLY_PAYMENT; { note? }
+GET   /api/payments/:id/return-notice-email-options    // SEND_INVOICE
+POST  /api/payments/:id/return-notice-email            // SEND_INVOICE; 202
+
+// client: components/payment-dialog.tsx (PaymentDialog, ReturnPaymentDialog), components/returned-payment-settings.tsx,
+//   lib/returned-payments.ts (useReturnedPaymentAlerts, formatDayKey, describeReturnedAlert); document-send-control.tsx (target
+//   returnNotice, two boxes); location-ledger-panel.tsx (Details; Refund left the row), payments.tsx, opportunities.tsx,
+//   customer-detail.tsx, app-sidebar.tsx, batch-charge-dialog.tsx, settings.tsx (Billing Defaults), lib/invalidate-invoice-views.ts
+```
+
+Behavior. **Returned** is one transaction: the payment is locked, each live application released (reason "Returned - <reason>") and
+its invoice recomputed from the ledger, the fee's invoice issued if asked for, the payment stamped, and the follow-up opened as an
+opportunity through `insertOpportunityTx` - so the assignment rules route it: one rule "Source = Returned payment → the AR
+manager" in Settings sends every one to that person. The return sends nothing. **The follow-up closes and reopens with the
+ledger**: whenever an invoice's balance is recomputed or an invoice voided, a follow-up naming it is checked. Settled means PAID or
+VOID. One the ledger closed opens again if an invoice is owed again (its replacement payment released or voided) - unless a later
+return is what reopened it, which has its own follow-up. One a person resolved stays closed. **The notice** is written when it is
+sent, so its balances are current; each PDF is **rendered for that message and not stored**, because an invoice's stored PDF is
+pinned the first time it is made and one made while the check stood says Balance Due $0.00 (finding F1 below).
+
+Verified on a copy of the dev database with the FAKE email and payment providers (second dev machine, PowerShell): `npm run check`
+clean; boot 1 printed the new columns, the foreign key and the seeded category; boot 2 printed only the serving line with all 62
+table counts unchanged by name (against the count before boot 1, only `opportunity_categories` rose, by one); an 86-assertion API
+smoke test as all four roles (a check on one invoice and on several, one never applied, one partly refunded, one pending with the
+setting off and on; every reopened invoice to the cent and equal to its ledger; the fee; the collections report, the Returned filter
+and a statement before and after; the follow-up raised, assigned by a rule, closed by payment, by waiving the fee and by hand,
+reopened; a replacement that bounced too; the notice with three invoices, both boxes off, a retry, a refusal, a bounce; every
+refusal; receipts and refunds unchanged; no vendor id or key in any answer it read or audit row) and a Vite 200 on every touched
+client and shared module. **Not rendered in a browser** (the payment modal, the Returned dialog, the notice's two boxes, the Payments
+list, the chip, the sidebar count, the flags, the settings fields). **No returned-payment notice has reached a real mailbox.**
+
+Beyond the numbered decisions, for the owner to accept or change (B1-B12): **B1** the setting for unconfirmed payments (1c) is off
+until turned on. **B2** the alert has its own opportunity category, "Billing" (a sixth key; the list was five by the owner's answer of
+2026-09-19) - the label can be changed in Settings. **B3** every returned payment is priority High; nothing else is, and no screen
+edits it. **B4** an alert offers "Open payment" where other opportunities offer "Convert to Service", and the dispositions that close an
+opportunity are not offered on it (a logged call is fine) - it closes by payment or by "Mark resolved". **B5** a follow-up that closed by
+itself opens again if its invoice is owed again. **B6** the sidebar's Opportunities entry shows a red count of open returned
+payments, to everyone, and high-priority rows sort first. **B7** no assignment rule was made: until the office adds one, these arrive
+unassigned. **B8** the PDFs on the notice are made fresh and not kept. **B9** a fee over $1,000 is refused, as a guard against a typo.
+**B10** **Details** is on every payment's row for every role, so Refund is now one click further away; the same modal opens from the
+Payments screen's list, the header chip and the opportunity. **B11** closing by itself leaves a line in the opportunity's history but no
+audit row. **B12** the fee's amount is not printed on the original invoice or explained there - only its own invoice names the check.
+
+Found, not changed: **F1** an invoice's stored PDF is pinned when first made. For an invoice that was paid when its PDF was made and
+is reopened later (a return, a release, a refund), Open PDF, the invoice email and the pay page still serve the copy that says
+Balance Due $0.00. It was so before this pass; a return makes it likelier. **F2** the two PAID invoices with no application at location
+687b485c, `server/seed.ts` :67-70 and V1 §1.4, as before.
+
+Known limits, on purpose: no credit hold or "no more checks" flag on a customer; no card chargebacks; a bank debit returned after it
+settled is C6.4's; nothing tells a customer by itself.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -6248,3 +6350,48 @@ recommendation each, before any code; his answer: "Proceed with pass 48, C6.3c w
 | 11d | At most one automatic message per payment or refund | **Yes** |
 | 11e | The test redirect covers them; turning a switch on sends nothing for past payments | **Yes** |
 | - | "Is the nightly auto-charge built yet? If not, make sure it is marked for future work." | **Not built** - new row C6.6 |
+
+**Owner's decisions of 2026-12-17 for Pass 49** (C6.5, bounced checks and returned payments - asked as numbered decisions with a
+recommendation each, before any code; the owner's answer: "Proceed with pass 49, C6.5, with the revisions above applied", naming 1c,
+3a, 5a and 7a. The rest stand as recommended):
+
+| # | Decision | Answer |
+|---|---|---|
+| 0 | Build C6.5 now; FB-029 and FB-030 get an unscheduled row of their own | **Yes** (C6.3g) |
+| 1a | A new status, Returned, beside Voided and Refunded | **Yes** |
+| 1b | Checks and "other" only; cash is released and voided, a card refunded | **Yes** |
+| 1c | Recommended: a payment not yet confirmed cannot be marked returned | **Changed: a setting.** "make this an option for the user in setting. Typically checks are confirmed upon receipt by the office." |
+| 1d | The release step shaped so that C6.4 can use it; nothing for bank debits now | **Yes** |
+| 2a | One step releases the payment from every invoice; each reopens for exactly that amount | **Yes** |
+| 2b | A partly refunded check may be returned, with a warning | **Yes** |
+| 2c | One refunded in full: refused, saying why | **Yes** |
+| 2d | Final; a mistake is corrected by recording the payment again | **Yes** |
+| 2e | A reopened invoice is listed in "Charge cards on file" unchecked, "Check returned <date>" | **Yes** |
+| 3a | Recommended: a Returned button on the payment's row | **Changed: a payment modal.** "move refund and returned to a payment modal. Create one if it doesn't exist. Basic information and action buttons, should be pretty simple." |
+| 3b | Reasons: insufficient funds, account closed, stop payment, refused by the bank, other (with a note) | **Yes** |
+| 3c | The date returned: today by default, not before it was received, not in the future | **Yes** |
+| 4a | An "Add a returned-check fee" box, unchecked, editable; its own untaxed invoice naming the check | **Yes** |
+| 4b | The default amount is a setting under Billing Defaults, blank until set | **Yes** |
+| 4c | Waiving the fee is voiding its invoice | **Yes** |
+| 5a | Recommended: an alert derived from the payment | **Changed: an opportunity.** "clarify where alerts are posted. I recommend opportunities with a priority/flag to be assigned to AR manager or assigned staff, with a flag on the Opportunities tab. A separate 'Alerts' tab could also suffice." |
+| 5b | Also a "Returned - needs follow-up" list on the Payments screen and a red chip in the customer's header | **Yes** |
+| 5c | It clears by itself once every reopened invoice and the fee are paid or void; pending money does not count | **Yes** |
+| 5d | Or by hand, with an optional note and who; one never applied clears only by hand | **Yes** |
+| 6a | The notice is offered right after the return, never automatic; Send notice stays available | **Yes** |
+| 6b | One message per returned check, listing each reopened invoice and the fee with balances | **Yes** |
+| 6c | The invoices' PDFs attached - a box, checked | **Yes** |
+| 6d | A pay link per invoice - a box, checked | **Yes** |
+| 6e | The wording as proposed | **Yes** |
+| 6f | The bank's reason is left out | **Yes** |
+| 6g | To the Bill To address, editable | **Yes** |
+| 7a | Marking returned needs `VOID_PAYMENT` | **"gets into permission profiles/roles. Keep as manager/admin for now"** |
+| 7b | Resolving the alert: `APPLY_PAYMENT`; the notice: `SEND_INVOICE`; a fee also `GENERATE_INVOICE`; no new permission | **Yes** |
+| 8a | It stops counting on the day it was received | **Yes** |
+| 8b | The collections report: "Returned in this range: N payments, $X", by the day it came back | **Yes** |
+| 8c | A Returned status filter on the Payments screen | **Yes** |
+| 8d | A statement line on the return date | **Yes** |
+| 8e | The reopened invoice ages from its original date | **Yes** |
+| 9 | History: "Payment returned" on the payment, "Payment released" on each invoice; clearing by hand signed; clearing by itself writes none | **Yes** |
+| 10a | A receipt still queued is not sent; one sent is not recalled | **Yes** |
+| 10b | A re-deposited check is a new payment; a second bounce is a second return | **Yes** |
+| - | Credit holds, "no more checks" flags, card chargebacks | **Not in this pass** |
