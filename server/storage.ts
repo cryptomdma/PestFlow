@@ -271,6 +271,7 @@ import {
   PAY_LINK_PAGE_PREFIX,
   PAY_LINK_PAYER_NAME_MAX,
   PAY_LINK_PURPOSE,
+  PAY_LINK_RECEIPT_EMAIL_KEY,
   PAY_LINK_TTL_DAYS,
   PAY_LINK_CURRENCY,
   type InvoicePayLinkCreated,
@@ -371,6 +372,7 @@ import {
 } from "@shared/field-surcharge";
 import {
   CASH_CONFIRM_AUTHORITY_MESSAGE,
+  describeReceiptBlock,
   isCreditMemoReasonCode,
   isManualPaymentMethod,
   isProviderBackedPaymentMethod,
@@ -433,16 +435,25 @@ import {
   EMAIL_LOG_MAX_LIMIT,
   EMAIL_MAX_RECIPIENTS,
   EMAIL_MESSAGE_STATUSES,
+  EMAIL_NO_ADDRESS_MESSAGE,
   EMAIL_NOTE_MAX,
   EMAIL_OUTBOX_PORT,
   EMAIL_SEND_EVENT_TYPE,
   FAKE_EMAIL_PROVIDER,
+  PAYMENT_EMAIL_SETTING_KEYS,
   batchEmailItemState,
   buildInvoiceEmail,
+  buildPaymentReceiptEmail,
+  buildRefundNoticeEmail,
   buildServiceReportEmail,
   buildStatementEmail,
+  describePaymentInstrument,
+  emailMessageHasProblem,
   invoiceEmailSubject,
   normalizeEmailAddress,
+  normalizePaymentEmailSetting,
+  paymentReceiptEmailSubject,
+  refundNoticeEmailSubject,
   serviceReportEmailSubject,
   statementEmailSubject,
   type BuiltEmail,
@@ -459,6 +470,7 @@ import {
   type EmailProviderAccountSummary,
   type InvoiceEmailOptions,
   type InvoiceEmailRecipient,
+  type PaymentEmailSettings,
   type SendEmailJobPayload,
   type SendEmailJobResult,
   type SendInvoiceEmailInput,
@@ -2329,6 +2341,15 @@ export interface IStorage {
   sendStatementEmail(statementId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
   getServiceReportEmailOptions(serviceRecordId: string): Promise<DocumentEmailOptions | undefined>;
   sendServiceReportEmail(serviceRecordId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
+  // Pass 48 (C6.3c): payment receipts and refund notices - two org switches for the automatic ones, and one by hand.
+  getPaymentEmailSettings(): Promise<PaymentEmailSettings>;
+  setPaymentEmailSettings(patch: Partial<PaymentEmailSettings>, actor?: AuditActor | null): Promise<PaymentEmailSettings>;
+  /** Every receipt and refund notice about a location's payments, newest first. */
+  getPaymentEmailMessagesByLocation(locationId: string): Promise<EmailMessageInfo[]>;
+  getPaymentReceiptEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined>;
+  sendPaymentReceiptEmail(paymentId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
+  getRefundNoticeEmailOptions(refundId: string): Promise<DocumentEmailOptions | undefined>;
+  sendRefundNoticeEmail(refundId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
   runSendEmailJob(payload: SendEmailJobPayload, lastAttempt: boolean): Promise<SendEmailJobResult>;
   handleEmailProviderWebhook(providerAccountId: string, rawBody: Buffer, headers: EmailWebhookHeaders): Promise<{ outcome: string }>;
   updateInvoice(id: string, data: Partial<InsertInvoice>, actor?: AuditActor | null): Promise<Invoice | undefined>;
@@ -13942,6 +13963,12 @@ export class DatabaseStorage implements IStorage {
       });
 
       if (!input.applyToInvoiceId) {
+        // Pass 48: money taken at a visit is a payment for service, so its
+        // receipt may go out by itself; money put straight on the account
+        // never sends one (decision 1d) - the office sends it when asked.
+        if (payment.appointmentId) {
+          await this.queueAutomaticPaymentEmailTx(tx, { payment });
+        }
         return { payment, application: null, invoice: null };
       }
 
@@ -13950,6 +13977,7 @@ export class DatabaseStorage implements IStorage {
         throw new Error("Invoice not found");
       }
       const applied = await this.applyPaymentTx(tx, payment, invoice, null, input.actor ?? null);
+      await this.queueAutomaticPaymentEmailTx(tx, { payment });
       return { payment, application: applied.application, invoice: applied.invoice };
     });
   }
@@ -14700,6 +14728,8 @@ export class DatabaseStorage implements IStorage {
       before: { ...payment, refundedCents: Math.max(payment.refundedCents - (heldBefore ? completed.amountCents : 0), 0) },
       after: { ...rolled.payment, refund: completed },
     });
+    // Pass 48: every refund completes here once - the office's, a recorded cash / check one, the provider dashboard's.
+    await this.queueAutomaticPaymentEmailTx(tx, { payment: rolled.payment, refund: completed });
     return rolled.payment;
   }
 
@@ -14992,6 +15022,8 @@ export class DatabaseStorage implements IStorage {
     paymentId: string,
     outcome: { status: "succeeded" | "failed" | "pending"; externalChargeId: string | null; failureCode?: string | null; failureMessage?: string | null },
     actor: AuditActor | null,
+    /** Pass 48: a pay-link bank debit settling later - the address its payer typed for a receipt. */
+    receiptTo: string | null = null,
   ): Promise<boolean> {
     const payment = await this.lockPaymentTx(tx, paymentId);
     if (!payment) {
@@ -15046,6 +15078,7 @@ export class DatabaseStorage implements IStorage {
         }
       }
     }
+    await this.queueAutomaticPaymentEmailTx(tx, { payment: captured, receiptTo });
     return true;
   }
 
@@ -15373,7 +15406,8 @@ export class DatabaseStorage implements IStorage {
       }
 
       if (event.kind === "charge_succeeded") {
-        const moved = await this.settleCardChargeTx(tx, charge.paymentId, { status: "succeeded", externalChargeId: event.externalChargeId }, SYSTEM_AUDIT_ACTOR);
+        const receiptTo = event.metadata.pestflowFlow === PAY_LINK_FLOW ? event.metadata[PAY_LINK_RECEIPT_EMAIL_KEY] ?? null : null;
+        const moved = await this.settleCardChargeTx(tx, charge.paymentId, { status: "succeeded", externalChargeId: event.externalChargeId }, SYSTEM_AUDIT_ACTOR, receiptTo);
         return finish(moved ? "settled" : "ignored", moved ? null : "The payment was already settled", charge.paymentId);
       }
       if (event.kind === "charge_failed") {
@@ -15736,6 +15770,9 @@ export class DatabaseStorage implements IStorage {
       actor: extras.actor,
       after: payment,
     });
+    if (ledger.status === "CAPTURED") {
+      await this.queueAutomaticPaymentEmailTx(tx, { payment });
+    }
     return { paymentId: payment.id, repeated: false };
   }
 
@@ -16003,6 +16040,7 @@ export class DatabaseStorage implements IStorage {
               currency: PAY_LINK_CURRENCY,
             }
           : null,
+      receiptEmailOffered: state === "payable" && !!(await this.readActiveEmailProviderAccountTx(db)),
       expiresAt: link.expiresAt,
     };
   }
@@ -16036,6 +16074,10 @@ export class DatabaseStorage implements IStorage {
     const payerName = (input.payerName ?? "").trim().replace(/\s+/g, " ").slice(0, PAY_LINK_PAYER_NAME_MAX);
     if (!payerName) {
       throw new PaymentChargeError(400, PAY_LINK_ERROR_CODES.PAYER_NAME_REQUIRED, "Enter the name on the card.");
+    }
+    const receiptEmail = input.receiptEmail?.trim() ? normalizeEmailAddress(input.receiptEmail) : null;
+    if (input.receiptEmail?.trim() && !receiptEmail) {
+      throw new PaymentChargeError(400, PAY_LINK_ERROR_CODES.RECEIPT_EMAIL_INVALID, "The email address for your receipt does not look right. Please check it, or leave it blank.");
     }
     const { invoice, link } = live;
     const payableCents = await db.transaction((tx) => this.payLinkPayableCentsTx(tx, invoice));
@@ -16074,6 +16116,8 @@ export class DatabaseStorage implements IStorage {
           pestflowAccountId: account.id,
           pestflowAccessTokenId: link.id,
           pestflowPayerName: payerName,
+          // Pass 48: travels with the intent, so the webhook can send the receipt too.
+          ...(receiptEmail ? { [PAY_LINK_RECEIPT_EMAIL_KEY]: receiptEmail } : {}),
         },
       },
     );
@@ -16158,6 +16202,9 @@ export class DatabaseStorage implements IStorage {
         await this.applyPaymentTx(tx, payment, invoice, null, PAY_LINK_AUDIT_ACTOR);
       }
     }
+    if (ledger.status === "CAPTURED") {
+      await this.queueAutomaticPaymentEmailTx(tx, { payment, receiptTo: intent.metadata[PAY_LINK_RECEIPT_EMAIL_KEY] ?? null });
+    }
     return { paymentId: payment.id, repeated: false };
   }
 
@@ -16195,14 +16242,21 @@ export class DatabaseStorage implements IStorage {
     const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, live.invoice.id)));
     const view = await this.buildPublicPayView(live.link, invoice ?? live.invoice);
     if (!payment) {
-      return { outcome: "not_charged", amountCents: intent.amountCents, reference: null, receivedAt: null, failureMessage: null, view };
+      return { outcome: "not_charged", amountCents: intent.amountCents, reference: null, receivedAt: null, failureMessage: null, receiptEmailed: false, view };
     }
+    const [receipt] = intent.metadata[PAY_LINK_RECEIPT_EMAIL_KEY]
+      ? await db
+          .select({ status: emailMessages.status })
+          .from(emailMessages)
+          .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, this.automaticPaymentEmailKey(payment.id, null))))
+      : [];
     return {
       outcome: payment.status === "FAILED" ? "failed" : payment.status === "PENDING" ? "pending" : "captured",
       amountCents: payment.amountCents,
       reference: payment.referenceNumber,
       receivedAt: payment.receivedAt,
       failureMessage: payment.failureMessage,
+      receiptEmailed: !!receipt && !emailMessageHasProblem(receipt.status),
       view,
     };
   }
@@ -16726,6 +16780,8 @@ export class DatabaseStorage implements IStorage {
       invoiceNumber,
       statementId: row.kind === "STATEMENT" ? row.documentId : null,
       serviceRecordId: row.serviceRecordId,
+      paymentId: row.paymentId,
+      paymentRefundId: row.paymentRefundId,
       aboutLabel,
       to: row.toAddresses ?? [],
       cc: row.ccAddresses ?? [],
@@ -16970,14 +17026,22 @@ export class DatabaseStorage implements IStorage {
   // record (decision 5a). SEND_INVOICE gates all four routes (decision 7).
   // ---------------------------------------------------------------------------
 
-  /** What each non-invoice message was about, for a list: "Account statement 2026-12-01 to 2026-12-15 - Golden Gate Foods", "Service report 2026-12-10 - Main Office". */
+  /** What each non-invoice message was about, for a list: "Account statement 2026-12-01 to 2026-12-15 - Golden Gate Foods", "Service report 2026-12-10 - Main Office", "Receipt $120.00 - Main Office". */
   private async emailAboutLabels(rows: EmailMessageRow[]): Promise<Map<string, string>> {
     const labels = new Map<string, string>();
-    const others = rows.filter((row) => row.kind === "STATEMENT" || row.kind === "SERVICE_REPORT");
+    const others = rows.filter((row) => row.kind !== "INVOICE");
     if (!others.length) return labels;
     const ids = (pick: (row: EmailMessageRow) => string | null) => Array.from(new Set(others.map(pick).filter((id): id is string => !!id)));
     const documentIds = ids((row) => (row.kind === "STATEMENT" ? row.documentId : null));
     const recordIds = ids((row) => row.serviceRecordId);
+    const paymentIds = ids((row) => (row.kind === "PAYMENT_RECEIPT" ? row.paymentId : null));
+    const refundIds = ids((row) => row.paymentRefundId);
+    const paymentRows = paymentIds.length
+      ? await db.select({ id: payments.id, amountCents: payments.amountCents }).from(payments).where(and(eq(payments.orgId, this.orgId), inArray(payments.id, paymentIds)))
+      : [];
+    const refundRows = refundIds.length
+      ? await db.select({ id: paymentRefunds.id, amountCents: paymentRefunds.amountCents }).from(paymentRefunds).where(and(eq(paymentRefunds.orgId, this.orgId), inArray(paymentRefunds.id, refundIds)))
+      : [];
     const customerIds = ids((row) => row.customerId);
     const locationIds = ids((row) => row.locationId);
     const documentRows = documentIds.length
@@ -17000,6 +17064,12 @@ export class DatabaseStorage implements IStorage {
       if (row.kind === "STATEMENT") {
         const document = documentRows.find((candidate) => candidate.id === row.documentId);
         what = document ? this.statementLabelOf(this.statementInfoOf(document)) : "Statement";
+      } else if (row.kind === "PAYMENT_RECEIPT") {
+        const payment = paymentRows.find((candidate) => candidate.id === row.paymentId);
+        what = payment ? `Receipt ${formatCents(payment.amountCents)}` : "Receipt";
+      } else if (row.kind === "REFUND_NOTICE") {
+        const refund = refundRows.find((candidate) => candidate.id === row.paymentRefundId);
+        what = refund ? `Refund notice ${formatCents(refund.amountCents)}` : "Refund notice";
       } else {
         const record = recordRows.find((candidate) => candidate.id === row.serviceRecordId);
         what = record ? `Service report ${serviceReportDay(record.serviceDate)}` : "Service report";
@@ -17142,12 +17212,22 @@ export class DatabaseStorage implements IStorage {
     return { to, cc, note: input.note?.trim() ? input.note.trim().slice(0, EMAIL_NOTE_MAX) : null };
   }
 
-  // The message row and its outbox job for a statement or a service report.
+  // The message row and its outbox job for a statement, a service report, a
+  // receipt or a refund notice.
   // Writes QUEUED and answers at once; the worker sends it and stamps
   // nothing. The request key makes a double click one message; the same key
   // for another document is refused.
   private async enqueueDocumentEmail(
-    target: { kind: "STATEMENT" | "SERVICE_REPORT"; documentId: string | null; serviceRecordId: string | null; customerId: string | null; locationId: string | null; subject: string },
+    target: {
+      kind: DocumentEmailOptions["kind"];
+      documentId?: string | null;
+      serviceRecordId?: string | null;
+      paymentId?: string | null;
+      paymentRefundId?: string | null;
+      customerId: string | null;
+      locationId: string | null;
+      subject: string;
+    },
     input: SendDocumentEmailInput,
     actor: AuditActor | null | undefined,
   ): Promise<EmailMessageInfo> {
@@ -17162,7 +17242,13 @@ export class DatabaseStorage implements IStorage {
         .from(emailMessages)
         .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, input.idempotencyKey)));
       if (!existing) return null;
-      if (existing.kind !== target.kind || existing.documentId !== target.documentId || existing.serviceRecordId !== target.serviceRecordId) {
+      if (
+        existing.kind !== target.kind ||
+        existing.documentId !== (target.documentId ?? null) ||
+        existing.serviceRecordId !== (target.serviceRecordId ?? null) ||
+        existing.paymentId !== (target.paymentId ?? null) ||
+        existing.paymentRefundId !== (target.paymentRefundId ?? null)
+      ) {
         throw new EmailProviderError(409, EMAIL_ERROR_CODES.KEY_REUSED, "This request key was already used for another message - reopen the dialog and send again");
       }
       return answer(existing);
@@ -17177,8 +17263,10 @@ export class DatabaseStorage implements IStorage {
             orgId: this.orgId,
             kind: target.kind,
             invoiceId: null,
-            documentId: target.documentId,
-            serviceRecordId: target.serviceRecordId,
+            documentId: target.documentId ?? null,
+            serviceRecordId: target.serviceRecordId ?? null,
+            paymentId: target.paymentId ?? null,
+            paymentRefundId: target.paymentRefundId ?? null,
             customerId: target.customerId,
             locationId: target.locationId,
             toAddresses: to,
@@ -17249,6 +17337,265 @@ export class DatabaseStorage implements IStorage {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Pass 48 (PLAN_ROADMAP_V2.md C6.3c): payment receipts and refund notices.
+  // The same row, job and port again; words only (decision 4a). One is sent
+  // by hand from the payment's row (SEND_INVOICE), or by itself when the
+  // org's switch is on - queueAutomaticPaymentEmailTx, called where money is
+  // TAKEN (recordPayment against an invoice or at a visit, and the three
+  // card writers) and where a refund completes. An office confirmation sends
+  // nothing: the receipt belongs to the moment of payment (owner, 2026-12-16).
+  // ---------------------------------------------------------------------------
+
+  async getPaymentEmailSettings(): Promise<PaymentEmailSettings> {
+    return this.readPaymentEmailSettingsTx(db);
+  }
+
+  private async readPaymentEmailSettingsTx(reader: DbReader): Promise<PaymentEmailSettings> {
+    return {
+      receipts: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.receipts)),
+      refundNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.refundNotices)),
+    };
+  }
+
+  // Turning one ON needs a connected provider (decision 11c); turning one off
+  // never does. Nothing is sent for payments already taken.
+  async setPaymentEmailSettings(patch: Partial<PaymentEmailSettings>, actor?: AuditActor | null): Promise<PaymentEmailSettings> {
+    return db.transaction(async (tx) => {
+      if ((patch.receipts || patch.refundNotices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
+        throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one before turning this on.");
+      }
+      for (const field of ["receipts", "refundNotices"] as const) {
+        const value = patch[field];
+        if (value !== undefined) await this.upsertSettingTx(tx, PAYMENT_EMAIL_SETTING_KEYS[field], value ? "on" : "off", actor);
+      }
+      return this.readPaymentEmailSettingsTx(tx);
+    });
+  }
+
+  /** The request key of the ONE automatic message a payment or a refund can have (decision 11d). */
+  private automaticPaymentEmailKey(paymentId: string, refundId: string | null): string {
+    return refundId ? `refund-notice:${refundId}` : `payment-receipt:${paymentId}`;
+  }
+
+  // The message nobody clicked, written in the transaction that took or
+  // returned the money. It runs in a savepoint and swallows its own failure:
+  // email trouble never blocks a payment (decision 11c). Nothing is written
+  // without a connected provider, or with the switch off - except a receipt
+  // the payer asked for on the pay page (`receiptTo`), which is sent either
+  // way, to that address only. With nobody to write to, the row is FAILED
+  // from the start so the office sees it (decision 11b).
+  private async queueAutomaticPaymentEmailTx(tx: DbTransaction, source: { payment: Payment; refund?: PaymentRefund | null; receiptTo?: string | null }): Promise<void> {
+    const { payment } = source;
+    const refund = source.refund ?? null;
+    try {
+      await tx.transaction(async (savepoint) => {
+        if (!(await this.readActiveEmailProviderAccountTx(savepoint))) return;
+        const receiptTo = normalizeEmailAddress(source.receiptTo);
+        if (!receiptTo) {
+          const settings = await this.readPaymentEmailSettingsTx(savepoint);
+          if (!(refund ? settings.refundNotices : settings.receipts)) return;
+        }
+        const address = receiptTo ?? (await this.resolveInvoiceEmailRecipientTx(savepoint, payment)).address;
+        const orgName = await this.orgNameTx(savepoint);
+        const signer = receiptTo ? PAY_LINK_AUDIT_ACTOR : SYSTEM_AUDIT_ACTOR;
+        const [row] = await savepoint
+          .insert(emailMessages)
+          .values({
+            orgId: this.orgId,
+            kind: refund ? "REFUND_NOTICE" : "PAYMENT_RECEIPT",
+            paymentId: payment.id,
+            paymentRefundId: refund?.id ?? null,
+            customerId: payment.customerId,
+            locationId: payment.locationId,
+            toAddresses: address ? [address] : [],
+            subject: refund ? refundNoticeEmailSubject(orgName, refund.amountCents) : paymentReceiptEmailSubject(orgName, payment.amountCents),
+            includePayLink: false,
+            status: address ? "QUEUED" : "FAILED",
+            ...(address ? {} : { failureMessage: EMAIL_NO_ADDRESS_MESSAGE, statusAt: new Date() }),
+            idempotencyKey: this.automaticPaymentEmailKey(payment.id, refund?.id ?? null),
+            sentByUserId: signer.userId ?? null,
+            sentByLabel: signer.actorLabel ?? null,
+          })
+          .onConflictDoNothing()
+          .returning();
+        if (!row) return;
+        if (address) {
+          const payload: SendEmailJobPayload = { messageId: row.id };
+          await recordOutboxEvent(savepoint, { orgId: this.orgId, port: EMAIL_OUTBOX_PORT, eventType: EMAIL_SEND_EVENT_TYPE, payload, idempotencyKey: `email:${row.id}` });
+          return;
+        }
+        const target = await this.emailAuditTargetTx(savepoint, row);
+        if (target) {
+          await this.recordAuditLogTx(savepoint, {
+            entityType: target.entityType,
+            entityId: target.entityId,
+            action: target.actions.failed,
+            actor: SYSTEM_AUDIT_ACTOR,
+            after: { ...target.about, to: [], cc: [], subject: row.subject, reason: EMAIL_NO_ADDRESS_MESSAGE, requestedBy: row.sentByLabel },
+          });
+        }
+      });
+    } catch (error) {
+      console.error(`[payment-email] the ${refund ? "refund notice" : "receipt"} for payment ${payment.id} was not queued: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async getPaymentEmailMessagesByLocation(locationId: string): Promise<EmailMessageInfo[]> {
+    const rows = await db
+      .select({ message: emailMessages })
+      .from(emailMessages)
+      .innerJoin(payments, eq(payments.id, emailMessages.paymentId))
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(payments.locationId, locationId)))
+      .orderBy(desc(emailMessages.createdAt));
+    return this.describeDocumentEmailMessages(rows.map((row) => row.message));
+  }
+
+  private async getCompletedRefund(refundId: string): Promise<{ refund: PaymentRefund; payment: Payment } | undefined> {
+    const [row] = await db
+      .select({ refund: paymentRefunds, payment: payments })
+      .from(paymentRefunds)
+      .innerJoin(payments, eq(payments.id, paymentRefunds.paymentId))
+      .where(and(eq(paymentRefunds.orgId, this.orgId), eq(paymentRefunds.id, refundId), eq(paymentRefunds.status, "COMPLETED")));
+    return row;
+  }
+
+  async getPaymentReceiptEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined> {
+    const payment = await this.getPayment(paymentId);
+    if (!payment) return undefined;
+    const rows = await db
+      .select()
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "PAYMENT_RECEIPT"), eq(emailMessages.paymentId, payment.id)))
+      .orderBy(desc(emailMessages.createdAt));
+    const base = await this.documentEmailOptionsBase();
+    return {
+      kind: "PAYMENT_RECEIPT",
+      documentLabel: `Receipt for ${formatCents(payment.amountCents)}`,
+      ...base,
+      blockedReason: describeReceiptBlock(payment) ?? base.blockedReason,
+      defaultTo: await this.resolveInvoiceEmailRecipientTx(db, payment),
+      payer: null,
+      attachmentName: null,
+      messages: await this.describeDocumentEmailMessages(rows),
+    };
+  }
+
+  async sendPaymentReceiptEmail(paymentId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
+    const payment = await this.getPayment(paymentId);
+    if (!payment) {
+      throw new EmailProviderError(404, EMAIL_ERROR_CODES.PAYMENT_NOT_FOUND, "Payment not found");
+    }
+    const block = describeReceiptBlock(payment);
+    if (block) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.PAYMENT_HAS_NO_RECEIPT, block);
+    }
+    return this.enqueueDocumentEmail(
+      {
+        kind: "PAYMENT_RECEIPT",
+        paymentId: payment.id,
+        customerId: payment.customerId,
+        locationId: payment.locationId,
+        subject: paymentReceiptEmailSubject(await this.orgNameTx(db), payment.amountCents),
+      },
+      input,
+      actor,
+    );
+  }
+
+  async getRefundNoticeEmailOptions(refundId: string): Promise<DocumentEmailOptions | undefined> {
+    const found = await this.getCompletedRefund(refundId);
+    if (!found) return undefined;
+    const rows = await db
+      .select()
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "REFUND_NOTICE"), eq(emailMessages.paymentRefundId, found.refund.id)))
+      .orderBy(desc(emailMessages.createdAt));
+    return {
+      kind: "REFUND_NOTICE",
+      documentLabel: `Refund notice for ${formatCents(found.refund.amountCents)}`,
+      ...(await this.documentEmailOptionsBase()),
+      defaultTo: await this.resolveInvoiceEmailRecipientTx(db, found.payment),
+      payer: null,
+      attachmentName: null,
+      messages: await this.describeDocumentEmailMessages(rows),
+    };
+  }
+
+  async sendRefundNoticeEmail(refundId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo> {
+    const found = await this.getCompletedRefund(refundId);
+    if (!found) {
+      throw new EmailProviderError(404, EMAIL_ERROR_CODES.REFUND_NOT_FOUND, "Refund not found");
+    }
+    return this.enqueueDocumentEmail(
+      {
+        kind: "REFUND_NOTICE",
+        paymentId: found.payment.id,
+        paymentRefundId: found.refund.id,
+        customerId: found.payment.customerId,
+        locationId: found.payment.locationId,
+        subject: refundNoticeEmailSubject(await this.orgNameTx(db), found.refund.amountCents),
+      },
+      input,
+      actor,
+    );
+  }
+
+  // The words of a receipt or a refund notice, from the ledger as it stands
+  // when the message leaves. A payment voided or wholly refunded while its
+  // receipt was queued fails with that reason (decision 10c).
+  private async preparePaymentEmail(message: EmailMessageRow, branding: { orgName: string; remitToPhone: string | null }): Promise<{ failure: string } | { built: BuiltEmail }> {
+    const common = { orgName: branding.orgName, remitToPhone: branding.remitToPhone, note: message.note };
+    if (message.kind === "REFUND_NOTICE") {
+      const found = message.paymentRefundId ? await this.getCompletedRefund(message.paymentRefundId) : undefined;
+      if (!found) {
+        return { failure: "The refund is no longer on record, so its notice was not emailed." };
+      }
+      return {
+        built: buildRefundNoticeEmail({
+          ...common,
+          refundCents: found.refund.amountCents,
+          refundedAt: found.refund.completedAt ?? found.refund.createdAt,
+          paymentCents: found.payment.amountCents,
+          receivedAt: found.payment.receivedAt,
+          method: found.payment.method,
+          instrument: describePaymentInstrument(found.payment),
+        }),
+      };
+    }
+    const payment = message.paymentId ? await this.getPayment(message.paymentId) : undefined;
+    const block = payment ? describeReceiptBlock(payment) : "The payment is no longer on record, so it has no receipt.";
+    if (!payment || block) {
+      return { failure: block ?? "The payment has no receipt." };
+    }
+    const live = await this.liveApplicationsOfPaymentTx(db, payment.id);
+    const appliedByInvoice = new Map<string, number>();
+    for (const { application } of live) {
+      appliedByInvoice.set(application.invoiceId, (appliedByInvoice.get(application.invoiceId) ?? 0) + application.amountCents);
+    }
+    const invoiceIds = Array.from(appliedByInvoice.keys());
+    const invoiceRows = invoiceIds.length
+      ? await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), inArray(invoices.id, invoiceIds))).orderBy(asc(invoices.invoiceNumber))
+      : [];
+    const appliedCents = Array.from(appliedByInvoice.values()).reduce((sum, cents) => sum + cents, 0);
+    return {
+      built: buildPaymentReceiptEmail({
+        ...common,
+        amountCents: payment.amountCents,
+        receivedAt: payment.receivedAt,
+        instrument: describePaymentInstrument(payment),
+        applied: invoiceRows.map((invoice) => ({
+          invoiceNumber: invoice.invoiceNumber,
+          amountCents: appliedByInvoice.get(invoice.id) ?? 0,
+          remainingCents: Math.max(invoice.balanceDueCents - invoice.pendingAppliedCents, 0),
+        })),
+        counted: paymentCountsAsPaid(payment.status),
+        onAccountCents: Math.max(paymentNetCents(payment) - appliedCents, 0),
+        refundedCents: payment.refundedCents,
+      }),
+    };
+  }
+
   // Where a message's History rows are written and under which names. An
   // invoice's are on the invoice. A statement has no audit entity of its own
   // (decision 6b): a location statement's and a letter's rows are on the
@@ -17281,6 +17628,23 @@ export class DatabaseStorage implements IStorage {
         about: { statement: document ? this.statementLabelOf(this.statementInfoOf(document)) : "Statement", statementId: row.documentId },
       };
     }
+    // Pass 48: a receipt's and a refund notice's are on the payment (decision 7b).
+    if (row.kind === "PAYMENT_RECEIPT" && row.paymentId) {
+      return {
+        entityType: "payment",
+        entityId: row.paymentId,
+        actions: { emailed: "receipt_emailed", failed: "receipt_email_failed", bounced: "receipt_email_bounced", complained: "receipt_email_complained" },
+        about: {},
+      };
+    }
+    if (row.kind === "REFUND_NOTICE" && row.paymentId) {
+      return {
+        entityType: "payment",
+        entityId: row.paymentId,
+        actions: { emailed: "refund_notice_emailed", failed: "refund_notice_email_failed", bounced: "refund_notice_email_bounced", complained: "refund_notice_email_complained" },
+        about: {},
+      };
+    }
     if (row.kind === "SERVICE_REPORT" && row.serviceRecordId) {
       const [record] = await reader.select({ serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, row.serviceRecordId)));
       return {
@@ -17298,9 +17662,13 @@ export class DatabaseStorage implements IStorage {
   // generated. A report is the ticket AS IT NOW STANDS (decision 5c): the
   // stored document when the ticket has not been written since, a fresh
   // render otherwise - the same bytes Open shows at that moment.
-  private async prepareDocumentEmail(message: EmailMessageRow): Promise<{ failure: string } | { built: BuiltEmail; attachment: { filename: string; contentBase64: string; contentType: string }; remitToEmail: string | null }> {
+  private async prepareDocumentEmail(message: EmailMessageRow): Promise<{ failure: string } | { built: BuiltEmail; attachment: { filename: string; contentBase64: string; contentType: string } | null; remitToEmail: string | null }> {
     const [org] = await db.select().from(organizations).where(eq(organizations.id, this.orgId));
     const branding = this.documentBrandingOf(org);
+    if (message.kind === "PAYMENT_RECEIPT" || message.kind === "REFUND_NOTICE") {
+      const prepared = await this.preparePaymentEmail(message, branding);
+      return "failure" in prepared ? prepared : { built: prepared.built, attachment: null, remitToEmail: branding.remitToEmail };
+    }
     if (message.kind === "STATEMENT") {
       const document = message.documentId ? await this.getStatementDocument(message.documentId) : undefined;
       if (!document) {
@@ -17396,8 +17764,8 @@ export class DatabaseStorage implements IStorage {
     if (!account) {
       return this.failEmailMessage(message, "No email provider is connected - connect one under Settings -> Email and send again.");
     }
-    // Pass 47 (C6.3b): a statement or a service report - no invoice behind it.
-    const isInvoiceMessage = message.kind !== "STATEMENT" && message.kind !== "SERVICE_REPORT";
+    // Pass 47 / 48: a statement, a service report, a receipt or a refund notice has no invoice behind it.
+    const isInvoiceMessage = message.kind === "INVOICE";
     const [invoice] = isInvoiceMessage && message.invoiceId
       ? await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, message.invoiceId)))
       : [];
@@ -17414,7 +17782,7 @@ export class DatabaseStorage implements IStorage {
     const redirectedTo = account.redirectTo ?? null;
     try {
       let built: BuiltEmail;
-      let attachment: { filename: string; contentBase64: string; contentType: string };
+      let attachment: { filename: string; contentBase64: string; contentType: string } | null;
       let remitToEmail: string | null;
       if (!invoice) {
         const prepared = await this.prepareDocumentEmail(message);
@@ -17473,7 +17841,7 @@ export class DatabaseStorage implements IStorage {
         subject: redirectedTo ? `[Test redirect] ${built.subject}` : built.subject,
         text: redirectedTo ? `${redirectNote}\n\n${built.text}` : built.text,
         html: redirectedTo ? `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#92400e;">${redirectNote.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>${built.html}` : built.html,
-        attachments: [attachment],
+        attachments: attachment ? [attachment] : [],
         idempotencyKey: `email-${message.id}`,
       });
     } catch (error) {
@@ -17580,7 +17948,8 @@ export class DatabaseStorage implements IStorage {
         return { outcome: "duplicate" };
       }
       // Pass 47: the row goes where the message's document belongs - the
-      // invoice, the statement's location or customer, the report's ticket.
+      // invoice, the statement's location or customer, the report's ticket,
+      // a receipt's or refund notice's payment (Pass 48).
       const target = move.action ? await this.emailAuditTargetTx(tx, moved) : null;
       if (move.action && target) {
         await this.recordAuditLogTx(tx, {

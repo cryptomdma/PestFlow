@@ -3444,6 +3444,27 @@ export async function registerRoutes(
     }
   });
 
+  // Pass 48 (C6.3c): the two automatic messages - a receipt when a payment is
+  // taken, a notice when a refund is made. Readable by anyone; the PATCH is
+  // MANAGE_SETTINGS, takes either switch or both, and refuses to turn one on
+  // while no email provider is connected (409).
+  const paymentEmailSettingsSchema = z.object({ receipts: z.boolean().optional(), refundNotices: z.boolean().optional() }).strict();
+
+  app.get("/api/settings/payment-emails", async (req, res) => {
+    res.json(await req.storage.getPaymentEmailSettings());
+  });
+
+  app.patch("/api/settings/payment-emails", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const validated = paymentEmailSettingsSchema.parse(req.body ?? {});
+      res.json(await req.storage.setPaymentEmailSettings(validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
   // Pass 31 (C4.5): Settings -> Dispatch Board - the view interval, the snap
   // interval and the default visible hours (shared/dispatch-board.ts).
   // Readable by anyone (the board seeds its window from it); the PATCH is
@@ -3889,6 +3910,51 @@ export async function registerRoutes(
     try {
       const validated = sendDocumentEmailSchema.parse(req.body ?? {});
       const data = await req.storage.sendServiceReportEmail(req.params.id, validated, getAuditActor(req));
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 48 (PLAN_ROADMAP_V2.md C6.3c): a payment's receipt and a refund's
+  // notice by email, SEND_INVOICE like every other message (decision 9a). The
+  // list is what the ledger panel prints beside each payment and refund.
+  app.get("/api/payments/emails/by-location/:locationId", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    res.json(await req.storage.getPaymentEmailMessagesByLocation(req.params.locationId));
+  });
+
+  app.get("/api/payments/:id/receipt-email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getPaymentReceiptEmailOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Payment not found" });
+    res.json(data);
+  });
+
+  app.post("/api/payments/:id/receipt-email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = sendDocumentEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.sendPaymentReceiptEmail(req.params.id, validated, getAuditActor(req));
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/payment-refunds/:id/notice-email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const data = await req.storage.getRefundNoticeEmailOptions(req.params.id);
+    if (!data) return res.status(404).json({ message: "Refund not found" });
+    res.json(data);
+  });
+
+  app.post("/api/payment-refunds/:id/notice-email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = sendDocumentEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.sendRefundNoticeEmail(req.params.id, validated, getAuditActor(req));
       kickOutboxWorker();
       res.status(202).json(data);
     } catch (e: any) {

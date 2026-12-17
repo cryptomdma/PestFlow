@@ -18,6 +18,7 @@ import { isInvoiceIssued } from "@shared/invoice-status";
 import {
   CASH_CONFIRM_NOTE,
   CREDIT_MEMO_REASON_CODES,
+  describeReceiptBlock,
   formatCreditMemoReason,
   formatPaymentMethod,
   formatPaymentStatus,
@@ -38,7 +39,7 @@ import { AddFeeAdjustmentDialog } from "@/components/add-fee-adjustment-dialog";
 import { InvoiceStatusBadge, InvoiceStatusIcon } from "@/components/invoice-status-badge";
 import { StatementDialog } from "@/components/statement-dialog";
 import { StatementDocumentActions } from "@/components/statement-document-actions";
-import { DocumentEmailSentLine } from "@/components/document-send-control";
+import { DocumentEmailSentLine, DocumentSendControl, LatestEmailText, usePaymentEmails } from "@/components/document-send-control";
 import { describeStatementPeriod, STATEMENT_VARIANT_LABELS, type StatementInfo } from "@shared/statements";
 import { ProcessCardDialog } from "@/components/process-card-dialog";
 import { CreditCard, DollarSign, FileText, ReceiptText } from "lucide-react";
@@ -523,6 +524,9 @@ export function LocationLedgerPanel({
     return map;
   }, [locationRefunds]);
 
+  // Pass 48 (C6.3c): the receipts and refund notices emailed about this location's payments - SEND_INVOICE holders only.
+  const paymentEmails = usePaymentEmails(locationId);
+
   const unappliedById = useMemo(() => new Map((summary?.sources ?? []).map((source) => [source.id, source.unappliedCents])), [summary]);
   const agreementNameById = useMemo(() => new Map((agreements ?? []).map((agreement) => [agreement.id, agreement.agreementName])), [agreements]);
   // Pending money that has already been applied leaves the unapplied Pending
@@ -650,16 +654,24 @@ export function LocationLedgerPanel({
                       {live ? ` - ${formatCents(unapplied)} unapplied` : ""}
                       {payment.designatedAgreementId ? ` - for ${agreementNameById.get(payment.designatedAgreementId) ?? "an agreement"}` : ""}
                       {payment.status === "VOIDED" && payment.voidReason ? ` - voided: ${payment.voidReason}` : ""}
-                      {payment.status === "REFUNDED" && payment.refundReason && refunds.length <= 1 ? ` - refunded: ${payment.refundReason}` : ""}
+                      {payment.status === "REFUNDED" && payment.refundReason && refunds.length === 0 ? ` - refunded: ${payment.refundReason}` : ""}
                       {payment.status === "FAILED" && payment.failureMessage ? ` - not charged: ${payment.failureMessage}` : ""}
                       {payment.memo ? ` - ${payment.memo}` : ""}
                     </p>
-                    {/* Each refund on its own line - a payment refunded once, whole, keeps the one-line "refunded: reason" above. */}
-                    {partial || refunds.length > 1 ? refunds.map((refund) => (
-                      <p key={refund.id} className="text-xs text-muted-foreground" data-testid={`row-refund-${refund.id}`}>
-                        Refunded {formatCents(refund.amountCents)} on {formatDate(refund.refundedAt)}{refund.refundedByLabel ? ` by ${refund.refundedByLabel}` : ""}: {refund.reason}
-                      </p>
-                    )) : null}
+                    {/* Pass 48: the latest receipt email - or that there was nobody to send it to. */}
+                    <p className="text-xs text-muted-foreground empty:hidden" data-testid={`text-payment-receipt-email-${payment.id}`}>
+                      <LatestEmailText latest={paymentEmails.find((message) => message.kind === "PAYMENT_RECEIPT" && message.paymentId === payment.id)} prefix="Receipt " />
+                    </p>
+                    {/* Each refund on its own line, with its notice (Pass 48: a payment refunded once, whole, has one too). */}
+                    {refunds.map((refund) => (
+                      <div key={refund.id} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid={`row-refund-${refund.id}`}>
+                        <span>
+                          Refunded {formatCents(refund.amountCents)} on {formatDate(refund.refundedAt)}{refund.refundedByLabel ? ` by ${refund.refundedByLabel}` : ""}: {refund.reason}
+                          <LatestEmailText latest={paymentEmails.find((message) => message.paymentRefundId === refund.id)} prefix=" - notice " />
+                        </span>
+                        <DocumentSendControl target={{ kind: "refundNotice", refundId: refund.id }} compact />
+                      </div>
+                    ))}
                     {needsCashAuthority(payment, authority) ? (
                       <p className="text-xs text-muted-foreground">{CASH_CONFIRM_NOTE}</p>
                     ) : null}
@@ -671,6 +683,8 @@ export function LocationLedgerPanel({
                     {live && unapplied > 0 && canApply ? (
                       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setApplySource({ kind: "payment", id: payment.id, label, unappliedCents: unapplied })} data-testid={`button-apply-payment-${payment.id}`}>Apply</Button>
                     ) : null}
+                    {/* Pass 48 (C6.3c): a receipt, from the moment the payment is recorded; renders nothing without SEND_INVOICE. */}
+                    {describeReceiptBlock(payment) === null ? <DocumentSendControl target={{ kind: "paymentReceipt", paymentId: payment.id }} compact /> : null}
                     {/* Pass 41: a CAPTURED card charge refunds like a CONFIRMED payment - through the provider, back to the card.
                         Pass 45: whenever something is left to refund, applied or not - the dialog names the invoice it is taken from. */}
                     {paymentIsRefundable(payment) && canRefund ? (

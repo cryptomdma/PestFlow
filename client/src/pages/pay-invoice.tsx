@@ -306,6 +306,7 @@ function PayInvoiceBody({
             <dt>Invoice</dt>
             <dd className="text-right">{invoice.invoiceNumber}</dd>
           </dl>
+          {settled.receiptEmailed ? <p className="mt-2 text-sm text-emerald-950" data-testid="text-pay-receipt-emailed">A receipt is on its way to the email address you gave.</p> : null}
           <Button type="button" variant="outline" className="mt-3 w-full print:hidden" onClick={() => window.print()} data-testid="button-pay-print">Print this receipt</Button>
         </section>
       ) : view.state === "paid" ? (
@@ -367,6 +368,7 @@ function PayForm({
   const stripe = useStripe();
   const elements = useElements();
   const [payerName, setPayerName] = useState("");
+  const [receiptEmail, setReceiptEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [formReady, setFormReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -388,7 +390,7 @@ function PayForm({
         return;
       }
       // 2. The server creates the intent for what the invoice can take NOW.
-      session = await publicRequest<PublicPaySession>(token, "/intent", { amountCents, payerName: name });
+      session = await publicRequest<PublicPaySession>(token, "/intent", { amountCents, payerName: name, ...(receiptEmail.trim() ? { receiptEmail: receiptEmail.trim() } : {}) });
       // 3. The browser confirms it with the provider - a bank prompt opens here, or the browser leaves and returns to this page.
       const confirmed = await stripe.confirmPayment({
         elements,
@@ -449,6 +451,24 @@ function PayForm({
       <div data-testid="field-pay-card">
         <PaymentElement options={{ layout: "tabs" }} onReady={() => setFormReady(true)} />
       </div>
+      {/* Pass 48 (C6.3c): optional; used for this one receipt, not saved to the customer's record. */}
+      {view.receiptEmailOffered ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="pay-receipt-email">Email me a receipt (optional)</Label>
+          <Input
+            id="pay-receipt-email"
+            type="email"
+            value={receiptEmail}
+            onChange={(e) => setReceiptEmail(e.target.value)}
+            maxLength={254}
+            autoComplete="email"
+            placeholder="you@example.com"
+            disabled={busy}
+            className="bg-white text-slate-900"
+            data-testid="input-pay-receipt-email"
+          />
+        </div>
+      ) : null}
       <Button
         type="button"
         className="w-full text-white"

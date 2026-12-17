@@ -79,6 +79,22 @@ export function paymentIsRefundable(payment: { status: string; amountCents: numb
   return paymentCountsAsPaid(payment.status) && paymentNetCents(payment) > 0;
 }
 
+/**
+ * Pass 48 (C6.3c): why a payment has no receipt to send; null = it has one.
+ * A cash / check / other payment has one from the moment it is RECORDED - the
+ * customer's proof of paying at the time of service - not only once the
+ * office confirms it (owner, 2026-12-16). Card and bank money has one once
+ * the provider says it moved.
+ */
+export function describeReceiptBlock(payment: { status: string; method: string; amountCents: number; refundedCents?: number | null }): string | null {
+  if (payment.status === "VOIDED") return "The payment was voided, so it has no receipt.";
+  if (payment.status === "FAILED") return "The payment did not go through, so it has no receipt.";
+  if (payment.status === "REFUNDED" || paymentNetCents(payment) <= 0) return "The payment was refunded in full, so it has no receipt.";
+  if (paymentCountsAsPaid(payment.status)) return null;
+  if (payment.status === "PENDING" && !isProviderBackedPaymentMethod(payment.method)) return null;
+  return "The payment has not settled yet, so it has no receipt.";
+}
+
 export const PAYMENT_REFUND_STATUSES = ["PENDING", "COMPLETED", "FAILED"] as const;
 export type PaymentRefundStatus = (typeof PAYMENT_REFUND_STATUSES)[number];
 

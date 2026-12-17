@@ -22,6 +22,8 @@ export function invalidateInvoiceViews() {
         || head.startsWith("/api/invoices")
         || head.startsWith("/api/audit-logs")
         || head.startsWith("/api/payments")
+        // Pass 48: the refund lines under a payment - their own path, so the line above never matched it.
+        || head.startsWith("/api/payment-refunds")
         || head.startsWith("/api/credit-memos")
         || head.startsWith("/api/locations")
         || head.startsWith("/api/location-balances")

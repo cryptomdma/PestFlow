@@ -273,8 +273,14 @@ a stored statement (location, account, paid-in-full letter) and a posted ticket'
 from **Send** beside each document - the same message row, job and port; a statement goes to the Bill To's
 address and states the balance it printed with no pay link, a service report goes to the service location's
 primary contact with the payer offered as a CC; neither is stamped - the message log is the record, and
-History is written on the location, the customer or the ticket. Still to come: receipts and refund notices by
-email (C6.3c), statements in a batch or on a schedule (C6.3e), ACH as a designed instrument (C6.4). The Record Payment
+History is written on the location, the customer or the ticket. **Landed in Pass 48 (C6.3c, 2026-12-16):**
+payment receipts and refund notices by email - a **Receipt** button on the payment's row and **Send notice** on each
+refund's line, and two organization switches (off by default) that send them automatically. A cash or check receipt
+is available when the payment is recorded, not when the office confirms it (owner); money put straight on the
+account sends none by itself; a notice names no invoice; the pay-link page offers "Email me a receipt". Still to
+come: the receipt in the technician's hands (C6.3f), statements in a batch or on a schedule (C6.3e), ACH as a
+designed instrument (C6.4), bounced checks and returned payments (C6.5), the nightly auto-charge with its decline
+notice (C6.6 - the nightly run charges nothing today). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:
 

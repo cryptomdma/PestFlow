@@ -130,10 +130,11 @@ empty database as above; to check an existing one, compare
   *Pay link page*: Cards, Apple Pay and Google Pay on; bank debits (ACH), buy-now-pay-later, Cash App Pay and
   Amazon Pay off until C6.4 builds ACH properly; Link as you prefer (off to start). A blank field uses the
   account's default configuration. An id Stripe does not know makes that form's payment fail with "not
-  available right now" - check the id. Receipts: PestFlow emails nothing (C6.3); Settings → Business →
-  Customer emails → "Successful payments" makes Stripe email a receipt to the address on the account's Stripe
-  Customer (set when its first card was added - it can be stale or missing), and to our knowledge not
-  automatically in test mode - confirm both in your test.
+  available right now" - check the id. Receipts: PestFlow sends its own since Pass 48, and Stripe can send one
+  too - Settings → Business → Customer emails → "Successful payments", to the address on the account's Stripe
+  Customer (set when its first card was added - it can be stale or missing; to our knowledge not automatically
+  in test mode). **Once PestFlow's receipt switch is on, turn Stripe's off**, or a card customer gets two;
+  nothing in PestFlow checks or changes that setting.
 - The pay link's safety net is the same webhook: with `stripe listen` forwarding, a payment whose tab was
   closed after the bank approved is recorded and applied when `payment_intent.succeeded` arrives.
 - The public routes' limits are per process (`PAY_LINK_RATE_LIMITS`, `shared/pay-link.ts`): 60 requests per 5
@@ -168,9 +169,10 @@ empty database as above; to check an existing one, compare
   remainder from PestFlow - Stripe refuses and the dialog shows its reason; the attempt stays in
   `payment_refunds` as FAILED and is shown nowhere else.
 - **What Stripe does on a refund (from memory - confirm in your test, none of it is in PestFlow's code).**
-  PestFlow sends the customer nothing (C6.3). Stripe emails a refund notice only if Settings → Business →
-  Customer emails → "Refunds" is on AND the payment's Stripe Customer has an email (set when the account's
-  first card was added; a pay-link or keyed-card payment's customer may have none). The money usually reaches
+  PestFlow sends its own notice since Pass 48 (the button, or the switch on Settings → Email). Stripe emails one
+  only if Settings → Business → Customer emails → "Refunds" is on AND the payment's Stripe Customer has an email
+  (set when the account's first card was added; a pay-link or keyed-card payment's customer may have none) -
+  **turn it off once PestFlow's switch is on**. The money usually reaches
   the card in 5-10 business days. Stripe keeps the original processing fee. A refund that fails AFTER it
   looked done (rare for cards - a closed account) is not reversed by PestFlow, and is not even logged unless
   the webhook endpoint also subscribes to `refund.failed` / `charge.refund.updated` (Settings lists three
@@ -291,6 +293,32 @@ In the database: `SELECT kind, status, document_id, service_record_id, customer_
 subject FROM email_messages ORDER BY created_at DESC` - a STATEMENT row has its `document_id`, a SERVICE_REPORT
 row has `service_record_id` and a null `document_id` (the stored report row is deleted when the ticket is
 rewritten; the message must not hold it). Neither kind stamps anything on `documents`.
+
+### Receipts and refund notices by email - Pass 48 (C6.3c)
+
+**Restart `npm run dev:full` after the merge** - the restart adds `email_messages.payment_id` and
+`payment_refund_id` (two "added column" lines, once). **Set the test redirect before turning a switch on**
+(Settings → Email): on 2026-12-16 it was OFF on this database with a real Resend account connected, and from then
+on recording a payment mails the customer's address on file without another click.
+
+**What to check by hand** (none of it has been rendered in a browser; no receipt has reached a real mailbox):
+- **The button**: a location's Invoices tab → "Payments and credits" → **Receipt** on a payment's row, beside
+  Refund. The dialog is the statement's without an attachment. Record a check against an invoice and send its
+  receipt before confirming it: it reads "leaving a balance of $0.00"; confirm the check, send again: "which is now
+  paid in full". A voided, failed or fully refunded payment has no Receipt.
+- **The switches**: Settings → Email → "Automatic emails", both off. They cannot be turned on with no provider
+  connected. With receipts on: cash against an invoice, a technician's collection at a visit and Process card each
+  send one; money recorded with no invoice sends none.
+- **Nobody to write to**: a customer with no email anywhere - the payment's line says the receipt failed and why.
+- **The pay page**: copy a pay link, type an address under "Email me a receipt (optional)", pay. The page says a
+  receipt is on its way; it arrives with the switch off too. Leave the field empty with the switch off: nothing.
+- **A refund**: each refund now has its own line with **Send notice**. The mail names the refund and the payment,
+  not the invoice and not your reason.
+- **History** on the payment: "Receipt emailed", "Refund notice emailed", and the failures.
+
+`SELECT kind, status, payment_id, payment_refund_id, to_addresses, sent_by_label, failure_message FROM email_messages
+ORDER BY created_at DESC` shows them. If an automatic message could not even be written, the server prints
+`[payment-email] the receipt for payment ... was not queued` and the payment stands.
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

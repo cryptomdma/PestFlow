@@ -80,6 +80,10 @@ export async function bootstrapEmail(): Promise<void> {
     ["service_record_id", "service_records", "email_messages_service_record_id_service_records_id_fk"],
     ["customer_id", "customers", "email_messages_customer_id_customers_id_fk"],
     ["location_id", "locations", "email_messages_location_id_locations_id_fk"],
+    // Pass 48 (C6.3c): a receipt's or a refund notice's payment, and the
+    // notice's refund. Nullable, no backfill: no earlier message has one.
+    ["payment_id", "payments", "email_messages_payment_id_payments_id_fk"],
+    ["payment_refund_id", "payment_refunds", "email_messages_payment_refund_id_payment_refunds_id_fk"],
   ];
   for (const [column, target, constraint] of emailMessageColumns) {
     const existing = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_messages' AND column_name = ${column}`);
@@ -90,6 +94,7 @@ export async function bootstrapEmail(): Promise<void> {
   }
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_document_id_idx ON email_messages (document_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_service_record_id_idx ON email_messages (service_record_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_payment_id_idx ON email_messages (payment_id)`);
 
   if (!(await tableExists("email_provider_messages"))) {
     await db.execute(sql`

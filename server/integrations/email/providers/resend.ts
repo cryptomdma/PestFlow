@@ -71,11 +71,16 @@ export function createResendProvider(credentials: EmailProviderCredentials): Ema
             subject: message.subject,
             text: message.text,
             html: message.html,
-            attachments: message.attachments.map((attachment) => ({
-              filename: attachment.filename,
-              content: attachment.contentBase64,
-              content_type: attachment.contentType,
-            })),
+            // Pass 48: a receipt and a refund notice attach nothing - the field is then left out.
+            ...(message.attachments.length
+              ? {
+                  attachments: message.attachments.map((attachment) => ({
+                    filename: attachment.filename,
+                    content: attachment.contentBase64,
+                    content_type: attachment.contentType,
+                  })),
+                }
+              : {}),
           }),
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });

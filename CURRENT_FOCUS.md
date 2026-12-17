@@ -47,9 +47,10 @@ per-agreement card, auto-charge and the outbox worker, C6.2b - that row split ag
 location's Invoices tab) is merged (PR #115); Pass 44 (the "pay this invoice" link, C6.2d - the first page
 outside the login gate, and the per-form Payment Method Configuration ids) is merged (PR #116); Pass 45 (partial
 refunds, C6.2e) is merged (PR #117); Pass 46 (email delivery, C6.3 - the email port, Settings → Email, Send on the
-invoice, "Email all") is merged (PR #118); Pass 47 (statements and service reports by email, C6.3b) is pushed,
-awaiting merge; **the next pass is the owner's to pick** - nothing is scheduled: C6.3c (receipts), C6.3d,
-C6.3e (statements in a batch / on a schedule), C6.4 (ACH), C5.5, C5.9 and C5.10 are the open rows. The roadmap
+invoice, "Email all") is merged (PR #118); Pass 47 (statements and service reports by email, C6.3b) is merged
+(PR #119); Pass 48 (receipts and refund notices by email, C6.3c) is pushed, awaiting merge; **the next pass is
+the owner's to pick** - nothing is scheduled: C6.5 (bounced checks), C6.6 (the nightly auto-charge), C6.3f (a
+receipt before the technician leaves), C6.3d, C6.3e, C6.4 (ACH), C5.5, C5.9 and C5.10 are the open rows. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -2261,7 +2262,7 @@ under "Shipped in Pass 46" at the end of `PLAN_ROADMAP_V2.md` Part D, with the s
 a message waiting to be retried is kept encrypted on its row; B9: "Generate & Send" is disabled, not silently
 downgraded, when there is no address).
 
-Pass 47 (`feature/phase-6-email-statements-reports`, 2026-12-15, C6.3b) pushed, awaiting merge. **PestFlow
+Pass 47 (`feature/phase-6-email-statements-reports`, 2026-12-15, C6.3b) merged as PR #119. **PestFlow
 emails a statement and a service report.** The session opened with the row's decisions as numbered questions
 (0 to 9, each with a recommendation); the owner answered "yes to all, 3e is yes by default"
 (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of 2026-12-15 for Pass 47"). **Where:** one **Send** control
@@ -2295,20 +2296,48 @@ under "Shipped in Pass 47" at the end of `PLAN_ROADMAP_V2.md` Part D, with the s
 the "Emailed to X" line show only to a `SEND_INVOICE` holder). Pass 46's B1, B2, B3, B4, B7, B9 and B12 are
 still unanswered.
 
-Next up: **the owner picks** - no row is scheduled. Open rows: C6.3c (receipts and refund notices - the
-message row and the port take a fourth kind; the questions are automatic or a button, and what a cash / check
-receipt says), C6.3d (the email leftovers: "Email unsent invoices" for the billing run's invoices, an editable
-template, a BCC, a report emailed at finalization), C6.3e (statements in a batch and the scheduled monthly
-statement), C6.4 (ACH - independent of email; its "returned money" path is the same problem as a refund that
-fails late), C5.5 (the org timezone), C5.9 (the password / invite flow, the client Technician sweep, FB022's
+Pass 48 (`feature/phase-6-email-receipts`, 2026-12-16, C6.3c) pushed, awaiting merge. **PestFlow emails a
+payment's receipt and a refund's notice.** The session opened with the row's decisions as numbered questions (0
+to 11e, each with a recommendation); the owner answered "Proceed ... with the following refinements" and changed
+four (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of 2026-12-16 for Pass 48"). **When a receipt exists:** cash,
+check and other from the moment they are RECORDED (1b, owner - proof of paying at the time of service, not the
+office's confirmation); card and bank money once the provider says it moved. **By hand:** **Receipt** on the
+payment's row of the location ledger beside Refund, **Send notice** on each refund's line (`SEND_INVOICE`).
+**By itself:** two switches on Settings → Email, off by default (Manage Settings) - a receipt for a payment
+recorded against an invoice, collected at a visit or made by card or bank debit, never for money put straight on
+the account (1d, owner); a notice per completed refund, the provider dashboard's included. **The pay-link page** offers
+"Email me a receipt (optional)", honoured with the switch off too; the address is kept on that message only.
+**What it says:** words only - the payment as it stands when sent, each invoice with its balance; a notice names no
+invoice (5d, owner) and neither carries the memo or the refund's typed reason. **How:** the same `email_messages`
+row, job, port and webhook; an automatic one is written with the money behind a savepoint, once per payment or
+refund, so email trouble never blocks a payment; nobody to write to is a FAILED message on the ledger line.
+**History** is on the payment. **Not built, marked as future work at the owner's word:** the nightly auto-charge
+with its decline notice (new row C6.6 - the nightly run charges nothing today), the bounced-check revert with an
+alert and a customer notice (new row C6.5), a receipt before the technician leaves (new row C6.3f). **Migration:**
+two nullable columns on `email_messages` and an index, additive. No new permission (33), no new env. **Verified**
+on PORT=5001 against a copy (dropped) with the fake providers: `npm run check` clean; boot 1 printed the two
+columns, boot 2 only the serving line with all 62 table counts unchanged; 79 smoke assertions as all four roles; a
+Vite 200 on every touched client module. **Not rendered in a browser** and **no receipt has reached a real
+mailbox.** The owner's test is `DEV_NOTES.md` "Receipts and refund notices by email - Pass 48 (C6.3c)" - **set the
+test redirect first: it was off on 2026-12-16 with a real Resend account connected.** **Restart `npm run
+dev:full` after the merge** - the restart runs the migration. Nine things beyond the numbered decisions are listed
+as B1-B9 under "Shipped in Pass 48" at the end of `PLAN_ROADMAP_V2.md` Part D (B1: the exact rule for which
+payments send one by themselves). No item of `OWNER_FEEDBACK.md` was touched.
+
+Next up: **the owner picks** - no row is scheduled. Open rows: C6.5 (bounced checks and returned payments: a
+revert of its own, an alert, a prompt to notify the customer), C6.6 (the nightly auto-charge and its decline
+notice), C6.3f (the receipt, or the ticket showing the amount paid, before the technician leaves), C6.3d (the email
+leftovers: "Email unsent invoices" for the billing run's invoices, an editable template, a BCC, a report emailed at
+finalization), C6.3e (statements in a batch and the scheduled monthly statement), C6.4 (ACH - its "returned money"
+path is C6.5's), C5.5 (the org timezone), C5.9 (the password / invite flow, the client Technician sweep, FB022's
 home address) and C5.10 (the workflow gates). Also unplaced: FB-012 (collapse "Payments and credits" and
 "Balance by Days Invoiced" on the location's Invoices tab; it has no roadmap row) and the Pass 41 leftovers on
-the C6.2e row (charging from other surfaces, disputes / chargebacks, tap to pay). Four passes are still
-unrendered and untested against their vendor (44 the pay page, 45 the refund dialog, 46 and 47 email) - the
-owner's hands-on findings, when he has them, come first. The handoff prompt at the end of this file assumes
-**Pass 48 = C6.3c, receipts and refund notices**, the recommendation (it finishes what a customer is sent
-about money while the email path is fresh), and says so in its first lines - the owner names another row to
-change it. That session writes the next one.
+the C6.2e row (charging from other surfaces, disputes / chargebacks, tap to pay). Five passes are still
+unrendered by any session (44 the pay page, 45 the refund dialog, 46 to 48 email) - the
+owner's hands-on findings, when there are any, come first. The handoff prompt at the end of this file assumes
+**Pass 49 = C6.5, bounced checks and returned payments**, the recommendation (a receipt now goes out before a
+check clears, so undoing one that bounces is the missing half, and C6.4 needs the same path), and says so in its
+first lines - the owner names another row to change it. That session writes the next one.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
 `PLAN_BILLING_V1_1_EXECUTION.md` — read it when a pass builds on a Phase 1 helper (its "Shipped in
@@ -2566,31 +2595,30 @@ pointer and that prompt.
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner
 pastes it verbatim to start the next session; it is also the last thing in the finishing session's
-final message. Written 2026-12-15, after Pass 47 was pushed as `feature/phase-6-email-statements-reports`.
-Its file:line citations were grepped on the finished Pass 47 tree (after the docs were applied); they
-drift, the names do not - grep the names before trusting a line. Its data figures are the dev database's
-on 2026-12-15 (the second dev machine, before Pass 47's migration ran on it); run the SQL.
-**No row is scheduled after Pass 47.** This prompt assumes the recommendation, C6.3c (receipts and refund
-notices); the owner changes its first line to start another row, and the session then asks for that row's
-decisions the same way.
+final message. Written 2026-12-16, after Pass 48 was pushed as `feature/phase-6-email-receipts`.
+Its file:line citations were grepped on the finished Pass 48 tree; they drift, the names do not - grep the
+names before trusting a line. Its data figures are the dev database's on 2026-12-16 (the second dev machine,
+before Pass 48's migration ran on it); run the SQL.
+**No row is scheduled after Pass 48.** This prompt assumes the recommendation, C6.5 (bounced checks and
+returned payments); the owner changes its first line to start another row, and the session then asks for that
+row's decisions the same way.
 
 ```
-Start Pass 48 — receipts and refund notices by email (C6.3c)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.3c - grep `| C6.3c |`, :457; C6.3 :455 and C6.3b :456 are the rows
-Pass 46 and Pass 47 built, C6.3d :458 the email leftovers, C6.3e :459 statements in a batch / on a schedule,
-C6.4 :460 ACH). I have NOT scheduled this row - it is your recommendation from the end of Pass 47. If I changed
-the line above to another row (C6.3d :458, C6.3e :459, C6.4 ACH :460, C5.5 the org timezone :438, C5.9 the
-password / invite flow, the client Technician sweep and FB022's home address :440, C5.10 the workflow gates
-:441, or FB-012 from OWNER_FEEDBACK.md, which has no row), build THAT one and ask me its decisions the same
-way; decision 0 confirms the row either way. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its
-review process applies at the start and end of the session). CURRENT_FOCUS.md's Pass 47 entry (:2264) and "Next
-up" (:2298), "Shipped in Pass 47" (roadmap, grep "**Shipped in Pass 47**", :5693 - every signature and the list
-B1-B12 I have not answered yet; "Shipped in Pass 46" :5540 is email delivery, "Shipped in Pass 45" :5416
-partial refunds, "Shipped in Pass 44" :5264 the pay link) and Part E's "Owner's decisions of 2026-12-15 for
-Pass 47" (:6078, the end of the roadmap; Pass 46's are at :6035) are the ones that matter.
+Start Pass 49 — bounced checks and returned payments (C6.5)
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.5 - grep `| C6.5 |`, :461; C6.3c :457 is the row Pass 48 built). I have
+NOT scheduled this row - it is your recommendation from the end of Pass 48. If I changed the line above to another
+row (C6.6 the nightly auto-charge with its decline notice :462, C6.3f a receipt before the technician leaves :460,
+C6.3d the email leftovers :458, C6.3e statements in a batch :459, C6.4 ACH :463, C5.5 the org timezone :438, C5.9
+the password / invite flow, the client Technician sweep and FB022's home address :440, C5.10 the workflow gates
+:441, or FB-012 from OWNER_FEEDBACK.md, which has no row), build THAT one and ask me its decisions the same way;
+decision 0 confirms the row either way. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review
+process applies at the start and end of the session). CURRENT_FOCUS.md's Pass 48 entry and "Next up", "Shipped in
+Pass 48" (roadmap, grep "**Shipped in Pass 48**", :5805 - every signature and the list B1-B9 I have not answered
+yet; "Shipped in Pass 45" :5419 is partial refunds, "Shipped in Pass 47" :5696) and Part E's "Owner's decisions of
+2026-12-16 for Pass 48" (:6209, the end of the roadmap) are the ones that matter.
 
-Branch feature/phase-6-email-receipts from origin/main (name it after the row if I picked another). Confirm
-main contains the Pass 47 merge (feature/phase-6-email-statements-reports) before branching.
+Branch feature/phase-6-returned-payments from origin/main (name it after the row if I picked another). Confirm
+main contains the Pass 48 merge (feature/phase-6-email-receipts) before branching.
 
 Rules that matter most to me (unchanged):
 - Build exactly what I ask. Put any extra product decision, hidden option or vendor-setting override to me as a
@@ -2600,182 +2628,125 @@ Rules that matter most to me (unchanged):
 - I control payment methods and Stripe's own customer emails in the Stripe dashboard, and the sender domain at
   Resend. Do not hide, force or re-check a vendor's dashboard setting in code.
 - The invoice modal is crowded - Process card went to the location's Balance card, Pay link and Send to the
-  modal's header, refunds stayed on the ledger panel. Offer a placement off a crowded footer before adding a
-  button to it.
-- Keep the pass to its row. The email leftovers (C6.3d), statements in a batch (C6.3e) and ACH (C6.4) are their
-  own passes.
+  modal's header, refunds and receipts to the ledger panel. Offer a placement off a crowded footer before adding
+  a button to it.
+- Keep the pass to its row. ACH (C6.4), the nightly auto-charge (C6.6) and the technician's receipt (C6.3f) are
+  their own passes.
 
-Open from Pass 47, answer or leave (they are in "Shipped in Pass 47"): B1 - a new column,
-documents.statement_balance_cents, so a statement's email states the balance its PDF printed (a statement
-generated before Pass 47 is emailed without the balance line); B2 - "for your N locations" is the count when the
-message is sent, left out when N is 1; B3 - the greeting is "Hello," with no name; B6 - Send and the "Emailed to
-X" line show only to a Send Invoice holder, and each statement line reads its own messages (one request per
-line); B10 - the three new email_messages columns are foreign keys; B12 - a report's History rows are on the
-ticket only. Still open from Pass 46 ("Shipped in Pass 46"): B1, B2, B3, B4, B7, B9, B12. If my hands-on test
-of Pass 44, 45, 46 or 47 found defects they are in OWNER_FEEDBACK.md - review them first.
+What I said about this row (2026-12-16, answering Pass 48's decision 1b): "Even if the office 'confirms' receipt of
+the check, it could still bounce, which typically take 3-5 business days to discover. ... Bounced checks need a
+revert method, preferably one that creates an alert and prompts for a notification to the customer, which should
+usually include the open invoice, and potentially a pay link (optional?)."
+
+Open from Pass 48, answer or leave ("Shipped in Pass 48"): B1 - which payments send a receipt by themselves (an
+invoice or a visit named, or a card / settled bank debit; money recorded straight on the account does not); B2 - an
+unconfirmed check's receipt says "leaving a balance of $0.00", not "paid in full"; B3 - the address typed on the pay
+page shows in the payment's History; B4 - a refund notice goes to the Bill To address, not to that typed one; B5 -
+the pay page offers the field only while an email provider is connected; B6 - every refund has its own ledger line;
+B8 - a message retried after its payment changed may be refused by the vendor and shows as failed. Still open from
+Pass 47: B1, B2, B3, B6, B10, B12; from Pass 46: B1, B2, B3, B4, B7, B9, B12. If my hands-on test of Passes 44 to
+48 found defects they are in OWNER_FEEDBACK.md - review them first.
 
 Decisions already made (do not ask again):
-- Email goes through the email port (server/integrations/email/, Resend first, the fake under
-  EMAIL_PROVIDER_FAKE_ALLOWED=1 and never in production); the org's account is Settings -> Email; the key is
-  encrypted under PAYMENT_CREDENTIALS_KEY; no vendor id on a screen, an API answer or History.
-- Every message is an email_messages row written QUEUED with one outbox job (port "email", "send_message");
-  a vendor refusal is final, a thrown failure is retried, the fifth attempt fails the message. The body is not
-  stored. The test redirect sends everything to one address. email_messages.kind is INVOICE | STATEMENT |
-  SERVICE_REPORT; a non-invoice message carries customer_id / location_id and writes its History through
-  emailAuditTargetTx.
-- The payer's address is the Bill To rule (billing profile's billing email, else the billed location's primary
-  contact, else the customer's email) - invoices and statements use it; a service report goes to the service
-  location's primary contact. To is editable per message, a CC field, no BCC.
-- An invoice is stamped Sent when the vendor accepts its first message. A statement and a service report are
-  never stamped - the message log is the record.
-- A fixed template per message, plain text and simple HTML, no logo; an optional note above it. A statement
-  email carries nothing payable.
-- SEND_INVOICE emails an invoice, a statement and a service report; MANAGE_SETTINGS owns the Email card.
-- Nothing is emailed without a click today: no batch of statements (C6.3e), nothing at finalization, nothing
-  for the nightly billing run's invoices (C6.3d). The pay-link page shows an on-page receipt with Print and
-  collects no email address (Pass 44, 4e); a refund sends nothing (Pass 45, 8).
+- Payments are append-only; nothing in the ledger is deleted. A void means "recorded in error": it needs a reason,
+  VOID_PAYMENT, and no application left on the payment (release first, each release its own record and reason). A
+  partly refunded payment cannot be voided. A card payment is never voided - it is refunded.
+- A cash / check / other payment posts PENDING and is CONFIRMED by the office; it counts only once confirmed. Its
+  receipt does not wait for that. A receipt already sent is never recalled; a void sends nothing.
+- Invoice rollups are recomputed from the ledger under a lock in the same transaction; no status is hand-set.
+- Email goes through the port, one email_messages row and one outbox job per message; kinds INVOICE | STATEMENT |
+  SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE; the Bill To rule; editable per message; words plus, for an
+  invoice, its stored PDF and an optional new pay link; nothing about a vendor id on a screen or in History.
+- SEND_INVOICE sends, MANAGE_SETTINGS owns Settings -> Email and its two automatic switches.
+- The nightly billing run charges nothing (Pass 42, 3b); the batch charge is confirmed by the office.
 
-Decisions to put to me, with recommendations (C6.3c):
-(1) Which payments get a receipt: a card through Process card, a charge on file from the invoice, the nightly
-    auto-charge, the pay link, and cash / check / other - recorded in the field, confirmed by the office (at
-    which of the two?). A PENDING payment, a FAILED one (a decline notice?), money left unapplied on account.
-(2) Automatic or a button: sent when the payment is captured / confirmed, a setting per organization, or only a
-    "Send receipt" click - and where that click lives (the payment's row on the location ledger panel beside
-    Refund; not the invoice modal).
-(3) Who it goes to: the Bill To rule; for the pay link, whoever paid - the page collects no address today (an
-    optional "email me a receipt" field on the public page? what the public routes then accept and log).
-(4) What a receipt is: words in the body only, or a stored PDF (a new documents kind) attached; what it lists
-    (the amount, the method and last four, the date, each invoice it was applied to and that invoice's balance,
-    what stays on account); the subject and the wording.
-(5) Refund notices: for a refund made in PestFlow, for one made in the Stripe dashboard (the webhook applies it,
-    signed System), for a cash / check refund recorded; automatic or a button; the wording, and whether it
-    names the invoice the refund reopened.
-(6) Stripe's own receipt and refund emails: they are my dashboard setting - say what double mail would look like
-    and what DEV_NOTES should tell me to turn off or leave, and set nothing in code.
-(7) The log's shape: email_messages.kind for a receipt and a notice, what each points at (the payment, the
-    payment_refunds row), and whose History they write on (the payment's rows show on the location).
-(8) Whether a receipt stamps the payment ("receipt sent <date>") or the log alone; where it shows.
-(9) Permission: SEND_INVOICE, the permission that took the payment, or a new one; whether the technician who
-    took a field payment may send its receipt.
-(10) What happens after: a payment voided or refunded once its receipt went out; a receipt re-sent.
-(11) An automatic receipt is the first message nobody clicked - say how it is signed, what happens with no
-    address or no provider (skipped silently, listed somewhere?), and whether the test redirect covers it.
+Decisions to put to me, with recommendations (C6.5):
+(1) What a returned payment IS: a new payment status (RETURNED) beside VOIDED and REFUNDED, or a void with a kind.
+    Which payments: a confirmed check only; a pending check; "other"; cash (a counterfeit?); and whether the same
+    path is shaped for the bank debit of C6.4 now or left to it.
+(2) What the action does to the money: release every application and reopen the invoice(s) in one step (a void
+    makes the office release first); a payment already partly refunded; a payment applied to several invoices.
+(3) Where the action is (the payment's row on the location ledger panel, the Payments screen, both), its words, its
+    reason (a fixed list - insufficient funds, closed account, stop payment - or free text), its date.
+(4) The returned-check fee: none, an offered amount, or a setting; a fee adjustment / invoice of its own exists
+    (AddFeeAdjustmentDialog) - say what it can and cannot do, and whether the service price may ever change (no).
+(5) The alert: what it is (a row of its own, or derived from the payment until someone dismisses it), where it shows
+    (the Payments screen, the customer's header, both), who clears it and what clears it by itself (the invoice paid).
+(6) The customer notice: a prompt after the action, never automatic?; a new message kind or the invoice email with a
+    different template; the invoice's PDF attached by default; the pay link as a box (checked or not); the wording;
+    to whom; what happens with no address.
+(7) Permission: VOID_PAYMENT, CONFIRM_PAYMENT, or a new one; whether support may do it.
+(8) The reports: the collections report and the Payments tiles for the day it was received and the day it came back;
+    the statement's line for it; aging of the reopened invoice (its original date?).
+(9) History: the payment's row, each invoice's row, how it is signed.
+(10) A receipt still queued, or sent, for a payment that came back; a second return of a re-deposited check.
 
-Ground truth (Pass 47's tree; grep the names):
-- The email path to reuse: server/storage.ts resolveInvoiceEmailRecipientTx :16684 (the Bill To rule),
-  sendInvoiceEmail :16827, enqueueBatchEmail :16868, listEmailMessages :16948, emailAboutLabels :16974,
-  resolveStatementEmailRecipientTx :17022, resolveServiceReportEmailRecipientTx :17037,
-  getStatementEmailOptions :17079, getServiceReportEmailOptions :17099, enqueueDocumentEmail :17149 (the row +
-  the job for a non-invoice message, the request key), sendStatementEmail :17213, sendServiceReportEmail :17233,
-  emailAuditTargetTx :17258 (which entity a message's History is on - a new kind adds a case),
-  prepareDocumentEmail :17301 (subject, body and attachment per kind - a new kind adds a case),
-  failEmailMessage :17356, runSendEmailJob :17387, handleEmailProviderWebhook :17545; shared/email.ts
-  EMAIL_MESSAGE_KINDS :67, EMAIL_MESSAGE_STATUSES :76, EMAIL_ERROR_CODES :113, EmailMessageInfo :205,
-  DocumentEmailOptions :266, buildInvoiceEmail :392, plainEmail :438 (the paragraph template the statement and
-  report emails use), buildStatementEmail :480, buildServiceReportEmail :514; server/jobs/outbox-worker.ts
-  OUTBOX_MAX_ATTEMPTS :30, the email handler :57; server/integrations/email/.
-- Where money arrives and leaves: server/storage.ts recordPayment :13871, confirmPayment :14269,
-  confirmPayments :14338, refundPayment :14722, chargeInvoiceWithStoredCard :15052,
-  handlePaymentProviderWebhook :15280 (a dashboard refund, a late capture), completeProcessCardPayment :15742,
-  completePayLinkPayment :16167, runChargeInvoiceJob :16468 (the nightly auto-charge - no user);
-  createInvoicePayLink :15857.
-- Routes: server/routes.ts POST /webhooks/payments/:providerAccountId :1597, POST
-  /webhooks/email/:providerAccountId :1622, GET /api/email-provider :1653, GET /api/email-messages :1681, POST
-  /api/invoices/:id/email :3832, GET /api/statements/:id/email-options :3863, POST /api/statements/:id/email
-  :3869, GET /api/service-records/:id/report-email-options :3882, POST /api/service-records/:id/report-email
-  :3888, POST /api/invoices/:id/charge :4106, POST /api/payments :4302, POST /api/payments/:id/confirm :4322,
-  POST /api/payments/:id/void :4357, GET /api/payments/:id/refund-options :4373, POST /api/payments/:id/refund
-  :4392; the public pay routes are /public/pay/<token> (+ /document, /intent, /complete) - grep "/public/pay".
-- Schema: shared/schema.ts payments :1215 (refundedCents; no receipt column), paymentRefunds :1327,
-  accessTokens :1398, paymentApplications :1420, documents :1548 (kind INVOICE | STATEMENT | SERVICE_REPORT;
-  statementBalanceCents), outboxEvents :1723, emailMessages :1791 (kind, invoiceId, documentId,
-  serviceRecordId, customerId, locationId - all nullable), emailProviderMessages :1838.
-- Client: components/document-send-control.tsx DocumentEmailSentLine :79 and DocumentSendControl :93 (the Send
-  dialog for a non-invoice message - target is a union, a receipt would be a third member),
-  components/invoice-send-control.tsx EmailMessageLine :45 and InvoiceSendControl :71,
-  components/location-ledger-panel.tsx (the payment rows and Refund), pages/pay-invoice.tsx (the on-page
-  receipt, grep "receipt" :289), components/email-provider-settings-card.tsx :148 ("Receipts and refund
-  notices are not emailed yet" - this string must change with the pass).
-- Canon: CANONICAL_DOMAIN_RULES_V1.md "the pay link" :1678, "emailing an invoice" :1701 (its first bullet says
-  receipts and refund notices are not emailed, :1704-1705), "emailing a statement or a service report" :1732,
-  §17 AuditLog :2058. History: shared/audit.ts "payment_recorded" :228, "payment_refunded" :232,
-  "invoice_emailed" :252, "statement_emailed" :265 - a receipt has no audit action yet.
-- Permissions: shared/permissions.ts SEND_INVOICE :64, APPLY_PAYMENT :108, CONFIRM_PAYMENT :110,
-  REFUND_PAYMENT :115, TAKE_PAYMENT_FIELD and CHARGE_CARD (grep) - 33 permissions; the built-ins hold 5 / 17 /
-  32 / 33; a later-added permission is granted to the seeded built-ins ONCE - add it to SEEDED_PROFILE_GRANTS
-  (server/role-profile-bootstrap.ts :21).
-- DB (run the SQL; figures of 2026-12-15, before my restart on Pass 47): 62 public tables; documents 44;
-  invoices 101; payments 60 (CARD 18 CAPTURED and 1 REFUNDED, CHECK 21 CONFIRMED and 1 VOIDED, CASH 14
-  CONFIRMED, OTHER 5 CONFIRMED); payment_refunds 2; email_messages 0 and no email_provider_accounts row - no
-  message has ever been sent on this database; no billing_profiles row with a billing_email. Pass 47's four
-  columns (documents.statement_balance_cents, email_messages.service_record_id / customer_id / location_id)
-  appear when its server first boots. The customers' addresses look real (goldengatefoods.com ...): keep the
-  test redirect on.
+Ground truth (Pass 48's tree; grep the names):
+- server/storage.ts: recomputeInvoiceRollupTx :13787, recordPayment (grep), applyPaymentTx :14031, applyPayment
+  :14117, releasePaymentApplication (just above :14150), confirmPayment :14297, confirmPayments :14366, voidPayment
+  :14402 (every refusal a return must decide about is in it), completeRefundTx :14693 (releases, refunds and applies
+  back in one transaction - the nearest model), listPayments :13552, queueAutomaticPaymentEmailTx :17388,
+  preparePaymentEmail :17547 (fails a queued receipt whose payment no longer has one), emailAuditTargetTx :17605,
+  sendInvoiceEmail :16883.
+- shared/payments.ts: PAYMENT_STATUSES :37, paymentHoldsValue :42, paymentCountsAsPaid :49, describeReceiptBlock
+  (a new status needs a line in each). Every rollup, aging figure and statement reads the two predicates.
+- server/routes.ts: POST /api/payments/:id/confirm :4388, /void :4423, /refund :4458, POST
+  /api/payment-applications/release :4483, POST /api/payments/:id/receipt-email :3935.
+- shared/schema.ts: payments :1215, paymentRefunds :1327, paymentApplications :1420, emailMessages :1791. There is no
+  alert or notification table; canon §6 Flag and §7 Hold describe entities - check what is built before proposing one.
+- Client: components/location-ledger-panel.tsx (the payment rows: Receipt, Refund, Void; AddFeeAdjustmentDialog),
+  components/document-send-control.tsx, the Payments screen (grep "/api/payments/collections").
+- Canon: CANONICAL_DOMAIN_RULES_V1.md §13 (the ledger rules, "payment receipts and refund notices"), §14, §17.
+- Permissions: shared/permissions.ts APPLY_PAYMENT :108, VOID_PAYMENT :114, REFUND_PAYMENT :115 - 33 permissions; a
+  later-added one is granted to the seeded built-ins ONCE through SEEDED_PROFILE_GRANTS
+  (server/role-profile-bootstrap.ts).
+- DB (run the SQL; 2026-12-16, before my restart on Pass 48): 62 public tables; payments CARD 18 CAPTURED and 1
+  REFUNDED, CHECK 21 CONFIRMED and 1 VOIDED, CASH 14 CONFIRMED, OTHER 5 CONFIRMED; email_messages 2 (an invoice and a
+  statement, both SENT through my real Resend account); **the test redirect was OFF** and the customers' addresses
+  look real (goldengatefoods.com ...) - never send from my database, and make the Resend row inactive on the copy
+  BEFORE booting on it. Pass 48's two columns (email_messages.payment_id / payment_refund_id) appear when its server
+  first boots.
 - An older finding, not fixed: an invoice that is PAID with no application behind it (INV-002 and INV-000015 at
-  location 687b485c, $470.00 together) is paid on the ledger and owed on a statement - and a statement email
-  now states that balance.
-- Docs versus code, left as found: server/seed.ts :67-70 ("Recurring auto-charge to a saved card.", "Emailed
-  invoice, due within 30 days." :69 - template descriptions; no template emails anything); V1 §1.4 lists
-  payments.accountId / serviceRecordId / providerPaymentId. Fix what your pass touches; list the rest.
-- What I have NOT confirmed yet when you read this, unless I say otherwise: Pass 47 was never rendered in a
-  browser (the Send control beside a statement and a service report, its dialog, the statement line's "Emailed
-  to X", the Email card's list) and no message ever reached a real mailbox - the Resend adapter (the request,
-  the error mapping, the webhook's signature check) was written from Resend's documentation and never run
-  against Resend; its "ticket rewritten, report sent again" case was driven by SQL on the copy, not through a
-  reopen and an edit. The same still stands for Pass 46 (the invoice's Send dialog, the Email card, "Email
-  all", the finalize prompt, the Billing Email field), Pass 45 (the Refund dialog, a real partial refund) and
-  Pass 44 (the public pay page, the configuration ids on a real intent).
+  location 687b485c) is paid on the ledger and owed on a statement.
+- Docs versus code, left as found: server/seed.ts :67-70 (template descriptions); V1 §1.4 lists payments.accountId /
+  serviceRecordId / providerPaymentId. Fix what your pass touches; list the rest.
+- What no session has seen: Passes 44 to 48 were never rendered in a browser by a session, and no receipt or refund
+  notice has reached a real mailbox.
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
-only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 47's kit is in its
-session's scratchpad on this machine - find it by searching for smoke47.ps1 under
-C:\Users\solar\AppData\Local\Temp\claude: boot.ps1 (-Name bootN [-BaseUrl http://localhost:5001] - without
--BaseUrl the boot has no APP_BASE_URL; DATABASE_URL rewritten to pestflow_verify, PORT=5001,
-PAYMENT_PROVIDER_FAKE_ALLOWED=1, EMAIL_PROVIDER_FAKE_ALLOWED=1, EMAIL_FAKE_OUTBOX_DIR=<scratchpad>\outbox; run
-it with run_in_background and wait for the notification - a foreground call piped into anything hangs on the
-detached server's handles; re-point the $S line of boot.ps1, stop.ps1, counts.ps1 and the smoke at the new
-scratchpad), stop.ps1 (-Name bootN is REQUIRED - it walks the 5001 tree to that boot's saved root and refuses
-the 5000 owner's tree; never start the next boot in the same step as a stop), counts.ps1 (every public
-table's count by name - diff two snapshots with Compare-Object), smoke47.ps1 (helpers: Check, Login / Api per
-role with a WebRequestSession, Send - one request, the error stream rewound -, Sql, Hook - a signed webhook
-delivery to the fake EMAIL provider -, Audits / Msgs / Jobs - the three counts a "wrote nothing" check
-compares -, WaitMsg - poll a message's state -, VendorId / Outbox - the JSON file the fake wrote for a message:
-from, to, cc, subject, text, html, each attachment's name, size and SHA-256 -, PdfSha - the SHA-256 of a
-document route's bytes -, Money, LongDay; never send a Connection header, PowerShell 5.1 refuses it; the
-payment fixtures - a fake card charge, a refund - are in Pass 45's smoke45.ps1, search for it the same way),
-lines.ps1 (prints the line of each name this prompt cites - re-run it after the docs are applied), range.cjs,
-docs.cjs, feedback.cjs (the Edit tool also works on the CRLF docs and sources, multi-line included). The copy
-recipe: docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U pestflow -d
-postgres -q -c 'CREATE DATABASE pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q -v
-ON_ERROR_STOP=1 -f /tmp/verify.sql"; DROP DATABASE and rm the file at the end; re-create the copy from the file
-between smoke runs rather than re-running on a used one. Traps met so far: PowerShell variables are
-case-insensitive - $m1 and $M1 are ONE variable; audit_logs' columns are before_json / after_json / user_id /
-actor_label; the copy carries my Stripe provider row beside the fake one - the smoke makes every payment
-provider row inactive on the copy before connecting the fake; a new column on a table that an EARLIER bootstrap
-selects whole must be added by the bootstrap that owns the table; adding a column to a pgTable breaks every
-hand-built literal of its row type at typecheck (the draft-preview Document in getOrCreateInvoiceDocument); the
-fake providers' state lives in one process's memory - a restart forgets it; a job that failed waits 30 seconds
-before its retry - a smoke sets outbox_events.available_at = now() (and attempts = 4 to reach the last attempt)
-instead of waiting; a fake send's outcome is the first recipient's mailbox name (refuse / throw / flaky); every
-ticket on the dev database is FINALIZED - a smoke that needs a rewritten ticket reopens one through the routes
-or says plainly that it used SQL; a stored SERVICE_REPORT document row is deleted when its ticket is rewritten -
-never point a foreign key at it; the public routes' rate limits are per process and per forwarded address; an
-invoice created inside a "wrote nothing" check writes an audit row - make fixtures before taking the count. My
-own `npm run dev:full` holds port 5000 when it is running - never stop it.
+only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 48's kit is in its
+session's scratchpad on this machine - find it by searching for smoke48.ps1 under
+C:\Users\solar\AppData\Local\Temp\claude: boot.ps1 (-Name bootN [-BaseUrl http://localhost:5001]; DATABASE_URL
+rewritten to pestflow_verify, PORT=5001, both fake providers allowed, EMAIL_FAKE_OUTBOX_DIR=<scratchpad>\outbox; run
+it with run_in_background - a foreground call hangs on the detached server's handles), stop.ps1 (-Name bootN is
+REQUIRED; it refuses the 5000 owner's tree; never start the next boot in the same step as a stop), counts.ps1 (every
+public table's count by name - diff with Compare-Object), smoke48.ps1 (helpers: Check, Login / Api per role, Pub - a
+public pay request from its own forwarded address -, Sql, Hook <email|payments> - a signed webhook delivery -, MsgOf /
+CountOf - a payment's messages -, WaitMsg, VendorId / Outbox - the JSON the fake email provider wrote -, NewInvoice,
+Pay, Token; never send a Connection header, PowerShell 5.1 refuses it), patch.cjs (a spec of === FILE / OLD / NEW /
+END, all or nothing, keeps CRLF - code and docs), docs.cjs. Re-point the $S line of each .ps1 at the new scratchpad.
+The copy recipe: docker exec pestflow-db sh -c "pg_dump -U pestflow -d pestflow -f /tmp/verify.sql && psql -U
+pestflow -d postgres -q -c 'CREATE DATABASE pestflow_verify OWNER pestflow' && psql -U pestflow -d pestflow_verify -q
+-v ON_ERROR_STOP=1 -f /tmp/verify.sql"; then at once UPDATE email_provider_accounts SET status='inactive',
+api_key_encrypted=NULL and UPDATE payment_provider_accounts SET status='inactive'; DROP DATABASE and rm the file at
+the end; re-create the copy between smoke runs. Traps met so far: PowerShell variables are case-insensitive;
+audit_logs' columns are before_json / after_json / user_id / actor_label; a new column on a table that an EARLIER
+bootstrap selects whole must be added by the bootstrap that owns the table; the fakes' state lives in one process; a
+failed job waits 30 seconds - set outbox_events.available_at = now() instead of waiting; a fake send's outcome is the
+first recipient's mailbox name (refuse / throw / flaky); a fake charge's is the amount's last two digits (05
+declined, 55 3-D Secure, 77 pending, 33 never attempted, 99 fails); every ticket on the dev database is FINALIZED;
+make fixtures before a "wrote nothing" count. My own `npm run dev:full` holds port 5000 when it is running - never
+stop it.
 
-Verify as every pass: npm run check; double boot on the copy (boot 1 prints each new column / table / grant,
-boot 2 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all
-four roles through the fake email and fake payment providers (a receipt for each kind of payment we settle,
-with the figures the ledger shows; a refund notice for a PestFlow refund and for a dashboard one; the recipient
-rule we settle and one with no address; a vendor refusal, a retry, the bounce webhook, the test redirect; an
-automatic message, if we settle one, sent exactly once across a retry and a webhook redelivery; the invoice,
-statement and report paths unchanged; no vendor id or key in any answer, audit row or log; never commit a key);
-a Vite 200 on every touched client module; state plainly what was not rendered and what never reached a real
-mailbox. Docs to carry: the C6.3c row (as built, decision by decision), a "Shipped in Pass 48" record, Part E
-(my answers under their numbers), the canon sections the pass touches (§13 the two emailing rules and the pay
-link, §14 payments, §17 AuditLog), PLAN_BILLING_V1_1.md, PROJECT_MAP.md, DEV_NOTES.md (the "Email (Resend)
-locally" section and Stripe's own receipt setting), OWNER_FEEDBACK.md, CURRENT_FOCUS's Pass 48 entry and "Next
-up".
+Verify as every pass: npm run check; double boot on the copy (boot 1 prints each new column / table / grant, boot 2
+only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all four roles
+(a returned check applied to one invoice and to several, one never applied, one partly refunded, one pending; the
+invoices reopened to the cent; the reports and a statement before and after; the alert raised and cleared; the
+customer notice through the fake email provider; the refusals; receipts and refunds unchanged; no vendor id or key in
+any answer, audit row or log; never commit a key); a Vite 200 on every touched client module; state plainly what was
+not rendered. Docs to carry: the C6.5 row (as built, decision by decision), a "Shipped in Pass 49" record, Part E (my
+answers under their numbers), the canon sections the pass touches (§13, §14, §17), PLAN_BILLING_V1_1.md,
+PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md, CURRENT_FOCUS's Pass 49 entry and "Next up".
 
 Working agreement as always: one pass, one branch, update CURRENT_FOCUS and the roadmap's pass table at the end,
 replace the handoff prompt at the end of CURRENT_FOCUS.md with the one for the next pass, push, open the PR and
