@@ -160,7 +160,7 @@ import { loadPermissionRegistry } from "./role-profile-bootstrap";
 import { CONTACT_ERROR_CODES, CONTACT_PRIMARY_REQUIRED_MESSAGE, type ContactErrorCode } from "@shared/contacts";
 import { PLACEHOLDER_LOCATION_NAME, PLACEHOLDER_LOCATION_NOTE } from "./account-bootstrap";
 import { createHash } from "crypto";
-import type { InvoiceDocumentBranding, InvoiceDocumentContext, ServiceReportDocumentContext, ServiceReportMaterialLine, StatementDocumentContext, StatementDocumentParty } from "./documents/types";
+import type { InvoiceDocumentBranding, InvoiceDocumentContext, RenderedInvoiceDocument, ServiceReportDocumentContext, ServiceReportMaterialLine, StatementDocumentContext, StatementDocumentParty } from "./documents/types";
 import { renderInvoicePdf } from "./documents/invoice-pdf";
 import { renderStatementPdf } from "./documents/statement-pdf";
 import { renderServiceReportPdf } from "./documents/service-report-pdf";
@@ -447,7 +447,7 @@ import {
   type ChargeInvoiceJobResult,
 } from "@shared/auto-charge";
 import { outboxEvents } from "@shared/schema";
-import { emailMessages, emailProviderAccounts, emailProviderMessages, type EmailMessageRow, type EmailProviderAccount } from "@shared/schema";
+import { emailMessageDocuments, emailMessages, emailProviderAccounts, emailProviderMessages, type EmailMessageRow, type EmailProviderAccount } from "@shared/schema";
 import {
   BATCH_EMAIL_MAX_INVOICES,
   EMAIL_ERROR_CODES,
@@ -488,6 +488,8 @@ import {
   type BatchEmailProgress,
   type BatchEmailSkipped,
   type EmailMessageInfo,
+  type EmailMessageCopy,
+  emailMessageLeft,
   type EmailMessageStatus,
   type EmailProviderAccountInput,
   type EmailProviderAccountSummary,
@@ -2136,7 +2138,7 @@ export interface IStorage {
   createInvoicePayLink(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkCreated>;
   revokeInvoicePayLinks(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkRevoked>;
   getPublicPayView(tokenHash: string): Promise<PublicPayView | undefined>;
-  getPublicPayDocument(tokenHash: string): Promise<{ document: Document; invoiceNumber: string } | undefined>;
+  getPublicPayDocument(tokenHash: string): Promise<{ rendered: RenderedInvoiceDocument; invoiceNumber: string } | undefined>;
   createPayLinkIntent(tokenHash: string, input: PublicPayIntentInput): Promise<PublicPaySession>;
   completePayLinkPayment(tokenHash: string, input: PublicPayCompleteInput): Promise<PublicPayResult>;
   // Pass 42 (C6.2b): the batch card charge - the candidates, the confirmation
@@ -2307,7 +2309,7 @@ export interface IStorage {
   setInvoiceOnFinalizeMode(mode: InvoiceOnFinalizeMode, actor?: AuditActor | null): Promise<AppSetting>;
   // Pass 22 (C3.5; B11): "Attach service report to visit invoices" - one
   // boolean app_settings row (shared/service-report.ts), default off, read
-  // by getInvoiceDocumentContext when an invoice PDF is first rendered.
+  // by getInvoiceDocumentContext at every render of an invoice PDF (Pass 50).
   getAttachServiceReportToInvoices(): Promise<boolean>;
   setAttachServiceReportToInvoices(enabled: boolean, actor?: AuditActor | null): Promise<AppSetting>;
   // Pass 31 (C4.5): Settings -> Dispatch Board - the view interval, the snap
@@ -2454,7 +2456,12 @@ export interface IStorage {
   getInitialChargeDueForAppointment(appointmentId: string): Promise<InitialChargeDue | null | undefined>;
 
   getInvoiceDocumentContext(invoiceId: string): Promise<InvoiceDocumentContext | undefined>;
-  getOrCreateInvoiceDocument(invoiceId: string): Promise<Document | undefined>;
+  // Pass 50 (C6.3h): the invoice PDF is rendered at every request and stored
+  // nowhere; a copy is kept only for what goes to a customer, once per
+  // invoice and checksum, and read back by its id.
+  renderInvoiceDocument(invoiceId: string): Promise<RenderedInvoiceDocument | undefined>;
+  keepInvoiceDocumentCopy(invoiceId: string): Promise<Document | undefined>;
+  getInvoiceDocumentCopy(invoiceId: string, documentId: string): Promise<Document | undefined>;
   getDocument(id: string): Promise<Document | undefined>;
 
   // Service report (PLAN_ROADMAP_V2.md C3.5, Pass 22; canon §12). The invoice
@@ -12081,11 +12088,11 @@ export class DatabaseStorage implements IStorage {
 
   // The MANUAL Sent stamp - "Mark as sent without emailing" since Pass 46
   // (C6.3), for an invoice delivered on paper or by hand; an email stamps
-  // the invoice itself when the vendor accepts it (runSendEmailJob). It pins
-  // the document: the stored PDF is created here if no request has rendered
-  // it yet, so "what you sent is what you can always re-produce"
-  // (PLAN_BILLING_V1.md §1.7) holds from the moment the invoice is marked
-  // sent. Already sent (sentAt set) stays as it was; the stamp is never
+  // the invoice itself when the vendor accepts it (runSendEmailJob). Since
+  // Pass 50 (C6.3h, decision 4a) it keeps a copy of the PDF as it stands at
+  // the stamp - the office's statement that this went to the customer on
+  // paper - by the keep-once rule, and names it on the History row.
+  // Already sent (sentAt set) stays as it was; the stamp is never
   // moved. Pass 46: a stamp that lands writes `invoice_marked_sent` on the
   // invoice's History (before it, the stamp left no trace).
   async batchSendInvoices(invoiceIds: string[], actor?: AuditActor | null): Promise<Invoice[]> {
@@ -12099,8 +12106,9 @@ export class DatabaseStorage implements IStorage {
       }
 
       // Before the stamp, so a render failure leaves the invoice unsent
-      // rather than sent with nothing to reproduce.
-      await this.getOrCreateInvoiceDocument(invoice.id);
+      // rather than sent with nothing to reproduce. An invoice already
+      // stamped keeps no second copy.
+      const copy = invoice.sentAt ? undefined : await this.keepInvoiceDocumentCopy(invoice.id);
 
       const updated = await db.transaction(async (tx) => {
         const locked = await this.lockInvoiceTx(tx, id);
@@ -12120,7 +12128,7 @@ export class DatabaseStorage implements IStorage {
           entityId: id,
           action: "invoice_marked_sent",
           actor,
-          after: { invoiceNumber: stamped.invoiceNumber, sentAt: stamped.sentAt },
+          after: { invoiceNumber: stamped.invoiceNumber, sentAt: stamped.sentAt, documentId: copy?.id ?? null },
         });
         return stamped;
       });
@@ -16353,10 +16361,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Each call mints a NEW link (decision 1b): the token cannot be shown
-  // again, and a link already sent must keep working. The stored PDF is
-  // pinned first (decision 1d - what the customer opens from the page is
-  // what the office saw when it handed the link out); the invoice is NOT
-  // stamped Sent.
+  // again, and a link already sent must keep working. Nothing is rendered
+  // or stored here since Pass 50 (C6.3h, decision 4b): the page behind the
+  // link shows the invoice as it stands, and an email that carries the link
+  // keeps its own copy. The invoice is NOT stamped Sent.
   async createInvoicePayLink(invoiceId: string, actor?: AuditActor | null): Promise<InvoicePayLinkCreated> {
     const [found] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
     if (!found) {
@@ -16369,7 +16377,6 @@ export class DatabaseStorage implements IStorage {
       }
       throw new PaymentChargeError(409, early.code, early.message);
     }
-    await this.getOrCreateInvoiceDocument(found.id);
     const baseUrl = getAppBaseUrl()!;
     const { token, tokenHash } = mintPayLinkToken();
     const expiresAt = new Date(Date.now() + PAY_LINK_TTL_DAYS * 24 * 60 * 60 * 1000);
@@ -16519,14 +16526,14 @@ export class DatabaseStorage implements IStorage {
     return this.buildPublicPayView(live.link, live.invoice);
   }
 
-  /** The stored invoice PDF behind the same token (decision 2c). */
-  async getPublicPayDocument(tokenHash: string): Promise<{ document: Document; invoiceNumber: string } | undefined> {
+  /** The invoice PDF behind the same token (decision 2c) - rendered for the request and not stored (Pass 50, decision 3). */
+  async getPublicPayDocument(tokenHash: string): Promise<{ rendered: RenderedInvoiceDocument; invoiceNumber: string } | undefined> {
     const live = await this.readLivePayLinkTx(db, tokenHash);
     if (!live) {
       return undefined;
     }
-    const document = await this.getOrCreateInvoiceDocument(live.invoice.id);
-    return document ? { document, invoiceNumber: live.invoice.invoiceNumber } : undefined;
+    const rendered = await this.renderInvoiceDocument(live.invoice.id);
+    return rendered ? { rendered, invoiceNumber: live.invoice.invoiceNumber } : undefined;
   }
 
   // The intent, created only when Pay is clicked. Nothing is written here
@@ -17270,7 +17277,32 @@ export class DatabaseStorage implements IStorage {
       createdAt: row.createdAt,
       sentAt: row.sentAt,
       statusAt: row.statusAt,
+      // Pass 50: an invoice's message that left names the kept copy it
+      // carried; a returned payment's notice gets its copies from
+      // fillEmailMessageCopies (several, through email_message_documents).
+      copies:
+        row.kind === "INVOICE" && row.documentId && row.invoiceId && emailMessageLeft(row.status)
+          ? [{ documentId: row.documentId, invoiceId: row.invoiceId, invoiceNumber: invoiceNumber ?? "" }]
+          : [],
     };
+  }
+
+  /** Pass 50: the kept invoice copies a returned payment's notice carried, for the ones that left. */
+  private async fillEmailMessageCopies(infos: EmailMessageInfo[]): Promise<EmailMessageInfo[]> {
+    const ids = infos.filter((info) => info.kind === "PAYMENT_RETURN_NOTICE" && emailMessageLeft(info.status)).map((info) => info.id);
+    if (!ids.length) return infos;
+    const rows = await db
+      .select({ messageId: emailMessageDocuments.messageId, documentId: documents.id, invoiceId: invoices.id, invoiceNumber: invoices.invoiceNumber })
+      .from(emailMessageDocuments)
+      .innerJoin(documents, eq(documents.id, emailMessageDocuments.documentId))
+      .innerJoin(invoices, eq(invoices.id, documents.invoiceId))
+      .where(and(eq(emailMessageDocuments.orgId, this.orgId), inArray(emailMessageDocuments.messageId, ids)))
+      .orderBy(asc(invoices.invoiceNumber));
+    return infos.map((info) =>
+      ids.includes(info.id)
+        ? { ...info, copies: rows.filter((row) => row.messageId === info.id).map((row): EmailMessageCopy => ({ documentId: row.documentId, invoiceId: row.invoiceId, invoiceNumber: row.invoiceNumber })) }
+        : info,
+    );
   }
 
   private describeInvoiceEmailBlock(invoice: Invoice, account: EmailProviderAccount | undefined): string | null {
@@ -17294,7 +17326,20 @@ export class DatabaseStorage implements IStorage {
       .from(emailMessages)
       .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.invoiceId, invoice.id)))
       .orderBy(desc(emailMessages.createdAt));
+    // Pass 50 (decision 5): the manual stamp and the copy kept with it, read
+    // from the invoice's History - the stamp's only record.
+    const [stamp] = await db
+      .select({ createdAt: auditLogs.createdAt, actorLabel: auditLogs.actorLabel, afterJson: auditLogs.afterJson })
+      .from(auditLogs)
+      .where(and(eq(auditLogs.orgId, this.orgId), eq(auditLogs.entityType, "invoice"), eq(auditLogs.entityId, invoice.id), eq(auditLogs.action, "invoice_marked_sent")))
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(1);
+    const stampDocumentId = (stamp?.afterJson as { documentId?: string | null } | null)?.documentId ?? null;
+    const stampCopy = stampDocumentId ? await this.getInvoiceDocumentCopy(invoice.id, stampDocumentId) : undefined;
     return {
+      markedSent: stamp
+        ? { at: stamp.createdAt, byLabel: stamp.actorLabel, copy: stampCopy ? { documentId: stampCopy.id, invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber } : null }
+        : null,
       invoiceId: invoice.id,
       invoiceNumber: invoice.invoiceNumber,
       sentAt: invoice.sentAt,
@@ -17490,7 +17535,7 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(emailMessages.createdAt))
       .limit(limit);
     const about = await this.emailAboutLabels(rows.map((row) => row.message));
-    return rows.map(({ message, invoiceNumber }) => this.describeEmailMessage(message, invoiceNumber, about.get(message.id) ?? invoiceNumber));
+    return this.fillEmailMessageCopies(rows.map(({ message, invoiceNumber }) => this.describeEmailMessage(message, invoiceNumber, about.get(message.id) ?? invoiceNumber)));
   }
 
   // ---------------------------------------------------------------------------
@@ -17622,7 +17667,7 @@ export class DatabaseStorage implements IStorage {
 
   private async describeDocumentEmailMessages(rows: EmailMessageRow[]): Promise<EmailMessageInfo[]> {
     const about = await this.emailAboutLabels(rows);
-    return rows.map((row) => this.describeEmailMessage(row, null, about.get(row.id) ?? null));
+    return this.fillEmailMessageCopies(rows.map((row) => this.describeEmailMessage(row, null, about.get(row.id) ?? null)));
   }
 
   async getStatementEmailOptions(statementId: string): Promise<DocumentEmailOptions | undefined> {
@@ -18083,10 +18128,11 @@ export class DatabaseStorage implements IStorage {
     );
   }
 
-  // The notice as it leaves. The PDFs are rendered from the invoices as they
-  // NOW stand and not stored: an invoice's stored document is pinned when it
-  // is first made, and one made while the check counted still says "Balance
-  // Due $0.00". The pay links are minted once per message and kept encrypted
+  // The notice as it leaves. The PDFs are the invoices as they NOW stand,
+  // each kept by the keep-once rule and tied to the message through
+  // email_message_documents (Pass 50, C6.3h, decision 6 - it replaces Pass
+  // 49's B8, "made fresh and not kept"); a retry attaches the copies the
+  // first attempt kept. The pay links are minted once per message and kept encrypted
   // on the row until it is sent, like an invoice message's one link, so a
   // retry sends the same body; one that cannot be made is left out.
   private async prepareReturnNoticeEmail(
@@ -18121,12 +18167,25 @@ export class DatabaseStorage implements IStorage {
     }
     const attachments: EmailAttachmentFile[] = [];
     if (message.includeAttachments) {
-      for (const invoice of open) {
-        const context = await this.getInvoiceDocumentContext(invoice.invoiceId);
-        if (!context) {
-          return { failure: `The PDF of invoice ${invoice.invoiceNumber} could not be produced.` };
+      const carried = await db
+        .select({ document: documents, invoiceNumber: invoices.invoiceNumber })
+        .from(emailMessageDocuments)
+        .innerJoin(documents, eq(documents.id, emailMessageDocuments.documentId))
+        .innerJoin(invoices, eq(invoices.id, documents.invoiceId))
+        .where(and(eq(emailMessageDocuments.orgId, this.orgId), eq(emailMessageDocuments.messageId, message.id)))
+        .orderBy(asc(invoices.invoiceNumber));
+      if (!carried.length) {
+        for (const invoice of open) {
+          const document = await this.keepInvoiceDocumentCopy(invoice.invoiceId);
+          if (!document) {
+            return { failure: `The PDF of invoice ${invoice.invoiceNumber} could not be produced.` };
+          }
+          await db.insert(emailMessageDocuments).values({ orgId: this.orgId, messageId: message.id, documentId: document.id }).onConflictDoNothing();
+          carried.push({ document, invoiceNumber: invoice.invoiceNumber });
         }
-        attachments.push({ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: (await renderInvoicePdf(context)).toString("base64"), contentType: "application/pdf" });
+      }
+      for (const copy of carried) {
+        attachments.push({ filename: `invoice-${copy.invoiceNumber}.pdf`, contentBase64: copy.document.contentBase64, contentType: copy.document.mimeType });
       }
     }
     return {
@@ -18413,7 +18472,20 @@ export class DatabaseStorage implements IStorage {
         ({ built, attachments, remitToEmail } = prepared);
         payLinkIncluded = prepared.payLinkIncluded ?? false;
       } else {
-      const document = await this.getOrCreateInvoiceDocument(invoice.id);
+      // Pass 50 (C6.3h): the PDF as it stands now, kept once per checksum -
+      // eight reminders of an unchanged invoice point at one copy. The copy
+      // is named on the message before the vendor is asked, so a retry
+      // attaches the same bytes.
+      let document = message.documentId ? await this.getInvoiceDocumentCopy(invoice.id, message.documentId) : undefined;
+      if (!document) {
+        document = await this.keepInvoiceDocumentCopy(invoice.id);
+        if (document) {
+          await db
+            .update(emailMessages)
+            .set({ documentId: document.id })
+            .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+        }
+      }
       const context = await this.getInvoiceDocumentContext(invoice.id);
       if (!document || !context) {
         return this.failEmailMessage(message, "The invoice's PDF could not be produced.");
@@ -19217,13 +19289,16 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
-  // Everything here is drawn from the invoice's own frozen data
-  // (billingProfileSnapshot, line items, totals) or org branding - never a
-  // live join back to the customer/location's current state, so the
-  // rendered document matches what the invoice said at issue even if the
-  // customer moved or the org's branding changed since. issueDate comes
-  // from invoice.createdAt, not the current time, which is what makes
-  // renderInvoicePdf's output reproducible byte-for-byte on a later call.
+  // Pass 50 (PLAN_ROADMAP_V2.md C6.3h): the bill is frozen, the balance is
+  // live. The lines, prices, tax, total, Bill To, Service Location and issue
+  // date are the invoice's own frozen data (billingProfileSnapshot, line
+  // items, totals) - never a live join back to the customer's or location's
+  // current state. What follows the present: paid, pending and balance (the
+  // ledger's rollup), the org's branding and Remit To, and the attached
+  // service reports. Nothing here reads the clock: "Balance as of" is the
+  // day the ledger last moved on this invoice (readInvoiceLastActivity), so
+  // the same ledger renders the same bytes on any day - which is what the
+  // keep-once rule matches copies by.
   //
   // The parties (Bill To, Service Location) are the snapshot's `billTo` /
   // `serviceLocation` keys, frozen at issue by resolveInvoicePartiesTx
@@ -19233,8 +19308,7 @@ export class DatabaseStorage implements IStorage {
   // time by the same rule: the snapshotted profile address if there is one,
   // else the customer's primary location for Bill To (never the service
   // location's address, which is what printed before), and the invoice's
-  // location for Service Location. A document is stored on first render, so
-  // a legacy row rendered before this pass keeps the document it has.
+  // location for Service Location.
   async getInvoiceDocumentContext(invoiceId: string): Promise<InvoiceDocumentContext | undefined> {
     const [invoice] = await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
     if (!invoice) {
@@ -19291,10 +19365,9 @@ export class DatabaseStorage implements IStorage {
     // on it - the distinct service records of its lines, in line order,
     // rendered from the tickets as they stand now. An invoice with no visit
     // (schedule-driven, manual, the standalone initial charge) has nothing to
-    // attach and appends nothing ("omit on null"). Read here, at render, and
-    // frozen into the stored document with everything else: the toggle's
-    // value at first render is what that PDF keeps, and a DRAFT preview
-    // follows the same rule unstored.
+    // attach and appends nothing ("omit on null"). Read here, at every
+    // render (Pass 50, decision 9): the toggle and the tickets as they stand
+    // now; a kept copy keeps what it was sent with.
     let attachedServiceReports: ServiceReportDocumentContext[] | undefined;
     if (invoice.appointmentId && (await this.readAttachServiceReportTx(db))) {
       attachedServiceReports = [];
@@ -19307,12 +19380,24 @@ export class DatabaseStorage implements IStorage {
       }
     }
 
+    // issuedAt is when it became a bill (D3); createdAt is the fallback
+    // only for a DRAFT preview, which has no issue date yet.
+    const issueDate = (invoice.issuedAt ?? invoice.createdAt).toISOString().slice(0, 10);
+    const noChargeCoveredByAgreement = isFullyAgreementCovered({ totalAmountCents: invoice.totalAmountCents, lines: lineItems });
+    // Pass 50 (decisions 1b, 1c, 1e, 1f): the day the figures last changed,
+    // never earlier than the issue date; none for a DRAFT, a VOID or a
+    // no-charge invoice.
+    let balanceAsOf: string | null = null;
+    if (isInvoiceIssued(invoice.status) && !noChargeCoveredByAgreement) {
+      const lastActivity = await this.readInvoiceLastActivity(invoice.id);
+      const lastDay = lastActivity ? lastActivity.toISOString().slice(0, 10) : null;
+      balanceAsOf = lastDay && lastDay > issueDate ? lastDay : issueDate;
+    }
+
     return {
       invoiceNumber: invoice.invoiceNumber,
       publicId: invoice.publicId,
-      // issuedAt is when it became a bill (D3); createdAt is the fallback
-      // only for a DRAFT preview, which has no issue date yet.
-      issueDate: (invoice.issuedAt ?? invoice.createdAt).toISOString().slice(0, 10),
+      issueDate,
       dueDate: invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : null,
       status: invoice.status,
       billToName,
@@ -19330,7 +19415,9 @@ export class DatabaseStorage implements IStorage {
       totalCents: invoice.totalAmountCents,
       amountPaidCents: invoice.amountPaidCents,
       balanceDueCents: invoice.balanceDueCents,
-      noChargeCoveredByAgreement: isFullyAgreementCovered({ totalAmountCents: invoice.totalAmountCents, lines: lineItems }),
+      pendingAppliedCents: invoice.pendingAppliedCents,
+      balanceAsOf,
+      noChargeCoveredByAgreement,
       notes: invoice.notes,
       attachedServiceReports,
       branding: {
@@ -19345,56 +19432,73 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
-  // Idempotent: one INVOICE document per invoice (enforced by the partial
-  // unique index in document-bootstrap.ts), since renderInvoicePdf is
-  // deterministic and re-rendering would only ever produce a byte-identical
-  // copy - there's nothing gained by storing it twice, and the original is
-  // what "what you sent is what you can reproduce" refers to.
-  async getOrCreateInvoiceDocument(invoiceId: string): Promise<Document | undefined> {
-    const [existing] = await db
-      .select()
-      .from(documents)
-      .where(and(eq(documents.orgId, this.orgId), eq(documents.invoiceId, invoiceId), eq(documents.kind, "INVOICE")));
-    if (existing) {
-      return existing;
+  // Pass 50 (decisions 1b, 1c): when the paid / pending / balance figures of
+  // an invoice last changed, as the ledger recorded it - a payment or credit
+  // memo applied to it, the confirmation of a payment applied to it, a
+  // release from it (by hand, or by a void, a refund or a return, each of
+  // which releases). The recorded moment, not a typed business date (the
+  // received date, the bank's return day): the balance became true in the
+  // ledger then. A confirmation after the application was released changed
+  // nothing here and is not counted. Null when nothing was ever applied.
+  private async readInvoiceLastActivity(invoiceId: string): Promise<Date | null> {
+    const paymentRows = await db
+      .select({ appliedAt: paymentApplications.appliedAt, releasedAt: paymentApplications.releasedAt, confirmedAt: payments.confirmedAt })
+      .from(paymentApplications)
+      .innerJoin(payments, eq(paymentApplications.paymentId, payments.id))
+      .where(and(eq(paymentApplications.orgId, this.orgId), eq(paymentApplications.invoiceId, invoiceId)));
+    const creditRows = await db
+      .select({ appliedAt: creditApplications.appliedAt, releasedAt: creditApplications.releasedAt })
+      .from(creditApplications)
+      .where(and(eq(creditApplications.orgId, this.orgId), eq(creditApplications.invoiceId, invoiceId)));
+    const moments: Date[] = [];
+    for (const row of paymentRows) {
+      moments.push(row.appliedAt);
+      if (row.releasedAt) moments.push(row.releasedAt);
+      if (row.confirmedAt && (!row.releasedAt || row.confirmedAt <= row.releasedAt)) moments.push(row.confirmedAt);
     }
+    for (const row of creditRows) {
+      moments.push(row.appliedAt);
+      if (row.releasedAt) moments.push(row.releasedAt);
+    }
+    return moments.length ? new Date(Math.max(...moments.map((moment) => moment.getTime()))) : null;
+  }
 
+  // Pass 50 (C6.3h): THE invoice PDF - rendered at the moment of the
+  // request, everywhere (Open PDF / Download, the pay page, and as the
+  // source of every kept copy). Stores nothing. A DRAFT renders as a preview
+  // that says "Status: DRAFT".
+  async renderInvoiceDocument(invoiceId: string): Promise<RenderedInvoiceDocument | undefined> {
     const context = await this.getInvoiceDocumentContext(invoiceId);
     if (!context) {
       return undefined;
     }
+    const buffer = await renderInvoicePdf(context);
+    return { context, buffer, contentHash: createHash("sha256").update(buffer).digest("hex"), mimeType: "application/pdf" };
+  }
 
-    const pdfBuffer = await renderInvoicePdf(context);
-    const contentHash = createHash("sha256").update(pdfBuffer).digest("hex");
-    const contentBase64 = pdfBuffer.toString("base64");
-
-    // A DRAFT (D3) renders for preview - the document says "Status: DRAFT" -
-    // but is never stored. The stored artifact is the byte-for-byte record of
-    // what the customer was sent, and a draft's numbers are still subject to
-    // change at issue; storing it would pin the wrong document to the invoice
-    // forever, since the row above is looked up before rendering.
-    if (context.status === "DRAFT") {
-      return {
-        id: `draft-preview-${invoiceId}`,
-        orgId: this.orgId,
-        kind: "INVOICE",
-        invoiceId,
-        serviceRecordId: null,
-        statementVariant: null,
-        customerId: null,
-        locationId: null,
-        periodFrom: null,
-        periodTo: null,
-        statementBalanceCents: null,
-        generatedByUserId: null,
-        generatedByLabel: null,
-        contentHash,
-        contentBase64,
-        mimeType: "application/pdf",
-        createdAt: new Date(),
-      };
+  // Pass 50 (C6.3h): a copy of what goes to a customer, kept once. Render,
+  // take the checksum, and answer the stored copy of this invoice with that
+  // checksum when there is one (any earlier copy, decision 7) - otherwise
+  // store a new row. A stored copy is never changed afterwards: nothing in
+  // this class updates or deletes an INVOICE document. Only an issued
+  // invoice has copies - a DRAFT or a VOID is never sent.
+  async keepInvoiceDocumentCopy(invoiceId: string): Promise<Document | undefined> {
+    const rendered = await this.renderInvoiceDocument(invoiceId);
+    if (!rendered || !isInvoiceIssued(rendered.context.status)) {
+      return undefined;
     }
-
+    const findCopy = async (): Promise<Document | undefined> => {
+      const [copy] = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.orgId, this.orgId), eq(documents.kind, "INVOICE"), eq(documents.invoiceId, invoiceId), eq(documents.contentHash, rendered.contentHash)))
+        .limit(1);
+      return copy;
+    };
+    const existing = await findCopy();
+    if (existing) {
+      return existing;
+    }
     try {
       const [document] = await db
         .insert(documents)
@@ -19402,24 +19506,31 @@ export class DatabaseStorage implements IStorage {
           orgId: this.orgId,
           kind: "INVOICE",
           invoiceId,
-          contentHash,
-          contentBase64,
-          mimeType: "application/pdf",
+          contentHash: rendered.contentHash,
+          contentBase64: rendered.buffer.toString("base64"),
+          mimeType: rendered.mimeType,
         })
         .returning();
       return document;
     } catch (err: any) {
+      // Two sends at once: the unique index (invoice, checksum) lets one win.
       if (err?.code === "23505") {
-        const [raceWinner] = await db
-          .select()
-          .from(documents)
-          .where(and(eq(documents.orgId, this.orgId), eq(documents.invoiceId, invoiceId), eq(documents.kind, "INVOICE")));
+        const raceWinner = await findCopy();
         if (raceWinner) {
           return raceWinner;
         }
       }
       throw err;
     }
+  }
+
+  /** A stored copy of one invoice's PDF, by its id - what "Open copy" serves. */
+  async getInvoiceDocumentCopy(invoiceId: string, documentId: string): Promise<Document | undefined> {
+    const [copy] = await db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.orgId, this.orgId), eq(documents.kind, "INVOICE"), eq(documents.invoiceId, invoiceId), eq(documents.id, documentId)));
+    return copy;
   }
 
   async getDocument(id: string): Promise<Document | undefined> {
@@ -19441,8 +19552,8 @@ export class DatabaseStorage implements IStorage {
   // changed something, a material row added by the legacy route) deletes the
   // row in its own transaction, and the next request renders the ticket as
   // it now stands. Finalize and reopen change no content and keep the report.
-  // An invoice PDF that embedded a report keeps what it rendered: the invoice
-  // document is never re-rendered (getOrCreateInvoiceDocument).
+  // An invoice PDF embeds the report as the ticket stands at each render
+  // (Pass 50); a kept copy of an invoice keeps what it was sent with.
   // ---------------------------------------------------------------------------
 
   private async invalidateServiceReportTx(tx: DbTransaction, serviceRecordId: string): Promise<void> {

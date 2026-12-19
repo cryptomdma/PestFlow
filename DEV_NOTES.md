@@ -348,9 +348,29 @@ Source = "Returned payment" and the AR manager - without it the alerts arrive un
 `SELECT status, returned_on, return_reason, return_fee_invoice_id FROM payments WHERE status = 'RETURNED'` and `SELECT status,
 priority, dismissed_reason, assigned_user_id FROM opportunities WHERE payment_id IS NOT NULL` show the two halves.
 
-**Known, older than this pass**: an invoice's stored PDF is made once. One made while the invoice was paid still says
-"Balance Due $0.00" after it reopens, from Open PDF, the invoice's own Send and the pay page. Only the returned-payment
-notice makes fresh ones.
+**Fixed in Pass 50**: an invoice's PDF used to be made once, so one made while the invoice was paid still said "Balance
+Due $0.00" after it reopened. It is rendered at every request now (next section).
+
+### The invoice PDF follows the ledger - Pass 50 (C6.3h)
+
+**Restart `npm run dev:full` after the merge** - the restart replaces one index on `documents` and creates
+`email_message_documents` (two lines, once). The 25 invoice PDFs stored before are left as they are.
+
+**What to check by hand** (none of it has been rendered in a browser):
+- **Open PDF** on any issued invoice (the invoice modal's footer): under the totals it says **Balance Due** and
+  **Balance as of <date>** - the day the invoice's ledger last moved, the issue date if it never did. Record a payment,
+  open it again: Paid and the balance have moved. Mark a check Returned: the balance is back. Opening stores nothing.
+- A payment still awaiting confirmation prints "Payment pending confirmation" and does not lower the balance.
+- **Send** (the modal's header): each line under "Already sent" has **Open copy** - the PDF exactly as it went. Send the
+  same unchanged invoice twice: both lines open the same file. Record a payment and send again: that line opens a new one.
+- **Mark as sent without emailing** adds its own line to that list, with its copy.
+- **Settings → Email**, recent messages: the same links; a returned payment's notice has one per attached invoice.
+- **The pay page**: "View invoice (PDF)" shows the balance as it stands.
+
+`SELECT invoice_id, count(*) FROM documents WHERE kind = 'INVOICE' GROUP BY invoice_id HAVING count(*) > 1` lists the
+invoices with more than one kept copy; `SELECT m.id, m.kind, d.invoice_id, d.content_hash FROM email_message_documents e
+JOIN email_messages m ON m.id = e.message_id JOIN documents d ON d.id = e.document_id` the copies a notice carried. The
+dates are UTC days until the org timezone exists (C5.5).
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

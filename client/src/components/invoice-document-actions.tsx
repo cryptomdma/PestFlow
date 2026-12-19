@@ -2,13 +2,14 @@ import { Button } from "@/components/ui/button";
 import type { Invoice } from "@shared/schema";
 import { Download, FileText } from "lucide-react";
 
-// The invoice document, on every invoice row (Pass 10). GET
-// /api/invoices/:id/document has rendered and stored the PDF since
-// PLAN_BILLING_V1.md §1.7 but had no affordance anywhere; these are it.
+// The invoice document, in the invoice modal's footer (Pass 10). Since Pass
+// 50 (C6.3h) GET /api/invoices/:id/document renders the PDF at the moment of
+// the request - the frozen bill with the paid and balance figures as the
+// ledger has them now - and stores nothing.
 //
 // Open shows the PDF in a new tab (the route answers inline); Download asks
 // the same route for an attachment. A DRAFT renders as a preview that says
-// "Status: DRAFT" and is never stored, so its buttons say Preview. Sending
+// "Status: DRAFT", so its buttons say Preview. Sending
 // is not here since Pass 46 (C6.3): "Send" in the invoice modal's header
 // emails the PDF (components/invoice-send-control.tsx), and the manual stamp
 // - "Mark as sent without emailing" - is inside that dialog. The Sent stamp
@@ -50,7 +51,7 @@ export function InvoiceDocumentActions({ invoice, compact = false }: { invoice: 
         size="sm"
         className={sizeClass}
         onClick={() => window.open(invoiceDocumentUrl(invoice), "_blank", "noopener")}
-        title={isDraft ? "Preview the draft as a PDF. It is not stored; the numbers are re-priced at issue." : "Open the invoice PDF in a new tab"}
+        title={isDraft ? "Preview the draft as a PDF. The numbers are re-priced at issue." : "Open the invoice PDF in a new tab, with the balance as it stands now"}
         data-testid={`button-open-document-${invoice.id}`}
       >
         <FileText className={iconClass} /> {isDraft ? "Preview PDF" : "Open PDF"}

@@ -1681,33 +1681,55 @@ shown beside it and never netted; pending shows, confirmed counts. A DRAFT, a VO
 application and a payment recorded in error do not appear. The arithmetic is one shared module,
 `shared/statements.ts`; the document is `server/documents/statement-pdf.ts`.
 
-### Canonical rule — the invoice PDF may carry the visit's service reports (PLAN_ROADMAP_V2.md C3.5, B11; Pass 22)
+### Canonical rule — the invoice PDF follows the ledger (PLAN_ROADMAP_V2.md C6.3h; Pass 50; it replaces Pass 22's "rendered once")
 
-An invoice's PDF is rendered once, on its first open or when it is marked sent, and never
-re-rendered. When the office's "Attach service report to visit invoices" setting is on at that
-moment, a **visit-anchored** invoice (one with an `appointmentId`) ends with the service report
-(§12) of every ticket among its lines, in line order, drawn into the same document; an invoice
-with no visit - schedule-driven agreement billing, a manual fee or adjustment, a standalone
-initial charge - has nothing to attach and appends nothing ("omit on null"). A DRAFT's preview
-follows the same rule and is not stored. The setting's value at first render is what the stored
-PDF keeps; the ticket's own report stays separately openable and follows the ticket.
+* An Invoice's PDF is **rendered at the moment of the request, everywhere** - Open PDF and Download in the office, the
+  pay page's download, and as the source of every copy that is sent. No PDF is "the" stored document of an Invoice, and
+  no event re-makes one: there is no list of triggers to keep complete.
+* **The bill is frozen, the balance is live.** The lines, prices, tax, total, Bill To, Service Location and issue date
+  are the Invoice's own frozen data. Paid, pending and balance are the ledger's figures at that moment; the Remit To
+  block and the organization's colour are today's; the attached service reports are as below.
+* Every issued Invoice prints **Balance Due** and under it **"Balance as of <date>"**; "Paid" prints only when money
+  counts; money applied and awaiting confirmation prints as "Payment pending confirmation" and is not counted (D5). A
+  DRAFT, a VOID Invoice and a no-charge (agreement-covered) Invoice print none of these.
+* **The date is the Invoice's last ledger activity, never today's date**: the last time a payment or credit memo was
+  applied to it, a payment applied to it was confirmed, or an application was released from it (by hand, or by a void,
+  a refund or a return) - the UTC day the ledger recorded it, not a typed business date - and the issue date when
+  there has been none. Nothing in the render reads the clock, so an Invoice that has not changed renders byte for byte
+  the same on any day.
+* **A copy is kept only for what goes to a customer, and only when it differs.** At each send - an Invoice's email, a
+  returned payment's notice with its PDFs, the manual Sent stamp - the PDF is rendered, its checksum taken, and the
+  message points at the stored copy of that Invoice with that checksum when one exists (any earlier one); otherwise a
+  new copy is stored. Eight reminders of an unchanged Invoice are eight messages on one copy. A stored copy is
+  **never changed or deleted**. Open PDF, Download, the pay page and making a pay link store nothing.
+* The office opens a copy from the message's line ("Open copy", `SEND_INVOICE`); a message that never left shows none.
+* **The ledger is the changelog.** Payments are append-only and every payment, application, release, void, refund and
+  return is a dated, signed row in History. PDF versions are not the accountability record.
+* The PDFs stored before Pass 50 (one per Invoice, made at its first request) stay as records; the ones a message
+  carried open from that message, the rest appear on no screen.
+* **Service reports.** When the office's "Attach service report to visit invoices" setting is on at a render, a
+  **visit-anchored** Invoice (one with an `appointmentId`) ends with the service report (§12) of every ticket among its
+  lines, in line order, drawn into the same document, from the tickets as they stand; an Invoice with no visit -
+  schedule-driven agreement billing, a manual fee or adjustment, a standalone initial charge - appends nothing ("omit
+  on null"). The setting and the tickets are read at every render; a kept copy keeps what it was sent with. The
+  ticket's own report stays separately openable and follows the ticket.
 
 ### Canonical rule — the pay link (PLAN_ROADMAP_V2.md C6.2d; PLAN_BILLING_V1.md §1.8; Pass 44)
 
 * A **pay link** lets someone with no login see ONE Invoice and pay it. It is the first customer-facing
   boundary and it is not the staff login: nothing behind it reads a session, and it opens nothing but that
-  Invoice's page, its stored PDF and a payment for it.
+  Invoice's page, its PDF and a payment for it.
 * It is an `access_tokens` row (purpose `PAY_INVOICE`, the Invoice, an expiry, who made it, who revoked it).
   The token is 32 random bytes and is **never stored** - only its SHA-256 - so a link is shown once, when it
   is made, and a second copy is a second row. The Invoice's `publicId` is not the address and stays unused.
 * The office makes one from an **issued** Invoice with a balance (`SEND_INVOICE`) and pastes it where it likes;
   since Pass 46 an emailed Invoice carries a link of its own, minted the same way when the message is sent (the
-  rule below). Making a link pins the Invoice's stored PDF and does **not**
+  rule below). Making a link renders and stores nothing (Pass 50) and does **not**
   stamp it Sent. A link is good for 30 days from its own creation; earlier links keep working; revoking
   withdraws every live link of the Invoice. Created and revoked are rows on the Invoice's History
   (`pay_link_created` / `pay_link_revoked`) that never carry the token or its hash.
 * The page shows the company (name, logo, colour, the Remit To phone and email), the Invoice's number, dates,
-  Bill To name, total, paid and balance, and the stored PDF. It shows no lines and no address of its own, and
+  Bill To name, total, paid and balance, and the PDF as it stands (rendered live, not stored - Pass 50). It shows no lines and no address of its own, and
   no id of anything. Whoever holds the link reads what the PDF prints.
 * A link that is unknown, expired or revoked, and a link whose Invoice is voided (or a draft), all get **one
   answer** that names nothing - a guesser learns nothing from the difference. A **paid** Invoice's link keeps
@@ -1728,7 +1750,7 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
   otherwise the Account's primary Location; else the Customer's email; else nobody. It is never the service
   Location's Contact when the Account pays. One send may be addressed by hand (several addresses, a CC) for that
   message only; the batch uses the default and **skips and lists** an Invoice with no address.
-* **What it carries**: the Invoice's stored PDF - the same pinned document Open and the pay link show - and,
+* **What it carries**: the Invoice's PDF as it stands when the message is sent - a copy of it kept once by checksum (the rule above) - and,
   when the Invoice can take one, a NEW pay link in the body. The words are a fixed template with an optional
   note from the office above them.
 * **A message is a record** (`email_messages`): what it was about, to whom, by whom, when, and its state -
@@ -1961,7 +1983,8 @@ is §13 "payment receipts and refund notices".
 
 **A returned payment (Pass 49, C6.5)** keeps its applications, released and flagged `releasedByReturn` - which is how
 the Invoices it reopened are known from then on. The notice is an `email_messages` row of kind `PAYMENT_RETURN_NOTICE`
-on the Payment; its PDFs are rendered for that message and not stored. The rule is §13 "returned payments".
+on the Payment; its PDFs are the Invoices as they stand, each a kept copy tied to the message through `email_message_documents`
+(Pass 50). The rule is §13 "returned payments".
 
 **A keyed-in card (Pass 43, C6.2c - "Process card").** Two routes under `CHARGE_CARD`:
 `POST /api/locations/:locationId/card-payments/intent` asks the provider for an on-session payment intent when

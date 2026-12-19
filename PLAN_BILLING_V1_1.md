@@ -281,7 +281,10 @@ account sends none by itself; a notice names no invoice; the pay-link page offer
 Pass 49 (C6.5, 2026-12-17):** bounced checks - **Returned** in the new payment modal, for a check or "other": a status
 of its own, every invoice it paid reopened in one step, an optional returned-check fee as its own invoice, the office
 alerted by a high-priority opportunity that closes when the invoices are settled, and a notice to the customer offered,
-never automatic. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
+never automatic. **Landed in Pass 50 (C6.3h, 2026-12-18):** the invoice PDF follows the ledger - rendered at every request
+(Open PDF, the email, the pay page) from the frozen bill and the ledger's paid, pending and balance, printing "Balance as of"
+the day the ledger last moved on that invoice; a copy is stored only for what goes to a customer, once per checksum, and
+never changed (this supersedes V1 §1.7's one stored PDF per invoice). Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
 the technician's hands (C6.3f), statements in a batch or on a schedule (C6.3e), ACH as a
 designed instrument (C6.4), the nightly auto-charge with its decline
 notice (C6.6 - the nightly run charges nothing today). The Record Payment

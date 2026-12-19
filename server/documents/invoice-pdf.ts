@@ -5,8 +5,10 @@ import { drawServiceReport } from "./service-report-pdf";
 import type { InvoiceDocumentContext } from "./types";
 
 // Deterministic PDF generation: the same context must always produce the
-// exact same bytes (PLAN_BILLING_V1.md §1.7 - "what you sent is what you
-// can always re-produce, byte for byte"). PDFKit stamps CreationDate/
+// exact same bytes. Since Pass 50 (C6.3h) that is what the keep-once rule
+// stands on: the PDF is rendered at every request, a copy is stored only
+// when one goes to a customer, and a copy whose checksum is already stored
+// for the invoice is not stored again. PDFKit stamps CreationDate/
 // ModDate with the current time by default, which would break that
 // guarantee on every regeneration - both are pinned here to the invoice's
 // own issueDate instead of Date.now(). Everything else PDFKit writes
@@ -104,11 +106,26 @@ export function renderInvoicePdf(context: InvoiceDocumentContext): Promise<Buffe
     totalLine("Subtotal", formatCents(context.subtotalCents));
     totalLine("Tax", formatCents(context.taxCents));
     totalLine(context.noChargeCoveredByAgreement ? "Amount Due" : "Total", formatCents(context.totalCents), true);
-    // Payments applied so far (D5). Only printed when money has moved, so a
-    // fresh invoice reads exactly as it did before the ledger existed.
-    if (!context.noChargeCoveredByAgreement && context.amountPaidCents > 0) {
-      totalLine("Paid", `-${formatCents(context.amountPaidCents)}`);
+    // Pass 50 (C6.3h): every issued invoice says what is owed and as of when.
+    // "Paid" only when money counts; "Balance Due" always; money awaiting
+    // confirmation shown and not counted (D5); then the day the figures last
+    // changed in the ledger. balanceAsOf is null for a DRAFT, a VOID and a
+    // no-charge invoice, which print none of it.
+    if (context.balanceAsOf) {
+      if (context.amountPaidCents > 0) {
+        totalLine("Paid", `-${formatCents(context.amountPaidCents)}`);
+      }
       totalLine("Balance Due", formatCents(context.balanceDueCents), true);
+      const balanceNote = (text: string) => {
+        doc.font("Helvetica").fontSize(9).fillColor("#6b7280");
+        doc.text(text, 250, totalsY, { width: 295, align: "right" });
+        totalsY += 13;
+      };
+      if (context.pendingAppliedCents > 0) {
+        balanceNote(`Payment pending confirmation ${formatCents(context.pendingAppliedCents)}`);
+      }
+      balanceNote(`Balance as of ${context.balanceAsOf}`);
+      doc.fillColor("#111827").fontSize(10);
     }
     doc.font("Helvetica");
 

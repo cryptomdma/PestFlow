@@ -138,9 +138,9 @@ export function registerPublicPayRoutes(app: Express): void {
     publicPayRoute("/document", async ({ storage, tokenHash, res }) => {
       const found = await storage.getPublicPayDocument(tokenHash);
       if (!found) return "not_found";
-      res.setHeader("Content-Type", found.document.mimeType);
+      res.setHeader("Content-Type", found.rendered.mimeType);
       res.setHeader("Content-Disposition", `inline; filename="invoice-${found.invoiceNumber}.pdf"`);
-      res.send(Buffer.from(found.document.contentBase64, "base64"));
+      res.send(found.rendered.buffer);
     }),
   );
 

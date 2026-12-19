@@ -26,7 +26,7 @@ import {
 // Organization Branding (owner, decision 10).
 //
 // What it shows (decision 2): the company, the invoice's number, dates, Bill
-// To name, total, paid and balance, and a link to the stored PDF - no lines
+// To name, total, paid and balance, and a link to the PDF (rendered live since Pass 50) - no lines
 // and no address of its own. What it takes: the name on the card and the
 // provider's own form for exactly what the invoice can still take. Nothing
 // is created anywhere until Pay is clicked (Pass 43's flow): the form is

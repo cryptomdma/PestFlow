@@ -15,6 +15,7 @@ import {
   describeEmailMessageStatus,
   emailMessageHasProblem,
   parseEmailAddressList,
+  type EmailMessageCopy,
   type EmailMessageInfo,
   type InvoiceEmailOptions,
 } from "@shared/email";
@@ -25,8 +26,10 @@ import { Paperclip, Send } from "lucide-react";
 // beside Pay link (owner, decision 5a - the footer lost its Mark Sent button
 // and gained nothing). The dialog emails the invoice: To (the server's
 // default recipient, editable for this message only), CC, an optional note,
-// and whether the message carries a pay link. The stored PDF is always
-// attached. Send writes the message QUEUED and answers at once; the outbox
+// and whether the message carries a pay link. The PDF is always attached -
+// the invoice as it stands when the message is sent, a copy of which is
+// kept once (Pass 50, C6.3h): each message that left, and the manual stamp,
+// offers "Open copy". Send writes the message QUEUED and answers at once; the outbox
 // worker sends it, and the invoice is stamped Sent when the vendor accepts
 // it - so this component polls while anything is queued. Underneath: what
 // was already sent for this invoice and what became of it, and "Mark as
@@ -64,7 +67,30 @@ export function EmailMessageLine({ message, showInvoice = false }: { message: Em
         {message.redirectedTo ? ` · test redirect: went to ${message.redirectedTo}` : ""}
       </p>
       {message.failureMessage ? <p className={problem ? "text-destructive" : "text-muted-foreground"}>{message.failureMessage}</p> : null}
+      <InvoiceCopyLinks copies={message.copies ?? []} testId={`link-email-message-copy-${message.id}`} />
     </div>
+  );
+}
+
+/** Pass 50 (C6.3h, decision 5): the kept copy - the PDF exactly as it went to the customer - in a new tab. */
+export function InvoiceCopyLinks({ copies, testId }: { copies: EmailMessageCopy[]; testId: string }) {
+  if (!copies.length) return null;
+  return (
+    <p className="flex flex-wrap gap-x-3">
+      {copies.map((copy) => (
+        <a
+          key={copy.documentId}
+          href={`/api/invoices/${copy.invoiceId}/copies/${copy.documentId}`}
+          target="_blank"
+          rel="noopener"
+          className="text-primary underline underline-offset-2"
+          title="The PDF exactly as it was sent"
+          data-testid={`${testId}-${copy.documentId}`}
+        >
+          {copies.length > 1 ? `Open copy (${copy.invoiceNumber})` : "Open copy"}
+        </a>
+      ))}
+    </p>
   );
 }
 
@@ -137,7 +163,7 @@ export function InvoiceSendControl({ invoice }: { invoice: Pick<Invoice, "id" | 
         return;
       }
       setOpen(false);
-      toast({ title: `Invoice ${invoice.invoiceNumber} marked sent`, description: "Nothing was emailed. The PDF is pinned as the sent document." });
+      toast({ title: `Invoice ${invoice.invoiceNumber} marked sent`, description: "Nothing was emailed. A copy of the PDF as it stands now was kept." });
     },
     onError: (err: Error) => toast({ title: "Unable to mark the invoice sent", description: getApiErrorMessage(err), variant: "destructive" }),
   });
@@ -226,13 +252,23 @@ export function InvoiceSendControl({ invoice }: { invoice: Pick<Invoice, "id" | 
             {addressProblem ? <p className="text-xs text-destructive" data-testid="text-invoice-send-address-problem">{addressProblem}</p> : null}
           </div>
 
-          {options?.messages.length ? (
+          {options?.messages.length || options?.markedSent ? (
             <div className="space-y-1.5">
               <p className="text-xs uppercase tracking-wide text-muted-foreground">Already sent</p>
               <div className="max-h-40 space-y-1 overflow-y-auto">
                 {options.messages.map((message) => (
                   <EmailMessageLine key={message.id} message={message} />
                 ))}
+                {options.markedSent ? (
+                  <div className="rounded-md border px-2 py-1.5 text-xs" data-testid="row-invoice-marked-sent">
+                    <span>Marked sent without emailing</span>
+                    <p className="text-muted-foreground">
+                      {formatWhen(options.markedSent.at)}
+                      {options.markedSent.byLabel ? ` · ${options.markedSent.byLabel}` : ""}
+                    </p>
+                    <InvoiceCopyLinks copies={options.markedSent.copy ? [options.markedSent.copy] : []} testId="link-invoice-marked-sent-copy" />
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : null}
@@ -245,7 +281,7 @@ export function InvoiceSendControl({ invoice }: { invoice: Pick<Invoice, "id" | 
                 size="sm"
                 disabled={busy}
                 onClick={() => markSent.mutate()}
-                title="For an invoice delivered on paper or by hand: stamps it Sent and pins its PDF. Nothing is emailed."
+                title="For an invoice delivered on paper or by hand: stamps it Sent and keeps a copy of its PDF as it stands now. Nothing is emailed."
                 data-testid="button-invoice-mark-sent"
               >
                 {markSent.isPending ? "Marking..." : "Mark as sent without emailing"}

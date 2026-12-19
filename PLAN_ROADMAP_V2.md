@@ -459,6 +459,7 @@ zones from C4.1b, and only the last exists by then.
 | C6.3e | **Statements in a batch** (owner, decision 8 of Pass 47: later). "Email all statements" - the month-end run for every customer with a balance - together with the never-built scheduled monthly statement (C2.5's "later Settings toggle"). To decide: who gets one (every customer, only those with a balance or with activity), which variant (one account statement per payer or one per location), the period, what is skipped and listed (no address, a zero balance), whether it is a button, a schedule or both, and how a run that mails several hundred messages is paced against the vendor's rate limit. Each message is the single send of C6.3b (the same row, job and template). Unscheduled - the owner sequences it. | — | C6.3b |
 | C6.3f | **The customer has a receipt before the technician leaves** (owner, decision 9b of Pass 48, 2026-12-16: "mark this for future work. The customer should be able to receive a receipt before the tech leaves. A copy of the service ticket showing the amount paid would also suffice."). Today a technician's collection at a visit sends the automatic receipt when the switch is on, to the Bill To address; a technician has no button and cannot type an address (`SEND_INVOICE`). Two shapes, either will do: a "Send receipt" in the Tech View's collect step (the same message, with the customer's address read back or typed on the spot), or the service report emailed from the field with a line for the amount paid (today the report prints a surcharge at most, never a payment). To decide: which shape, the permission (Pass 47's decision 7b foresaw `SEND_SERVICE_REPORT`), and whether a text message is wanted beside email. Unscheduled - the owner sequences it. | — | C6.3c |
 | C6.3g | **Who an automatic email goes to, and when** (owner, 2026-12-17: FB-029 and FB-030 in `OWNER_FEEDBACK.md`; given this row by decision 0 of Pass 49). **(1) FB-029** - under the receipts switch on Settings → Email, a checkbox per case: a payment recorded against an invoice, collected at a visit, made by card or settled bank debit, recorded straight on the account - starting from today's rule (the last one off, Pass 48's 1d). **(2) FB-030** - who a refund notice goes to when the payer typed an address on the pay-link page: the Bill To address (today), the typed address, or both; the owner is undecided. The typed address was given for one receipt only (Pass 48, 3c), so using it for a refund needs the pay page to say so. Recommendation: both in one small pass, Bill To as the default. Unscheduled - the owner sequences it. | FB-029, FB-030 | C6.3c |
+| C6.3h (**Pass 50**) — **done** (`feature/phase-6-live-invoice-pdf`, 2026-12-18; see "Shipped in Pass 50" at the end of Part D) | **The invoice PDF follows the ledger** (owner, 2026-12-18, from finding F1 of Pass 49: a PDF made once says "Balance Due $0.00" for good). The owner's rule, not asked again: no list of triggers; the PDF is **rendered at the moment of the request, everywhere**; the bill is frozen (lines, prices, tax, total, Bill To, Service Location, issue date), the balance is live; a copy is stored only for what goes to a customer and only when it differs (one row per invoice and checksum, never changed afterwards); Open PDF stores nothing; the ledger is the changelog; the PDFs stored before stay as records. As built, decision by decision (Part E, "Owner's decisions of 2026-12-18 for Pass 50" - all as recommended): **(0)** this row, C6.6 carried forward as Pass 51. **(1a) the line** - under the totals: `Balance Due $60.00` in bold, then a small grey `Balance as of 2026-12-16` in the date style of "Issued" and "Due". **(1b) last activity** - anything that changed this invoice's paid or balance figure: a payment or credit memo applied to it, the confirmation of a payment applied to it, a release from it (by hand, or by a void, refund or return); not a refund of money never applied to it, an email or a pay link. **(1c)** dated by the day the ledger RECORDED it (a UTC day), not a typed business date (the received date, the bank's return day). **(1d)** money awaiting confirmation prints `Payment pending confirmation $40.00` under Balance Due, the balance unchanged, and counts as activity. **(1e)** every issued invoice prints Balance Due and the as-of line (the issue date when nothing has happened); "Paid" only when above zero. **(1f)** a draft, a voided invoice and a no-charge invoice print neither. **(2)** totals only - no list of payments. **(3)** the pay page's download is live and not stored. **(4a)** "Mark as sent without emailing" keeps a copy by the checksum rule, named on its History row. **(4b)** making a pay link renders and stores nothing. **(5)** "Open copy" on each message's line in the Send dialog's "Already sent" list (the modal's header, not its footer) and in Settings → Email's recent messages; the manual stamp has its own line there with its copy; `SEND_INVOICE`. **(6)** the returned-payment notice keeps its PDFs by the same rule (replacing Pass 49's B8), tied to the message through the new `email_message_documents` (63 tables); no statement email attaches invoices. **(7)** a copy is matched against ANY earlier copy of the invoice with that checksum. **(8)** the 25 PDFs stored before this pass are unchanged; the 2 attached to sent messages get "Open copy"; the other 23 appear on no screen. **(9)** attached service reports and branding follow the present on every render; a kept copy keeps what it was sent with. Migration: the unique index `documents_invoice_id_uidx` gives way to `documents_invoice_hash_uidx`; one new table; no new permission (33), no new env. | finding F1 | C6.3, C6.2d, C6.5 |
 | C6.5 (**Pass 49**) — **done** (`feature/phase-6-returned-payments`, 2026-12-17; see "Shipped in Pass 49" at the end of Part D) | **Bounced checks and returned payments.** As built, decision by decision (Part E, "Owner's decisions of 2026-12-17 for Pass 49" - as recommended except 1c, 3a and 5a, which the owner changed; 7a "for now"): **(1a) what it is** - a payment status of its own, `RETURNED`, beside Voided and Refunded. **(1b)** checks and "other" (money order, cashier's check) only; cash is released and voided, a card refunded. **(1c, owner)** a payment still awaiting confirmation: a setting under Settings → Billing Defaults, off by default; while off the refusal names both ways forward. **(1d)** nothing for bank debits yet; C6.4 can use the same status and release step. **(2a) the money** - one step releases the payment from every invoice it is applied to and each reopens for exactly that amount. **(2b)** a partly refunded check may be returned, with a warning. **(2c)** one refunded in full may not. **(2d)** final: a mistake is corrected by recording the payment again. **(2e)** a reopened invoice comes back to "Charge cards on file" unchecked, marked "Check returned <date>". **(3a, owner) where** - a new **payment modal** (Details on the payment's row): the payment's facts, **Refund** and **Returned**; Refund left the row; nothing on the invoice modal. **(3b)** five reasons - insufficient funds, account closed, stop payment, refused by the bank, other (which needs a note). **(3c)** the date it came back: today by default, not before it was received, not in the future. **(4a) the fee** - an "Add a returned-check fee" box, unchecked, its amount editable: its own untaxed invoice naming the check; the original invoice's prices never change. **(4b)** the default amount is a setting, blank until set. **(4c)** waiving it is voiding that invoice. **(5a, owner) the alert** - an **Opportunity** (source "Returned payment", category Billing, priority High): assignable, routed by the assignment rules, flagged in the queue, on the sidebar and on the location's Opportunities tab. **(5b)** and a "Returned - needs follow-up" list on top of the Payments screen and a red chip in the customer's header. **(5c)** it closes by itself once every reopened invoice and the fee are paid or void; money awaiting confirmation does not count. **(5d)** or by hand with an optional note; a return that reopened no invoice only by hand. **(6a) the notice** - offered right after the return, never automatic, and available later from the modal. **(6b)** one message per returned payment listing each reopened invoice and the fee with its balance. **(6c)** their PDFs attached, a box, checked. **(6d)** a pay link each, a box, checked. **(6f)** the bank's reason is left out. **(6g)** to the Bill To address, editable. **(7a) who** - `VOID_PAYMENT` (manager and admin, "for now"). **(7b)** resolving needs `APPLY_PAYMENT`, the notice `SEND_INVOICE`, adding a fee also `GENERATE_INVOICE`; no new permission. **(8a) reports** - it stops counting on the day it was received. **(8b)** the collections report says "Returned in this range" by the day it came back. **(8c)** a Returned status filter. **(8d)** a statement line on the return date. **(8e)** the reopened invoice ages from its own dates. **(9)** History as listed in canon §17. **(10a)** a receipt still queued is not sent; one already sent is not recalled. **(10b)** a re-deposited check is a new payment; if it bounces it is a second return with its own alert and fee. | — | C6.3c, C6.2e |
 | C6.6 | **Nightly auto-charge (auto-draft)** (owner, Pass 48, 2026-12-16: "Is the nightly auto-charge built yet? If not, make sure it is marked for future work."). **Not built.** What exists is Pass 42's (C6.2b): the standing instruction (the billing profile's auto-charge, or an agreement's own card) and the batch charge the office CONFIRMS; by decision 3b of that pass the nightly billing run writes invoices and charges nothing. To build: the run (or a job after it) charges each new invoice that carries the instruction, through the same charge job, with nobody confirming. With it belongs the **decline notice** the owner would accept for an auto-draft payment only (Pass 48, 1c). To decide: an organization switch and who may turn it on; whether the customer's agreement to be charged unattended must be on record; on the issue date or the due date; retries after a decline (how many, how far apart) and who is told; what the decline notice says and whether it carries a pay link; an overlap guard on the run (decision 4c of Pass 42 left it out because nothing was charged). The receipt for an approved one goes out by itself when the switch is on. Unscheduled - the owner sequences it. | Batch auto-charges cards on file | C6.2b, C6.3c |
 | C6.4 | **ACH (bank account) payments** (owner, 2026-12-07, after Pass 43: "those should definitely be in the roadmap, as the fees are often much closer to 0%"; unscheduled - the owner sequences it). Stripe's name for it is "ACH Direct Debit" / "US bank account" - the "bank debits" Pass 43's decision 3b turns off in the dashboard for now, because until this row exists a bank debit is only tolerated (recorded `ACH`, PENDING until the webhook), not designed for. To decide and build: a **bank account on file** (`payment_methods.type = ach` is named and never captured; the capture is Stripe's own bank-link / micro-deposit verification and needs the customer's authorization - a mandate - on record); charging it from the invoice, the batch list and auto-charge beside a card (which one an invoice prefers when an account has both); the **settlement delay** - a debit takes days, so the payment is PENDING and the invoice is not paid until the provider confirms; a debit that **fails or is returned AFTER it looked paid** (insufficient funds, a dispute up to 60 days later) - today nothing reverses a CAPTURED payment except a refund, so this needs a "returned" path that releases the applications and reopens the invoice (since Pass 49, C6.5, the status `RETURNED`, the release step, the alert and the customer's notice exist, for checks and "other" only); where the customer enters bank details (the pay-link page, C6.2d, is the natural place - the office should not key in a bank account read over the phone without the mandate); the wording on screens that say "card". Turning bank debits back on in the dashboard for a given form is the per-form Payment Method Configuration id of C6.2d. | ACH | C6.2d (the pay-link page and the per-form configuration), C6.2a |
@@ -5995,6 +5996,93 @@ Balance Due $0.00. It was so before this pass; a return makes it likelier. **F2*
 Known limits, on purpose: no credit hold or "no more checks" flag on a customer; no card chargebacks; a bank debit returned after it
 settled is C6.4's; nothing tells a customer by itself.
 
+**Shipped in Pass 50** (`feature/phase-6-live-invoice-pdf`, 2026-12-18) — the C6.3h row as built: an invoice's PDF is rendered at
+every request from the frozen bill and the ledger as it stands, and a copy is kept only for what goes to a customer, once per
+checksum. It **closes finding F1** of Pass 49. The owner's rule and answers are in Part E ("Owner's decisions of 2026-12-18 for
+Pass 50"). Signatures:
+
+```ts
+// server/documents/types.ts
+InvoiceDocumentContext += pendingAppliedCents: number; balanceAsOf: string | null   // UTC day; null = DRAFT, VOID, no-charge
+interface RenderedInvoiceDocument { context; buffer: Buffer; contentHash: string; mimeType: string }
+
+// server/storage.ts
+renderInvoiceDocument(invoiceId): RenderedInvoiceDocument | undefined   // THE invoice PDF; stores nothing
+keepInvoiceDocumentCopy(invoiceId): Document | undefined                // render, checksum, answer the stored copy or store one; issued invoices only
+getInvoiceDocumentCopy(invoiceId, documentId): Document | undefined     // what "Open copy" serves
+readInvoiceLastActivity(invoiceId): Date | null                         // private: the last applied / confirmed / released moment
+fillEmailMessageCopies(infos)                                           // private: a notice's copies, through email_message_documents
+getPublicPayDocument(tokenHash): { rendered, invoiceNumber } | undefined   // was { document, invoiceNumber }
+getOrCreateInvoiceDocument                                              // REMOVED
+
+// shared/schema.ts
+emailMessageDocuments   // email_message_documents: orgId, messageId FK, documentId FK; unique (message_id, document_id)
+// documents: unique index documents_invoice_hash_uidx (invoice_id, content_hash) WHERE kind = 'INVOICE'; documents_invoice_id_uidx dropped
+
+// shared/email.ts
+interface EmailMessageCopy { documentId; invoiceId; invoiceNumber }; emailMessageLeft(status): boolean
+EmailMessageInfo += copies: EmailMessageCopy[]
+InvoiceEmailOptions += markedSent: { at; byLabel; copy: EmailMessageCopy | null } | null
+
+// server/routes.ts
+GET /api/invoices/:id/document                  // open; live render, inline or ?download=1, stores nothing
+GET /api/invoices/:id/document-info             // open; { kind, invoiceId, contentHash, mimeType, balanceAsOf, stored: false }
+GET /api/invoices/:id/copies/:documentId        // SEND_INVOICE; the stored bytes of one kept copy
+// server/public-pay-routes.ts: GET /public/pay/:token/document - live render
+
+// client: components/invoice-send-control.tsx (InvoiceCopyLinks; EmailMessageLine shows them; the stamp's line),
+//   components/invoice-document-actions.tsx (wording), pages/pay-invoice.tsx (comment)
+```
+
+Behavior. **The bill is frozen, the balance is live.** `getInvoiceDocumentContext` still takes the lines, prices, tax, total, Bill
+To, Service Location and issue date from the invoice's own frozen data; paid, pending and balance are the invoice's rollup at that
+moment, the Remit To block and colour are today's, and the attached service reports are the tickets and the setting as they stand.
+**Nothing reads the clock.** "Balance as of" is the UTC day of the last moment the ledger changed this invoice's figures - the
+latest `applied_at`, `released_at` or (for an application not released before it) the payment's `confirmed_at`, over its payment and
+credit applications - and never earlier than the issue date. So an unchanged invoice renders the same bytes on any day and after a
+restart, which is what copies are matched by. **Keep once.** At each send the PDF is rendered, its SHA-256 taken, and the stored
+copy of that invoice with that checksum is answered when there is one (any earlier copy); otherwise a row is stored. An invoice's
+message names its copy on `email_messages.document_id`; a returned payment's notice names one per attached invoice through
+`email_message_documents`; the manual stamp names its copy on its `invoice_marked_sent` History row. No code path updates or
+deletes an INVOICE document.
+
+Verified on a copy of the dev database with the FAKE email and payment providers (second dev machine, PowerShell): `npm run check`
+clean; boot 1 printed the index change (25 documents left as they are) and the new table; boot 2 printed only the serving line with
+all 63 table counts unchanged by name (against the count before boot 1, only `email_message_documents` was new); a 59-assertion API
+smoke test as all four roles (the PDF's text read back before a payment, with one pending, confirmed, returned, paid, released,
+refunded in part and voided - each equal to the invoice's ledger figures; the as-of date following a backdated application and
+confirmation and never the typed received date, the bank's return day or today; Open PDF ten times and by every role storing
+nothing; three emails of an unchanged invoice as three messages on one copy; a second copy after a payment; the first copy matched
+again when the ledger went back; the first copy never rewritten; a retry attaching the copy the first attempt kept; the manual
+stamp's copy; the pay link storing nothing and the pay page's download live; a draft and a void; the notice's copies; the 25 old
+copies byte for byte and the 2 old messages opening theirs; every refusal; a receipt and a statement unchanged; no vendor id or
+key in any answer it read or audit row); after a restart, the same six invoices rendered the same bytes; Pass 49's 86 assertions on
+a fresh copy with two changed (B9); a Vite 200 on every touched client module. **Not rendered in
+a browser** (the "Open copy" links, the stamp's line, the PDF's new lines as a viewer draws them). **No message was sent to a real
+mailbox.**
+
+Beyond the numbered decisions, for the owner to accept or change (B1-B9): **B1** the copy is named on the message before the vendor
+is asked, so a retry attaches the same bytes even if the ledger moved in between. **B2** a message that never left (failed, or
+still queued) shows no "Open copy"; the copy made for it stays in the table and is shown only if a later message matches it.
+**B3** `GET /api/invoices/:id/document-info` is kept (no screen uses it) and answers the live checksum with no id. **B4** "Open
+copy" is its own route, named `invoice-<number>-sent-copy.pdf` so a saved copy is not mistaken for the live PDF. **B5** the stamp's
+copy is read from its History row; a stamp made before this pass shows its line without a link, and an invoice already stamped
+keeps no second copy. **B6** the file's own creation date (PDF metadata) stays the issue date. **B7** a paid invoice prints
+"Balance Due $0.00" with its as-of date; the pending line sits between Balance Due and the as-of line. **B8** the unused HTML
+renderer prints the same lines. **B9** two assertions of Pass 49's smoke test were changed: the notice's PDFs are kept copies now
+(decision 6), and its statement period, fixed at 2026-12-17, now ends on the day of the run.
+
+Found, not changed: **F2** of Pass 49 as before (the two PAID invoices with no application at location 687b485c, `server/seed.ts`
+:67-70, V1 §1.4). **F3** the as-of day is a UTC day, like every date-only value until C5.5 (the org timezone): an event recorded in
+the evening, US time, prints the next day's date. **F4** a payment refunded in part cannot be voided ("refund the rest instead") -
+as designed in Pass 45, met by the smoke test. **F5** the invoice PDF's line table has no page break for a very long invoice (older
+than this pass). **F6** the request log prints the answer of the Process card intent route, which carries the provider's intent id
+by design (Pass 43) - a vendor id in the server log, older than this pass.
+
+Known limits, on purpose: no list of payments on the PDF (2); a copy made by Open PDF or the pay page is the customer's or the
+office's own download and is not recorded; "what the PDF said on a past day" is answered by the kept copies and by History, not by
+re-rendering the past.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -6395,3 +6483,32 @@ recommendation each, before any code; the owner's answer: "Proceed with pass 49,
 | 10a | A receipt still queued is not sent; one sent is not recalled | **Yes** |
 | 10b | A re-deposited check is a new payment; a second bounce is a second return | **Yes** |
 | - | Credit holds, "no more checks" flags, card chargebacks | **Not in this pass** |
+
+**Owner's decisions of 2026-12-18 for Pass 50** (C6.3h, the invoice PDF follows the ledger). The rule itself was the owner's, given
+with the pass and not asked again: no list of triggers ("a rule of the form 're-make the PDF when X happens' needs every future X
+remembered"); the PDF is rendered at the moment of the request, everywhere; the bill stays frozen and only paid, balance, the
+remit-to details and attached service reports follow the present - replacing Pass 22's "frozen at first render" with "the bill is
+frozen, the balance is live, each sent copy is kept"; it prints "Balance as of <date>" where the date is the invoice's last ledger
+activity, not today's date; a copy is stored only for what goes to a customer and only when it differs, and is never changed
+afterwards; Open PDF stores nothing; the ledger is the changelog; the PDFs stored before stay as records. Why: "I want reliable,
+unwavering, trustworthy documentation, especially when it comes to payments and invoicing." The rest was asked as numbered
+decisions with a recommendation each, before any code; the owner's answer: "all as recommended, go ahead".
+
+| # | Decision | Answer |
+|---|---|---|
+| 0 | The row is C6.3h; C6.6 is carried forward as Pass 51 | **Yes** |
+| 1a | `Balance Due $X` in bold under the totals, then a small grey `Balance as of YYYY-MM-DD` | **Yes** |
+| 1b | Last activity: an application, a confirmation or a release on this invoice; not a refund of unapplied money, an email or a pay link | **Yes** |
+| 1c | Dated by the day the ledger recorded it, not a typed business date | **Yes** |
+| 1d | Money awaiting confirmation prints `Payment pending confirmation $X`, not counted, and counts as activity | **Yes** |
+| 1e | Every issued invoice prints Balance Due and the as-of line; "Paid" only when above zero | **Yes** |
+| 1f | A draft, a voided invoice and a no-charge invoice print neither | **Yes** |
+| 2 | Totals only, no list of payments | **Yes** |
+| 3 | The pay page's download is live and not stored | **Yes** |
+| 4a | "Mark as sent without emailing" keeps a copy by the checksum rule | **Yes** |
+| 4b | Making a pay link renders and stores nothing | **Yes** |
+| 5 | "Open copy" on each message's line in the Send dialog and in Settings → Email; the stamp's own line; `SEND_INVOICE` | **Yes** |
+| 6 | The returned-payment notice keeps its PDFs by the same rule (replaces Pass 49's B8), through a link table | **Yes** |
+| 7 | A copy is matched against any earlier copy of the invoice with that checksum | **Yes** |
+| 8 | The 25 old copies unchanged; the 2 on sent messages get "Open copy"; the other 23 on no screen | **Yes** |
+| 9 | Attached service reports and branding follow the present on every render | **Yes** |
