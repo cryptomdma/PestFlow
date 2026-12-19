@@ -22,10 +22,23 @@ export async function bootstrapDocuments(): Promise<void> {
     )
   `);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS documents_org_id_idx ON documents (org_id)`);
-  // One INVOICE document per invoice - getOrCreateInvoiceDocument in
-  // storage.ts relies on this to stay idempotent instead of re-rendering
-  // (and re-storing a byte-identical copy of) the same invoice.
-  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS documents_invoice_id_uidx ON documents (invoice_id) WHERE invoice_id IS NOT NULL AND kind = 'INVOICE'`);
+  // Pass 50 (PLAN_ROADMAP_V2.md C6.3h): an INVOICE document is a copy that
+  // went to a customer, kept once per invoice AND checksum
+  // (keepInvoiceDocumentCopy in storage.ts) - the invoice's PDF itself is
+  // rendered at every request and stored nowhere. The index of Pass 10, one
+  // row per invoice (documents_invoice_id_uidx), gives way to this one. The
+  // rows stored before this pass are untouched: one per invoice, so they
+  // satisfy the new index as they are. Guarded on the old index so the effect
+  // prints once; a second boot is a no-op.
+  const oldInvoiceIndex = await db.execute(sql`SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'documents_invoice_id_uidx'`);
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS documents_invoice_hash_uidx ON documents (invoice_id, content_hash) WHERE invoice_id IS NOT NULL AND kind = 'INVOICE'`);
+  if (oldInvoiceIndex.rows.length > 0) {
+    await db.execute(sql`DROP INDEX IF EXISTS documents_invoice_id_uidx`);
+    const kept = await db.execute(sql`SELECT count(*)::int AS count FROM documents WHERE kind = 'INVOICE'`);
+    console.log(
+      `[document-bootstrap] Pass 50: the unique index documents_invoice_id_uidx (one stored PDF per invoice) was replaced by documents_invoice_hash_uidx (one stored copy per invoice and checksum). ${(kept.rows[0] as { count: number }).count} INVOICE document(s) stored before this pass were left as they are; an invoice's PDF is now rendered at each request.`,
+    );
+  }
 
   // Pass 15 (PLAN_ROADMAP_V2.md C2.5): a STATEMENT document's identity. The
   // STATEMENT kind has been reserved since Pass 10 with no writer and no

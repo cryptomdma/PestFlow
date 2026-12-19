@@ -12,7 +12,8 @@
 //      whose profile it is (the location's own when it has an override, else
 //      the account's primary location), else the customer's email. Never the
 //      service location's contact when the account pays.
-//   4  an invoice email carries the stored PDF and, when the invoice can take
+//   4  an invoice email carries the PDF as it stands when sent - a copy kept
+//      once per checksum since Pass 50 (C6.3h) - and, when the invoice can take
 //      one, a NEW pay link, in a fixed template (buildInvoiceEmail below)
 //      with an optional note above it.
 //   5  an email stamps the invoice Sent when the vendor ACCEPTS it; the stamp
@@ -241,6 +242,18 @@ export interface InvoiceEmailRecipient {
   sourceLabel: string | null;
 }
 
+/** Pass 50 (C6.3h): a kept copy of an invoice's PDF - opened at GET /api/invoices/:invoiceId/copies/:documentId. */
+export interface EmailMessageCopy {
+  documentId: string;
+  invoiceId: string;
+  invoiceNumber: string;
+}
+
+/** A message that left: the vendor took it. Only such a message shows the copies it carried. */
+export function emailMessageLeft(status: string): boolean {
+  return status === "SENT" || status === "DELIVERED" || status === "BOUNCED" || status === "COMPLAINED";
+}
+
 /** One message as the office reads it - no vendor id, no body. */
 export interface EmailMessageInfo {
   id: string;
@@ -269,6 +282,8 @@ export interface EmailMessageInfo {
   createdAt: string | Date;
   sentAt: string | Date | null;
   statusAt: string | Date | null;
+  /** Pass 50: the invoice PDF copies this message carried, once it has left - one for an invoice's message, one per attached invoice for a returned payment's notice, none otherwise. */
+  copies: EmailMessageCopy[];
 }
 
 /** GET /api/invoices/:id/email-options - what the Send dialog opens with. */
@@ -288,6 +303,8 @@ export interface InvoiceEmailOptions {
   payLinkBlockedReason: string | null;
   /** This invoice's messages, newest first. */
   messages: EmailMessageInfo[];
+  /** Pass 50: the manual stamp ("Mark as sent without emailing") and the copy kept with it; null when the invoice was never stamped by hand. A stamp from before Pass 50 has no copy. */
+  markedSent: { at: string | Date; byLabel: string | null; copy: EmailMessageCopy | null } | null;
 }
 
 /** POST /api/invoices/:id/email. */

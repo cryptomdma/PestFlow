@@ -3429,8 +3429,9 @@ export async function registerRoutes(
   // Pass 22 (C3.5; B11): "Attach service report to visit invoices". Readable
   // by anyone (the Settings page shows it); changing it decides what every
   // visit invoice's PDF carries from then on, so the PATCH is MANAGE_SETTINGS
-  // like invoice-on-finalize. An invoice PDF already rendered keeps what it
-  // rendered (getOrCreateInvoiceDocument never re-renders).
+  // like invoice-on-finalize. Since Pass 50 the invoice PDF is rendered at
+  // every request, so the change shows at once; a copy already sent to a
+  // customer keeps what it was sent with.
   app.get("/api/settings/attach-service-report", async (req, res) => {
     const enabled = await req.storage.getAttachServiceReportToInvoices();
     res.json({ enabled });
@@ -4640,31 +4641,49 @@ export async function registerRoutes(
     }
   });
 
-  // Document rendering (PLAN_BILLING_V1.md §1.7) - generates the PDF on
-  // first request and stores it; every request after that returns the
-  // same stored artifact rather than re-rendering. Inline by default (the
+  // The invoice PDF (Pass 50, PLAN_ROADMAP_V2.md C6.3h): rendered at the
+  // moment of the request from the frozen bill and the ledger as it stands,
+  // and stored nowhere - Open PDF and Download write nothing. A copy is
+  // kept only for what goes to a customer (an email, a returned payment's
+  // notice, the manual Sent stamp), once per checksum. Inline by default (the
   // browser shows it in a tab); ?download=1 asks for an attachment so the
   // Invoices screens' Download button saves it. A read, so no permission
   // gate beyond the session, like every other invoice read here.
   app.get("/api/invoices/:id/document", async (req, res) => {
     try {
-      const document = await req.storage.getOrCreateInvoiceDocument(req.params.id);
-      if (!document) return res.status(404).json({ message: "Invoice not found" });
-      const invoice = await req.storage.getInvoice(req.params.id);
+      const rendered = await req.storage.renderInvoiceDocument(req.params.id);
+      if (!rendered) return res.status(404).json({ message: "Invoice not found" });
       const disposition = req.query.download === "1" ? "attachment" : "inline";
-      res.setHeader("Content-Type", document.mimeType);
-      res.setHeader("Content-Disposition", `${disposition}; filename="invoice-${invoice?.invoiceNumber ?? document.id}.pdf"`);
-      res.send(Buffer.from(document.contentBase64, "base64"));
+      res.setHeader("Content-Type", rendered.mimeType);
+      res.setHeader("Content-Disposition", `${disposition}; filename="invoice-${rendered.context.invoiceNumber}.pdf"`);
+      res.send(rendered.buffer);
     } catch (e: any) {
       res.status(400).json({ message: e.message });
     }
   });
 
+  // The checksum of the PDF as it would render now - nothing is stored and
+  // no document id exists for it (Pass 50). balanceAsOf is the date it prints.
   app.get("/api/invoices/:id/document-info", async (req, res) => {
-    const document = await req.storage.getOrCreateInvoiceDocument(req.params.id);
-    if (!document) return res.status(404).json({ message: "Invoice not found" });
-    const { contentBase64, ...info } = document;
-    res.json(info);
+    try {
+      const rendered = await req.storage.renderInvoiceDocument(req.params.id);
+      if (!rendered) return res.status(404).json({ message: "Invoice not found" });
+      res.json({ kind: "INVOICE", invoiceId: req.params.id, contentHash: rendered.contentHash, mimeType: rendered.mimeType, balanceAsOf: rendered.context.balanceAsOf, stored: false });
+    } catch (e: any) {
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 50 (decision 5): a copy that went to a customer - "Open copy" on a
+  // message's line and on the manual stamp's. The stored bytes, never a
+  // render. SEND_INVOICE, like the lists that link here.
+  app.get("/api/invoices/:id/copies/:documentId", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    const copy = await req.storage.getInvoiceDocumentCopy(req.params.id, req.params.documentId);
+    const invoice = copy ? await req.storage.getInvoice(req.params.id) : undefined;
+    if (!copy || !invoice) return res.status(404).json({ message: "Copy not found" });
+    res.setHeader("Content-Type", copy.mimeType);
+    res.setHeader("Content-Disposition", `inline; filename="invoice-${invoice.invoiceNumber}-sent-copy.pdf"`);
+    res.send(Buffer.from(copy.contentBase64, "base64"));
   });
 
   // Statements (PLAN_ROADMAP_V2.md C2.5, Pass 15; B5). One generate route

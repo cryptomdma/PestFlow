@@ -1562,10 +1562,12 @@ export const billingEvents = pgTable("billing_events", {
 // simplest path with Drizzle, and invoice-sized PDFs are small enough that
 // the ~33% encoding overhead doesn't matter); contentHash (sha256 of the
 // raw PDF bytes) is what lets a later regeneration be verified against the
-// original without re-storing it. One row per invoice for kind=INVOICE -
-// getOrCreateInvoiceDocument in storage.ts returns the existing row rather
-// than re-rendering, since the renderer is deterministic and a duplicate
-// would be byte-identical anyway.
+// original without re-storing it. kind=INVOICE since Pass 50 (C6.3h): a
+// copy that went to a customer, one row per invoice AND checksum
+// (documents_invoice_hash_uidx; keepInvoiceDocumentCopy in storage.ts) and
+// never changed afterwards. The invoice's PDF itself is rendered at every
+// request and is not a row here; the rows stored before that pass (one per
+// invoice, made at the first request) stay as records.
 export const documents = pgTable("documents", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
@@ -1814,7 +1816,9 @@ export const emailMessages = pgTable("email_messages", {
   orgId: varchar("org_id").notNull(),
   kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE | PAYMENT_RETURN_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
   invoiceId: varchar("invoice_id").references(() => invoices.id),
-  // An INVOICE message: the stored PDF it carried, set when it is sent. A
+  // An INVOICE message: the kept copy of the PDF it carried (Pass 50: the
+  // copy with that checksum, shared by every message that carried the same
+  // bytes), set when the message is first attempted. A
   // STATEMENT message: the statement's document, set when it is queued (a
   // statement's row is never deleted). Null on a SERVICE_REPORT message - a
   // report's document row is deleted whenever the ticket is written again,
@@ -1874,6 +1878,21 @@ export const emailProviderMessages = pgTable("email_provider_messages", {
 }, (table) => ({
   message: uniqueIndex("email_provider_messages_message_id_uidx").on(table.messageId),
   providerMessage: index("email_provider_messages_provider_message_idx").on(table.provider, table.providerMessageId),
+}));
+
+// Pass 50 (C6.3h): the kept invoice copies a message carried when it carried
+// more than one - a PAYMENT_RETURN_NOTICE attaches a PDF per reopened
+// invoice. One row per message and copy; never updated. Created by
+// server/email-bootstrap.ts.
+export const emailMessageDocuments = pgTable("email_message_documents", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  messageId: varchar("message_id").notNull().references(() => emailMessages.id),
+  documentId: varchar("document_id").notNull().references(() => documents.id),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  messageDocument: uniqueIndex("email_message_documents_message_document_uidx").on(table.messageId, table.documentId),
+  documentIdx: index("email_message_documents_document_id_idx").on(table.documentId),
 }));
 
 export const insertCustomerSchema = createInsertSchema(customers).omit({ orgId: true, id: true, createdAt: true });

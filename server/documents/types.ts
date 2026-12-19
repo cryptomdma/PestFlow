@@ -40,10 +40,21 @@ export interface InvoiceDocumentContext {
   subtotalCents: number;
   taxCents: number;
   totalCents: number;
-  /** D5 rollups as of rendering. A document is stored on first render, so
-   *  these are the figures at that moment - the ledger is the live truth. */
+  /** D5 rollups as of rendering. Since Pass 50 (C6.3h) the PDF is rendered at
+   *  every request, so these are the ledger's figures at that request. */
   amountPaidCents: number;
   balanceDueCents: number;
+  /** Money applied to the invoice and still awaiting confirmation - printed, never counted. */
+  pendingAppliedCents: number;
+  /**
+   * Pass 50 (C6.3h): the UTC day the paid / balance figures last changed in
+   * the ledger - the last application, confirmation or release on this
+   * invoice, as the ledger recorded it; the issue date when there has been
+   * none. Printed as "Balance as of <date>". NOT today's date, so an invoice
+   * that has not changed renders the same bytes on any day. Null for a
+   * DRAFT, a VOID and a no-charge invoice: those print no balance line.
+   */
+  balanceAsOf: string | null;
   /**
    * The visit was fully covered by the customer's service agreement and no
    * money moved (`isFullyAgreementCovered` in shared/invoice-status.ts).
@@ -65,6 +76,15 @@ export interface InvoiceDocumentContext {
    * appended) for an invoice with no visit, and when the setting is off.
    */
   attachedServiceReports?: ServiceReportDocumentContext[];
+}
+
+/** Pass 50 (C6.3h): one live render of an invoice - the bytes, their checksum and the context they came from. Nothing is stored by rendering. */
+export interface RenderedInvoiceDocument {
+  context: InvoiceDocumentContext;
+  buffer: Buffer;
+  /** sha256 of the bytes, hex - what a kept copy is matched by. */
+  contentHash: string;
+  mimeType: string;
 }
 
 // ---------------------------------------------------------------------------

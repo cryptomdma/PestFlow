@@ -117,4 +117,22 @@ export async function bootstrapEmail(): Promise<void> {
   }
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS email_provider_messages_message_id_uidx ON email_provider_messages (message_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_provider_messages_provider_message_idx ON email_provider_messages (provider, provider_message_id)`);
+
+  // Pass 50 (C6.3h): the kept invoice copies a message carried when it carried
+  // more than one - a returned payment's notice attaches a PDF per reopened
+  // invoice. (An INVOICE message's one copy stays on email_messages.document_id.)
+  if (!(await tableExists("email_message_documents"))) {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS email_message_documents (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id varchar NOT NULL,
+        message_id varchar NOT NULL CONSTRAINT email_message_documents_message_id_email_messages_id_fk REFERENCES email_messages(id),
+        document_id varchar NOT NULL CONSTRAINT email_message_documents_document_id_documents_id_fk REFERENCES documents(id),
+        created_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    console.log("[email-bootstrap] created table email_message_documents");
+  }
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS email_message_documents_message_document_uidx ON email_message_documents (message_id, document_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS email_message_documents_document_id_idx ON email_message_documents (document_id)`);
 }

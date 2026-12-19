@@ -18,7 +18,7 @@
 // webhook's provider-account id finds its organization.
 //
 // The page shows the company, the invoice's number / dates / Bill To name /
-// total / paid / balance and the stored PDF - no lines and no address of its
+// total / paid / balance and the PDF as it stands (Pass 50) - no lines and no address of its
 // own (the PDF prints them). It takes the provider's own form for exactly
 // what the invoice can still take (total less every unreleased application,
 // pending ones included) - the amount is the server's, never the browser's.

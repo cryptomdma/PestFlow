@@ -94,7 +94,9 @@ is added by `billing-profile-bootstrap.ts`, which owns that table; Pass 47 adds
 `email_messages.payment_id` / `payment_refund_id` there too; Pass 49 adds the return columns of `payments` and
 `payment_applications.released_by_return` in `payments-bootstrap.ts`, `opportunities.priority` / `payment_id` and the
 `BILLING` category in `service-scheduling-bootstrap.ts` - the key to `payments` is added by `payments-bootstrap.ts`, which
-runs later - and `email_messages.include_attachments` in `email-bootstrap.ts`), run in sequence on every server
+runs later - and `email_messages.include_attachments` in `email-bootstrap.ts`; Pass 50 replaces the index
+`documents_invoice_id_uidx` by `documents_invoice_hash_uidx` in `document-bootstrap.ts` and creates
+`email_message_documents` in `email-bootstrap.ts`), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.

@@ -94,6 +94,10 @@ export function renderInvoiceHtml(context: InvoiceDocumentContext): string {
     <div><span>Subtotal</span><span>${formatCents(context.subtotalCents)}</span></div>
     <div><span>Tax</span><span>${formatCents(context.taxCents)}</span></div>
     <div class="total"><span>${context.noChargeCoveredByAgreement ? "Amount Due" : "Total"}</span><span>${formatCents(context.totalCents)}</span></div>
+    ${context.balanceAsOf && context.amountPaidCents > 0 ? `<div><span>Paid</span><span>-${formatCents(context.amountPaidCents)}</span></div>` : ""}
+    ${context.balanceAsOf ? `<div class="total"><span>Balance Due</span><span>${formatCents(context.balanceDueCents)}</span></div>` : ""}
+    ${context.balanceAsOf && context.pendingAppliedCents > 0 ? `<div><span>Payment pending confirmation</span><span>${formatCents(context.pendingAppliedCents)}</span></div>` : ""}
+    ${context.balanceAsOf ? `<div><span>Balance as of ${escapeHtml(context.balanceAsOf)}</span><span></span></div>` : ""}
   </div>
   ${context.noChargeCoveredByAgreement ? `<div class="covered">${escapeHtml(NO_CHARGE_LABEL)}</div>` : ""}
   ${context.notes ? `<div class="notes">${escapeHtml(context.notes)}</div>` : ""}
