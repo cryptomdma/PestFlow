@@ -13,8 +13,8 @@ import { planRefundRelease, type PaymentRefundOptions } from "@shared/payments";
 import type { Payment } from "@shared/schema";
 
 // Pass 45 (PLAN_ROADMAP_V2.md C6.2e): refund all or PART of a payment, from
-// the payment's row on the location's ledger panel (the owner's decision 4a -
-// nothing is added to the invoice modal). The amount defaults to everything
+// the payment modal (payment-dialog.tsx; Pass 49 moved it off the payment's
+// row - nothing is on the invoice modal). The amount defaults to everything
 // still refundable. A card payment's refund goes back to the card through
 // the provider; cash, check and "other" record a refund made outside the app.
 //
@@ -39,7 +39,7 @@ export function RefundPaymentDialog({
   onOpenChange,
 }: {
   /** The payment to refund; null = closed. */
-  payment: Payment | null;
+  payment: { id: string } | null;
   /** How the row names it: "Card payment of $100.00". */
   label: string;
   onOpenChange: (open: boolean) => void;

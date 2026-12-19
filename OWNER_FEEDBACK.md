@@ -123,6 +123,17 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
     - License # (technician) that is referenced automatically on service tickets; Home/starting address (all roles) ; other pertinent information
   > **Review (2026-10-08):** QUALIFIED — most of this exists since Pass 38 (PR #110, merged the day this was written): Settings → Users and technicians has Add / Edit for one person (name, email, phone, role, login status, the technician block) behind Manage Settings (`POST /api/users`, `PATCH /api/users/:id`), and the license number (`users.licenseId`) is copied onto every ticket the technician posts (the ticket's name / license snapshot, printed on the service report). Not built: a home / starting address on users (no column today; it is also Smart Schedule's prerequisite), and the login itself - a created user has no password until the invite / set-password flow lands. Both are roadmap **C5.9** (`PLAN_ROADMAP_V2.md` Phase 5 table), which now names the address; "other pertinent information" needs the fields named before it can be built. Not built in Pass 39 (C5.8, this session - a hygiene pass).
 
+## Settings - Email
+
+- [ ] **FB-029 — Let the user configure which payments send an automatic receipt** (owner, in session, 2026-12-17, on Pass 48's B1)
+  - "This setting should be configurable in settings by the user." Today one switch covers a fixed rule: a payment recorded against an invoice, collected at a visit, or made by card / settled bank debit; money recorded straight on the account sends none.
+  > **Review (2026-12-17):** ACCEPTED — not built (recorded after Pass 48 merged; no roadmap row yet, so the next session adds one). Proposed shape, to confirm first: under the receipts switch on Settings -> Email, a checkbox per case - against an invoice, at a visit, by card or bank debit, straight on the account - with today's rule as the starting values (the last one off, per decision 1d).
+  > **Review (2026-12-17, Pass 49):** ACCEPTED — added as roadmap row **C6.3g** (`PLAN_ROADMAP_V2.md` Phase 6 table, with FB-030; listed in `CURRENT_FOCUS.md` "Next up"), unscheduled. Not built in Pass 49 (decision 0).
+- [ ] **FB-030 — Who a refund notice goes to when the payer typed an address on the pay-link page** (owner, in session, 2026-12-17, on Pass 48's B4)
+  - "I'm not sure how I feel about B4, maybe that should be a setting for the user too." Today an automatic notice always goes to the Bill To address, never to the address typed for the receipt.
+  > **Review (2026-12-17):** QUALIFIED — the owner is undecided; not built, no roadmap row yet. Open question: a setting with Bill To address (today) / the address the payer typed / both. For the typed address: that person paid, and the money goes back to their card. Against: it was given for one receipt only (Pass 48, 3c), so the pay page's wording would have to say it may be used for a refund too. Recommendation: build it with FB-029, Bill To as the default. Either way the office can already type any address with Send notice.
+  > **Review (2026-12-17, Pass 49):** QUALIFIED — on roadmap row **C6.3g** with FB-029, the question still open there (Bill To / the typed address / both). Not built in Pass 49 (decision 0).
+
 ## Archive
 
 - [x] **FB-023 — isolate payment type per agreement** (Agreements Tab; owner, 2026-10-09, with his answers of 2026-12-02 and 2026-12-03)

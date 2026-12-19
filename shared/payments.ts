@@ -30,11 +30,15 @@ export const MANUAL_PAYMENT_METHODS = ["CASH", "CHECK", "OTHER"] as const;
  * FAILED: a card charge the provider declined, or one the bank would only
  *   approve with the cardholder present. Kept as the record of the attempt;
  *   it carries no value and is never applied.
+ * RETURNED: a check, money order or cashier's check the bank sent back (Pass
+ *   49, C6.5; shared/returned-payments.ts). Every invoice it covered was
+ *   released and reopened in the act that marked it; it carries no value and
+ *   never changes again. Not a void - it was not recorded in error.
  * AUTHORIZED is named for an authorize-then-capture flow nothing uses.
  * A card charge is PENDING only between the row being written and the
  *   provider answering (or while the provider reports it as processing).
  */
-export const PAYMENT_STATUSES = ["PENDING", "CONFIRMED", "VOIDED", "REFUNDED", "AUTHORIZED", "CAPTURED", "FAILED"] as const;
+export const PAYMENT_STATUSES = ["PENDING", "CONFIRMED", "VOIDED", "REFUNDED", "AUTHORIZED", "CAPTURED", "FAILED", "RETURNED"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 /** A payment in one of these states has value: it can be applied, and (once
@@ -88,6 +92,7 @@ export function paymentIsRefundable(payment: { status: string; amountCents: numb
  */
 export function describeReceiptBlock(payment: { status: string; method: string; amountCents: number; refundedCents?: number | null }): string | null {
   if (payment.status === "VOIDED") return "The payment was voided, so it has no receipt.";
+  if (payment.status === "RETURNED") return "The payment was returned by the bank, so it has no receipt.";
   if (payment.status === "FAILED") return "The payment did not go through, so it has no receipt.";
   if (payment.status === "REFUNDED" || paymentNetCents(payment) <= 0) return "The payment was refunded in full, so it has no receipt.";
   if (paymentCountsAsPaid(payment.status)) return null;
@@ -214,6 +219,7 @@ const STATUS_LABELS: Record<PaymentStatus, string> = {
   AUTHORIZED: "Authorized",
   CAPTURED: "Captured",
   FAILED: "Failed",
+  RETURNED: "Returned",
 };
 
 const CREDIT_MEMO_REASON_LABELS: Record<CreditMemoReasonCode, string> = {
@@ -327,6 +333,10 @@ export interface PaymentListRow {
   confirmedAt: string | null;
   voidReason: string | null;
   refundReason: string | null;
+  /** Pass 49: the day the bank returned it and why (a RETURNED row). */
+  returnedOn: string | null;
+  returnReason: string | null;
+  returnNote: string | null;
   /** Pass 41: why a card charge did not go through (a FAILED row). */
   failureMessage: string | null;
   customerLabel: string;
@@ -406,7 +416,7 @@ export interface CollectionsTotals {
   confirmedCents: number;
   confirmedCount: number;
   totalCents: number;
-  /** Voided / refunded payments in the range: listed so the count is honest, never summed - they hold no value. Since Pass 45 the cents also carry the refunded PART of a payment that still holds the rest (which is not counted here: it is counted above, for what is left of it). */
+  /** Voided / refunded / returned payments in the range: listed so the count is honest, never summed - they hold no value. Since Pass 45 the cents also carry the refunded PART of a payment that still holds the rest (which is not counted here: it is counted above, for what is left of it). */
   excludedCount: number;
   excludedCents: number;
 }
@@ -415,6 +425,8 @@ export interface CollectionsReport {
   receivedFrom: string;
   receivedTo: string;
   totals: CollectionsTotals;
+  /** Pass 49 (C6.5, decision 8b): payments the bank RETURNED in the range, by the day they came back - whatever day they were received. Beside the totals, never netted: it is what the bank's own debit for the period says. */
+  returned: { count: number; cents: number };
   /** Ascending by day. */
   byDay: CollectionsBucket[];
   /** Largest total first; money with no recorded collector last. */
@@ -461,9 +473,15 @@ function addToBucket(bucket: CollectionsBucket, row: CollectionsInput): void {
  * in PART (Pass 45) counts for what is left of it, on the day it was received,
  * and the refunded part joins the excluded cents. The caller supplies
  * rows already limited to the range - this function does not re-filter, so the
- * range on the result is a label, not a fence.
+ * range on the result is a label, not a fence. A RETURNED payment (Pass 49) is
+ * excluded on the day it was received like a voided one; `returned` is the
+ * caller's own figure by the day it came back.
  */
-export function summarizeCollections(rows: CollectionsInput[], range: { receivedFrom: string; receivedTo: string }): CollectionsReport {
+export function summarizeCollections(
+  rows: CollectionsInput[],
+  range: { receivedFrom: string; receivedTo: string },
+  returned: { count: number; cents: number } = { count: 0, cents: 0 },
+): CollectionsReport {
   const totals: CollectionsTotals = { pendingCents: 0, pendingCount: 0, confirmedCents: 0, confirmedCount: 0, totalCents: 0, excludedCount: 0, excludedCents: 0 };
   const byDay = new Map<string, CollectionsBucket>();
   const byCollector = new Map<string, CollectionsBucket>();
@@ -509,6 +527,7 @@ export function summarizeCollections(rows: CollectionsInput[], range: { received
     receivedFrom: range.receivedFrom,
     receivedTo: range.receivedTo,
     totals,
+    returned,
     byDay: Array.from(byDay.values()).sort((a, b) => a.key.localeCompare(b.key)),
     byCollector: Array.from(byCollector.values()).sort((a, b) => {
       if (!a.key !== !b.key) return a.key ? -1 : 1;

@@ -2,9 +2,10 @@
 // PLAN_ROADMAP_V2.md B7 / C4.1, Pass 25): two axes, not one.
 //
 // - `categoryKey` is the REASON the opportunity exists. It is a key of the
-//   settings-managed `opportunity_categories` list, seeded with the five keys
-//   below and no others (owner, second review of 2026-09-19): Settings edits
-//   labels, order and the active flag; nothing creates or deletes a key.
+//   settings-managed `opportunity_categories` list, seeded with the six keys
+//   below and no others (five by the owner's second review of 2026-09-19;
+//   BILLING by Pass 49, C6.5): Settings edits labels, order and the active
+//   flag; nothing creates or deletes a key.
 // - `workType` says what the work would be if it converts: AGREEMENT or
 //   ONE_TIME.
 //
@@ -34,8 +35,8 @@ export function describeOpportunityWorkType(workType: string | null | undefined)
   return OPPORTUNITY_WORK_TYPE_LABELS[workType as OpportunityWorkType] ?? workType;
 }
 
-/** The five category keys, in seed order. The Settings card can rename and reorder them, never add or delete. */
-export const OPPORTUNITY_CATEGORY_KEYS = ["NEW_SALE", "SERVICE_DUE", "RESCHEDULE", "WINBACK", "RETENTION"] as const;
+/** The six category keys, in seed order. The Settings card can rename and reorder them, never add or delete. */
+export const OPPORTUNITY_CATEGORY_KEYS = ["NEW_SALE", "SERVICE_DUE", "RESCHEDULE", "WINBACK", "RETENTION", "BILLING"] as const;
 export type OpportunityCategoryKey = (typeof OPPORTUNITY_CATEGORY_KEYS)[number];
 
 export const OPPORTUNITY_CATEGORY_SEED: ReadonlyArray<{ key: OpportunityCategoryKey; label: string; sortOrder: number }> = [
@@ -44,6 +45,7 @@ export const OPPORTUNITY_CATEGORY_SEED: ReadonlyArray<{ key: OpportunityCategory
   { key: "RESCHEDULE", label: "Reschedule", sortOrder: 30 },
   { key: "WINBACK", label: "Win-back", sortOrder: 40 },
   { key: "RETENTION", label: "Retention", sortOrder: 50 },
+  { key: "BILLING", label: "Billing", sortOrder: 60 },
 ];
 
 export function isOpportunityCategoryKey(value: string): value is OpportunityCategoryKey {
@@ -77,6 +79,7 @@ export const OPPORTUNITY_SOURCES = [
   "APPOINTMENT_CANCELLATION_REVIEW",
   "APPOINTMENT_CANCELLATION_WINBACK",
   "NON_CONTRACT_FOLLOW_UP",
+  "PAYMENT_RETURNED",
 ] as const;
 export type OpportunitySource = (typeof OPPORTUNITY_SOURCES)[number];
 
@@ -88,6 +91,7 @@ export const OPPORTUNITY_SOURCE_LABELS: Record<OpportunitySource, string> = {
   APPOINTMENT_CANCELLATION_REVIEW: "Canceled appointment review",
   APPOINTMENT_CANCELLATION_WINBACK: "Cancelled service win-back",
   NON_CONTRACT_FOLLOW_UP: "Service follow-up",
+  PAYMENT_RETURNED: "Returned payment",
 };
 
 export function describeOpportunitySource(source: string | null | undefined): string {
@@ -114,6 +118,8 @@ export interface OpportunityTaxonomy {
  *   APPOINTMENT_CANCELLATION_WINBACK -> WINBACK     / by the source service's agreement (ONE_TIME in practice:
  *                                                     the disposition never cancels an agreement service)
  *   NON_CONTRACT_FOLLOW_UP           -> SERVICE_DUE / ONE_TIME
+ *   PAYMENT_RETURNED                 -> BILLING     / ONE_TIME (no work converts from it - the axis is required, so it
+ *                                                     takes the neutral value)
  *
  * WINBACK's one automatic source is the cancel flow (Pass 27, C4.2): the
  * office cancelling a one-time service off an appointment. `hasAgreement` is
@@ -135,9 +141,34 @@ export function taxonomyForSource(source: string | null | undefined, hasAgreemen
       return { categoryKey: "WINBACK", workType: hasAgreement ? "AGREEMENT" : "ONE_TIME", mapped: true };
     case "NON_CONTRACT_FOLLOW_UP":
       return { categoryKey: "SERVICE_DUE", workType: "ONE_TIME", mapped: true };
+    case RETURNED_PAYMENT_SOURCE:
+      return { categoryKey: "BILLING", workType: "ONE_TIME", mapped: true };
     default:
       return { categoryKey: "SERVICE_DUE", workType: hasAgreement ? "AGREEMENT" : "ONE_TIME", mapped: false };
   }
+}
+
+// Pass 49 (PLAN_ROADMAP_V2.md C6.5): a payment the bank returned is followed
+// up as an opportunity - the office's one queue with an assignee. It is an
+// alert, not a sale: priority HIGH flags it in the queue, the sidebar and the
+// location's tab; it converts to nothing; it is resolved by the ledger or by
+// hand, never by a sales disposition (server/storage.ts).
+export const RETURNED_PAYMENT_SOURCE = "PAYMENT_RETURNED" satisfies OpportunitySource;
+
+export const OPPORTUNITY_PRIORITIES = ["NORMAL", "HIGH"] as const;
+export type OpportunityPriority = (typeof OPPORTUNITY_PRIORITIES)[number];
+
+/** Still needs someone: not converted and not dismissed. */
+export function isOpportunityOpen(status: string): boolean {
+  return status === "OPEN" || status === "CONTACTED";
+}
+
+/** High priority first, then the date it is next due. */
+export function compareOpportunities(
+  a: { priority: string; nextActionDate: string | null; dueDate: string },
+  b: { priority: string; nextActionDate: string | null; dueDate: string },
+): number {
+  return Number(b.priority === "HIGH") - Number(a.priority === "HIGH") || (a.nextActionDate || a.dueDate).localeCompare(b.nextActionDate || b.dueDate);
 }
 
 export const OPPORTUNITY_STATUSES = ["OPEN", "CONTACTED", "CONVERTED", "DISMISSED"] as const;

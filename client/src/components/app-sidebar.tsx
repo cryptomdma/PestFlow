@@ -21,6 +21,7 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarHeader,
@@ -28,6 +29,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
+import { useReturnedPaymentAlerts } from "@/lib/returned-payments";
 
 const mainNav = [
   { title: "Dashboard", url: "/", icon: LayoutDashboard },
@@ -53,6 +55,9 @@ const systemNav = [
 export function AppSidebar() {
   const [location] = useLocation();
   const { user, logout } = useAuth();
+  // Pass 49 (C6.5): returned payments nobody has settled or resolved yet.
+  const { data: returnedAlerts } = useReturnedPaymentAlerts();
+  const returnedCount = returnedAlerts?.length ?? 0;
 
   const isActive = (url: string) => {
     if (url === "/") return location === "/";
@@ -87,6 +92,9 @@ export function AppSidebar() {
                       <span>{item.title}</span>
                     </Link>
                   </SidebarMenuButton>
+                  {item.url === "/opportunities" && returnedCount > 0 ? (
+                    <SidebarMenuBadge className="bg-destructive text-white" title={`${returnedCount} returned ${returnedCount === 1 ? "payment needs" : "payments need"} follow-up`} data-testid="badge-nav-returned-payments">{returnedCount}</SidebarMenuBadge>
+                  ) : null}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>

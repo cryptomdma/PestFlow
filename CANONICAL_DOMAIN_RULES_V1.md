@@ -1367,6 +1367,7 @@ Opportunities represent human follow-up/action work. They can come from:
 * non-contract completed-service follow-up
 * agreement contact-required generated Services
 * cancellation recovery
+* a payment the bank returned (Pass 49) - the office's alert, not a sale
 * future retention-risk workflows
 
 Opportunities are not Appointments and do not automatically schedule work. They may convert to or link to Services depending on their source.
@@ -1376,8 +1377,8 @@ Opportunities are not Appointments and do not automatically schedule work. They 
 An Opportunity carries two required axes, never one mixed list:
 
 * `categoryKey` — the **reason** it exists: a key of the settings-managed `opportunity_categories`
-  list, seeded per org with `NEW_SALE`, `SERVICE_DUE`, `RESCHEDULE`, `WINBACK`, `RETENTION` and no
-  others (owner, 2026-09-19). Settings edits a category's label, order and active flag; nothing
+  list, seeded per org with `NEW_SALE`, `SERVICE_DUE`, `RESCHEDULE`, `WINBACK`, `RETENTION` (owner,
+  2026-09-19), `BILLING` (Pass 49) and no others. Settings edits a category's label, order and active flag; nothing
   creates or deletes a key. An inactive category stays on the rows that carry it and can be
   filtered on; it can no longer be chosen.
 * `workType` — what the work would be if it converts: `AGREEMENT` or `ONE_TIME`.
@@ -1390,14 +1391,29 @@ or reschedule-requested appointment is `RESCHEDULE` (work type by the service's 
 agreement's initial service is `NEW_SALE`, and a one-time service the office cancels off an
 appointment is `WINBACK` (source `APPOINTMENT_CANCELLATION_WINBACK`, the cancel flow's own source
 since Pass 27 / C4.2 - the same review source on a field handoff requeues the service and stays
-`RESCHEDULE`); `WINBACK` can also be chosen by hand. `opportunityType` (free text) is the display
-label only - transitional, not an axis.
+`RESCHEDULE`); `WINBACK` can also be chosen by hand; a returned payment (source `PAYMENT_RETURNED`) is
+`BILLING`, work type `ONE_TIME` because the axis is required - no work comes of it. `opportunityType` (free
+text) is the display label only - transitional, not an axis.
 
 An Opportunity may be **assigned** to one user (`assignedUserId`, a `users` FK; `assignedAt`
 stamped on every change, null when unassigned). Assigning, reassigning and unassigning by hand need
 `ASSIGN_OPPORTUNITY` (support and above); a technician sees the queue and "My opportunities" but
 assigns nothing. Every assignee, category or work-type change is an audit `update` on the
 `opportunity` entity naming the users before and after.
+
+### Canonical rule — the returned-payment alert (PLAN_ROADMAP_V2.md C6.5; owner 2026-12-17; Pass 49)
+
+* A Payment marked Returned (§13) opens **one Opportunity** that names it (`paymentId`, unique), in the same
+  transaction. It is assigned like any other: by the assignment rules at creation (a rule on the source "Returned
+  payment" names the AR manager), then by hand.
+* `priority` is `NORMAL` or `HIGH`. A returned payment is `HIGH`, nothing else is, and nothing edits it. High
+  priority sorts first and is flagged in the queue and on the Location's tab.
+* It **converts to nothing**, and no closing disposition applies to it; a call or a note may be logged on it.
+* It **closes by itself** when every Invoice the return reopened, and the fee's Invoice, is `PAID` or `VOID` - money
+  awaiting confirmation does not close it - and opens again if one of them is owed again, unless a later return of
+  another Payment is what reopened that Invoice (that return has its own).
+* It is **resolved by hand** (`APPLY_PAYMENT`, an optional note); one that reopened no Invoice closes only this way. One
+  resolved by hand is never reopened by the ledger.
 
 ### Canonical rule — assignment rules and zones (PLAN_ROADMAP_V2.md C4.1b, B7; Pass 26)
 
@@ -1414,7 +1430,7 @@ needs a stable zone id to reference and an order, which an `app_settings` JSON l
   `shared/opportunity-assignment.ts`): four nullable matchers - category key, work type, zone,
   source - and one `users` FK, in a sort order. A null matcher matches anything.
 
-At every creation - the four runtime writers insert through one storage path,
+At every creation - the runtime writers insert through one storage path,
 `insertOpportunityTx` - the active rules are tried in order against the row's two axes, its source
 and its Location's zip, and the **first match assigns**: `assignedUserId` / `assignedAt` are
 stamped on the insert itself and `assignedByRuleId` names the rule. No match leaves the row
@@ -1607,8 +1623,8 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   "Canonical rule - the pay link" below).
 * Cash, check and "other" post `PENDING`; a check confirms on clearance, cash only by a user with
   cash-handling authority. A pending payment may be applied and shows on the invoice; it **counts**
-  only once confirmed. The customer's receipt does not wait for that (Pass 48). A check that bounces after it
-  was confirmed is undone by hand - release, then void; a returned-payment action is C6.5.
+  only once confirmed. The customer's receipt does not wait for that (Pass 48). A check that bounces is marked
+  **Returned** (Pass 49; "returned payments" below).
 * The unapplied balance lives at the **Location** (rule 1: location is the canonical customer record),
   never the customer. A payment may be **designated** toward an Agreement — intent, recorded at
   collection. **Application** to an Invoice is the fact, an explicit, role-gated, audit-logged act.
@@ -1779,6 +1795,26 @@ PDF keeps; the ticket's own report stays separately openable and follows the tic
 * Nothing is stamped on the Payment; its messages are the record. Voiding a Payment sends nothing; a receipt still
   queued then is not sent.
 
+### Canonical rule — returned payments (PLAN_ROADMAP_V2.md C6.5; owner 2026-12-17; Pass 49)
+
+* **Returned is neither a void nor a refund.** A void says the Payment was recorded in error; a refund is money the
+  office gave back; a returned Payment was real and the money never came. It has its own status, holds no value,
+  and never changes again: a mistake, or a check deposited a second time, is a **new** Payment.
+* **A check or "other" only** (a money order, a cashier's check). Cash is released and voided; a card payment is
+  refunded. A Payment still awaiting confirmation may be returned only if the organization's setting allows it. One
+  refunded in full covers no Invoice and is refused; one refunded in part may be returned.
+* **One act** (`VOID_PAYMENT`): every Application is released with the reason, each Invoice reopens for exactly what
+  the Payment covered, what was unapplied leaves the Location's account. It records why (a fixed list; "other" needs
+  a note), who, and **the day the bank returned it**.
+* **A returned-check fee is optional and is its own Invoice** - untaxed, naming the check, issued with the return
+  (`GENERATE_INVOICE` as well). The original Invoice's prices never change. Waiving the fee is voiding its Invoice.
+* **The office is alerted** by an Opportunity ("the returned-payment alert", §Opportunities). **The customer is told
+  only by a click**: the notice names the Payment, each reopened Invoice and the fee with what is owed now, with their
+  PDFs and a pay link each if the office leaves the boxes checked. It never carries the bank's reason, the note or the memo.
+* **Reports**: the Payment stops counting on the day it was received; the collections report states what came back
+  in a period by the return date, beside the totals and never netted; the statement shows the return on its own date; the
+  Invoice ages from its own dates, as if it had not been paid.
+
 ### Required fields
 
 * id
@@ -1838,7 +1874,8 @@ Money collection or recorded payment event.
 * status (`PENDING` | `CONFIRMED` | `VOIDED` | `REFUNDED` for the manual instruments; a card payment
   is `PENDING` only until the provider answers, then `CAPTURED` (counts at once) or `FAILED` (holds
   nothing); `REFUNDED` once NOTHING of it is left - a payment refunded in part keeps `CONFIRMED` /
-  `CAPTURED`; `AUTHORIZED` is named and unused.
+  `CAPTURED`; `RETURNED` for a check or "other" the bank sent back (Pass 49), with `returnedOn`, `returnReason`,
+  `returnNote`, who and when, and `returnFeeInvoiceId`; `AUTHORIZED` is named and unused.
   `paymentHoldsValue` = PENDING | CONFIRMED | CAPTURED and `paymentCountsAsPaid` = CONFIRMED | CAPTURED
   in `shared/payments.ts` are the two predicates every rollup, aging figure and statement reads - they say
   WHETHER a payment counts; `paymentNetCents` says for HOW MUCH)
@@ -1921,6 +1958,10 @@ and, for a notice, at its `payment_refunds` row (`paymentRefundId`); nothing abo
 automatic one is written in the same transaction as the money, behind a savepoint, under the Payment's or the
 refund's own request key - so a repeated request, a worker's retry or a second webhook delivery adds none. The rule
 is §13 "payment receipts and refund notices".
+
+**A returned payment (Pass 49, C6.5)** keeps its applications, released and flagged `releasedByReturn` - which is how
+the Invoices it reopened are known from then on. The notice is an `email_messages` row of kind `PAYMENT_RETURN_NOTICE`
+on the Payment; its PDFs are rendered for that message and not stored. The rule is §13 "returned payments".
 
 **A keyed-in card (Pass 43, C6.2c - "Process card").** Two routes under `CHARGE_CARD`:
 `POST /api/locations/:locationId/card-payments/intent` asks the provider for an on-session payment intent when
@@ -2180,7 +2221,13 @@ account statement's on the `customer` (account level, no location), a service re
 `refund_notice_emailed` / `refund_notice_email_failed` / `refund_notice_email_bounced` /
 `refund_notice_email_complained`; an automatic one is signed "System" throughout, one the customer asked for on the
 pay page "Customer (pay link)" when it goes out. One that had nobody to go to writes `*_email_failed` at once. The
-two switches are `app_setting` rows. The org's email provider account (`email_provider_account`: `created` /
+two switches are `app_setting` rows. Since Pass 49 (C6.5) a returned payment writes `payment_returned` on the
+**`payment`** (what it was before; the reason, the day, the invoices it reopened and the fee's invoice number after)
+and `payment_released` on each Invoice with the reason "Returned - <why>", signed by the user; the fee's Invoice writes its
+own creation; the alert resolved by hand writes `payment_return_resolved` on the payment, and one the ledger closes or
+reopens writes no audit row (the Opportunity's activity list has it); the notice writes `return_notice_emailed` /
+`return_notice_email_failed` / `return_notice_email_bounced` / `return_notice_email_complained` on the payment. The two
+settings are `app_setting` rows. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the

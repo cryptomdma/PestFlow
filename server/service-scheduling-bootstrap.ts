@@ -276,6 +276,20 @@ export async function bootstrapServiceSchedulingFoundation(): Promise<void> {
   await db.execute(sql`ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS dismissed_reason text`);
   await db.execute(sql`ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS assigned_user_id varchar`);
   await db.execute(sql`ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS assigned_at timestamp`);
+  // Pass 49 (PLAN_ROADMAP_V2.md C6.5): a returned payment's follow-up - the
+  // flag and the payment. The key to `payments` is added by payments-bootstrap,
+  // which runs later and owns that table.
+  for (const [column, ddl] of [
+    ["priority", "priority text NOT NULL DEFAULT 'NORMAL'"],
+    ["payment_id", "payment_id varchar"],
+  ]) {
+    const existing = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'opportunities' AND column_name = ${column}`);
+    if (existing.rows.length === 0) {
+      await db.execute(sql.raw(`ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS ${ddl}`));
+      console.log(`[service-scheduling-bootstrap] added column opportunities.${column}`);
+    }
+  }
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS opportunities_payment_id_uidx ON opportunities (payment_id) WHERE payment_id IS NOT NULL`);
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS opportunity_dispositions (
@@ -661,8 +675,8 @@ async function bootstrapOpportunityTaxonomy(): Promise<void> {
     }
     if (inserted.length) {
       console.log(
-        `[service-scheduling-bootstrap] Pass 25: opportunity_categories seeded for org "${org.name}" (${org.id}) - ${inserted.length} row(s): ` +
-          `${inserted.join(", ")}. The five keys are the list; Settings edits labels, order and the active flag.`,
+        `[service-scheduling-bootstrap] opportunity_categories seeded for org "${org.name}" (${org.id}) - ${inserted.length} row(s): ` +
+          `${inserted.join(", ")}. The keys are a fixed list; Settings edits labels, order and the active flag.`,
       );
     }
   }

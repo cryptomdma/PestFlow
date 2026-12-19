@@ -92,6 +92,12 @@ export async function bootstrapEmail(): Promise<void> {
       console.log(`[email-bootstrap] added column email_messages.${column}`);
     }
   }
+  // Pass 49 (C6.5): a returned payment's notice can go without the invoices' PDFs.
+  const hasAttachmentsColumn = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_messages' AND column_name = 'include_attachments'`);
+  if (hasAttachmentsColumn.rows.length === 0) {
+    await db.execute(sql`ALTER TABLE email_messages ADD COLUMN IF NOT EXISTS include_attachments boolean NOT NULL DEFAULT true`);
+    console.log("[email-bootstrap] added column email_messages.include_attachments");
+  }
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_document_id_idx ON email_messages (document_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_service_record_id_idx ON email_messages (service_record_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_payment_id_idx ON email_messages (payment_id)`);

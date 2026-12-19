@@ -283,6 +283,18 @@ export type AuditAction =
   | "refund_notice_email_failed"
   | "refund_notice_email_bounced"
   | "refund_notice_email_complained"
+  // Pass 49 (C6.5), all on the `payment`. `payment_returned`: the bank sent it
+  // back (reason, day, the invoices it reopened, the fee invoice); each
+  // reopened invoice also gets its own `payment_released`.
+  // `payment_return_resolved`: a person closed the follow-up by hand - the
+  // ledger closing it writes none. `return_notice_*`: the customer's notice,
+  // the same four outcomes as every message.
+  | "payment_returned"
+  | "payment_return_resolved"
+  | "return_notice_emailed"
+  | "return_notice_email_failed"
+  | "return_notice_email_bounced"
+  | "return_notice_email_complained"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -373,6 +385,12 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   refund_notice_email_failed: "Refund notice email failed",
   refund_notice_email_bounced: "Refund notice email bounced",
   refund_notice_email_complained: "Refund notice email marked as spam",
+  payment_returned: "Payment returned",
+  payment_return_resolved: "Returned payment resolved",
+  return_notice_emailed: "Returned payment notice emailed",
+  return_notice_email_failed: "Returned payment notice email failed",
+  return_notice_email_bounced: "Returned payment notice email bounced",
+  return_notice_email_complained: "Returned payment notice email marked as spam",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",

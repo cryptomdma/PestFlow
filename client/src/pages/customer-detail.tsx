@@ -95,6 +95,9 @@ import { describeInitialCharge, formatInitialChargeType, initialChargeFromTempla
 import { InitialChargeFormFields, initialChargeFieldsFrom, initialChargeFormStateFrom, validateInitialChargeFormState } from "@/components/initial-charge-fields";
 import { InitialChargeDuePrompt, type WithInitialChargeDue } from "@/components/initial-charge-due-prompt";
 import { InvoiceRowLedger, LocationLedgerPanel } from "@/components/location-ledger-panel";
+import { PaymentDialog } from "@/components/payment-dialog";
+import { describeReturnedAlert, useReturnedPaymentAlerts } from "@/lib/returned-payments";
+import { compareOpportunities, RETURNED_PAYMENT_SOURCE } from "@shared/opportunities";
 import { InvoiceDetailDialog } from "@/components/invoice-detail-dialog";
 import { StatementDialog } from "@/components/statement-dialog";
 import { CustomerAgingChips, LocationAgingStrip, LocationAgingSummaryRow } from "@/components/aging-strip";
@@ -103,7 +106,7 @@ import { InvoiceStatusBadge } from "@/components/invoice-status-badge";
 import {
   ArrowLeft, Mail, Phone, MapPin, Plus, Calendar, FileText, MessageSquare,
   ClipboardList, Building2, User, ChevronDown, ArrowUpRight, StickyNote,
-  History,
+  Flag, History,
   CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target,
 } from "lucide-react";
 import type { Account, AuditLog, Customer, Contact, Location, Appointment, Invoice, Service, ServiceRecord, ProductApplication, Communication, CustomerNote, BillingPlan, BillingProfile, BillingProfileTemplate, NoteRevision, Agreement, AgreementCancellationPolicy, AgreementTemplate, AgreementType, ServiceType, Technician, Opportunity, OpportunityCategory, OpportunityDisposition } from "@shared/schema";
@@ -4148,12 +4151,13 @@ function OpportunitiesTab({
   const [selectedDispositionId, setSelectedDispositionId] = useState<string | null>(null);
   const [historyOpportunity, setHistoryOpportunity] = useState<Opportunity | null>(null);
   const [convertOpportunity, setConvertOpportunity] = useState<Opportunity | null>(null);
+  const [openPaymentId, setOpenPaymentId] = useState<string | null>(null);
 
   const serviceTypeNameById = useMemo(() => new Map((serviceTypes ?? []).map((serviceType) => [serviceType.id, serviceType.name])), [serviceTypes]);
   const sortedOpportunities = useMemo(() => {
     return [...(opportunities ?? [])]
       .filter((opportunity) => opportunity.status !== "CONVERTED" && opportunity.status !== "DISMISSED")
-      .sort((a, b) => (a.nextActionDate || a.dueDate).localeCompare(b.nextActionDate || b.dueDate));
+      .sort(compareOpportunities);
   }, [opportunities]);
   const activeDispositions = (dispositions ?? []).filter((item) => item.isActive && item.key !== "CONVERTED_TO_SERVICE");
   const invalidateOpportunities = () => {
@@ -4184,6 +4188,7 @@ function OpportunitiesTab({
               <div className="flex items-center gap-2">
                 <p className="font-medium">{opportunity.opportunityType || serviceTypeNameById.get(opportunity.serviceTypeId || "") || "Opportunity"}</p>
                 <Badge variant="outline">{opportunity.status}</Badge>
+                {opportunity.priority === "HIGH" ? <Badge variant="destructive">High priority</Badge> : null}
               </div>
               <OpportunityTaxonomyChips className="mt-1.5" opportunity={opportunity} categories={opportunityCategories} users={orgUsers} />
               <p className="mt-1 text-sm text-muted-foreground">Next action {formatDateOnly(opportunity.nextActionDate || opportunity.dueDate)}</p>
@@ -4198,7 +4203,7 @@ function OpportunitiesTab({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {activeDispositions.map((disposition) => (
+                  {activeDispositions.filter((disposition) => opportunity.source !== RETURNED_PAYMENT_SOURCE || !disposition.isTerminal).map((disposition) => (
                     <DropdownMenuItem
                       key={disposition.id}
                       onClick={() => {
@@ -4214,13 +4219,19 @@ function OpportunitiesTab({
               <Button type="button" variant="outline" size="sm" onClick={() => setHistoryOpportunity(opportunity)}>
                 View History
               </Button>
-              <Button type="button" size="sm" disabled={opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED"} onClick={() => setConvertOpportunity(opportunity)}>
-                Convert to Service
-              </Button>
+              {/* Pass 49 (C6.5): a returned payment is resolved from its payment, never converted. */}
+              {opportunity.source === RETURNED_PAYMENT_SOURCE ? (
+                <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)}>Open payment</Button>
+              ) : (
+                <Button type="button" size="sm" disabled={opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED"} onClick={() => setConvertOpportunity(opportunity)}>
+                  Convert to Service
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>
       ))}
+      <PaymentDialog paymentId={openPaymentId} onOpenChange={(open) => !open && setOpenPaymentId(null)} />
       <OpportunityDispositionDialog
         open={!!selectedOpportunity && !!selectedDispositionId}
         onOpenChange={(open) => {
@@ -4320,6 +4331,9 @@ export default function CustomerDetail() {
   // Pass 14 (C2.4): the customer's aging, derived - the header card's chips
   // read the rollup, the location profile's strip reads the selected
   // location's entry. Refreshed by invalidateInvoiceViews with the ledger.
+  // Pass 49 (C6.5): the customer's returned payments still needing follow-up, at any location.
+  const { data: returnedAlerts } = useReturnedPaymentAlerts(customerId);
+  const [openReturnedPaymentId, setOpenReturnedPaymentId] = useState<string | null>(null);
   const { data: customerAging, isLoading: customerAgingLoading } = useQuery<CustomerAging>({ queryKey: ["/api/customers", customerId, "aging"], enabled: !!customerId });
 
   const { data: locationCounts } = useQuery<{ contacts: number; appointments: number; agreements: number; services: number; invoices: number; communications: number; opportunities: number }>({
@@ -4576,6 +4590,12 @@ export default function CustomerDetail() {
                       {locationBilling?.paymentMethod ? <span data-testid="chip-billing-card"> · {describeStoredPaymentMethodShort(locationBilling.paymentMethod)}</span> : null}
                     </Badge>
                     <CustomerAgingChips aging={customerAging} locationCount={allLocations?.length ?? 0} />
+                    {(returnedAlerts ?? []).map((alert) => (
+                      <button key={alert.paymentId} type="button" onClick={() => setOpenReturnedPaymentId(alert.paymentId)} title={`${alert.locationName} - ${alert.returnLabel}. Open the payment.`} data-testid={`chip-returned-payment-${alert.paymentId}`}>
+                        <Badge variant="destructive" className="text-xs">{describeReturnedAlert(alert)}</Badge>
+                      </button>
+                    ))}
+                    <PaymentDialog paymentId={openReturnedPaymentId} onOpenChange={(open) => !open && setOpenReturnedPaymentId(null)} />
                     <TechnicianPreferenceChips entries={activeLocationPreferences?.accountRows ?? []} testIdPrefix="chip-account-technician-preference" />
                   </div>
                 </div>
@@ -4799,7 +4819,7 @@ export default function CustomerDetail() {
             <TabsTrigger value="contacts" data-testid="tab-contacts"><User className="h-3 w-3 mr-1" /> Contacts ({locationCounts?.contacts ?? contacts?.length ?? 0})</TabsTrigger>
             <TabsTrigger value="agreements" data-testid="tab-agreements"><Calendar className="h-3 w-3 mr-1" /> Agreements ({locationCounts?.agreements ?? 0})</TabsTrigger>
             <TabsTrigger value="services" data-testid="tab-services"><ClipboardList className="h-3 w-3 mr-1" /> Services ({locationCounts?.services ?? 0})</TabsTrigger>
-            <TabsTrigger value="opportunities" data-testid="tab-opportunities"><Target className="h-3 w-3 mr-1" /> Opportunities ({locationCounts?.opportunities ?? 0})</TabsTrigger>
+            <TabsTrigger value="opportunities" data-testid="tab-opportunities"><Target className="h-3 w-3 mr-1" /> Opportunities ({locationCounts?.opportunities ?? 0}){returnedAlerts?.some((alert) => alert.locationId === activeLocationId) ? <Flag className="ml-1 h-3 w-3 fill-destructive text-destructive" aria-label="A returned payment needs follow-up" data-testid="flag-opportunities-tab" /> : null}</TabsTrigger>
             <TabsTrigger value="invoices" data-testid="tab-invoices"><FileText className="h-3 w-3 mr-1" /> Invoices ({locationCounts?.invoices ?? 0})</TabsTrigger>
             <TabsTrigger value="comms" data-testid="tab-comms"><MessageSquare className="h-3 w-3 mr-1" /> Comms ({locationCounts?.communications ?? 0})</TabsTrigger>
             {/* No count: audit rows aren't part of the location-counts rollup, and a

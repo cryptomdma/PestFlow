@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
 import { invalidateInvoiceViews } from "@/lib/invalidate-invoice-views";
+import { formatDayKey } from "@/lib/returned-payments";
 import { formatCents } from "@shared/money";
 import { describeStoredPaymentMethod } from "@shared/payment-methods";
 import {
@@ -97,10 +98,11 @@ export function BatchChargeDialog({
     setEnqueued(null);
     void refetch();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A declined invoice is listed but starts unchecked (owner, decision 3d).
+  // A declined invoice is listed but starts unchecked (owner, decision 3d); so
+  // does one a returned check reopened (Pass 49, decision 2e).
   useEffect(() => {
     if (!open || runningKey) return;
-    setUnchecked(new Set(candidates.filter((candidate) => candidate.lastDecline).map((candidate) => candidate.invoiceId)));
+    setUnchecked(new Set(candidates.filter((candidate) => candidate.lastDecline || candidate.lastReturn).map((candidate) => candidate.invoiceId)));
   }, [open, data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selected = candidates.filter((candidate) => !unchecked.has(candidate.invoiceId));
@@ -256,6 +258,11 @@ export function BatchChargeDialog({
                             {describeStoredPaymentMethod(candidate.card)} - {CHARGE_CARD_SOURCE_LABELS[candidate.cardSource]}
                             {candidate.cardSource === "agreement" && candidate.agreementName ? ` (${candidate.agreementName})` : ""}
                           </p>
+                          {candidate.lastReturn ? (
+                            <p className="text-xs text-destructive" data-testid={`text-batch-charge-returned-${candidate.invoiceId}`}>
+                              Check returned{candidate.lastReturn.returnedOn ? ` ${formatDayKey(candidate.lastReturn.returnedOn)}` : ""}
+                            </p>
+                          ) : null}
                           {candidate.lastDecline ? (
                             <p className="text-xs text-destructive" data-testid={`text-batch-charge-declined-${candidate.invoiceId}`}>
                               Declined {new Date(candidate.lastDecline.at).toLocaleDateString()}{candidate.lastDecline.message ? `: ${candidate.lastDecline.message}` : ""}

@@ -277,9 +277,13 @@ History is written on the location, the customer or the ticket. **Landed in Pass
 payment receipts and refund notices by email - a **Receipt** button on the payment's row and **Send notice** on each
 refund's line, and two organization switches (off by default) that send them automatically. A cash or check receipt
 is available when the payment is recorded, not when the office confirms it (owner); money put straight on the
-account sends none by itself; a notice names no invoice; the pay-link page offers "Email me a receipt". Still to
-come: the receipt in the technician's hands (C6.3f), statements in a batch or on a schedule (C6.3e), ACH as a
-designed instrument (C6.4), bounced checks and returned payments (C6.5), the nightly auto-charge with its decline
+account sends none by itself; a notice names no invoice; the pay-link page offers "Email me a receipt". **Landed in
+Pass 49 (C6.5, 2026-12-17):** bounced checks - **Returned** in the new payment modal, for a check or "other": a status
+of its own, every invoice it paid reopened in one step, an optional returned-check fee as its own invoice, the office
+alerted by a high-priority opportunity that closes when the invoices are settled, and a notice to the customer offered,
+never automatic. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
+the technician's hands (C6.3f), statements in a batch or on a schedule (C6.3e), ACH as a
+designed instrument (C6.4), the nightly auto-charge with its decline
 notice (C6.6 - the nightly run charges nothing today). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:

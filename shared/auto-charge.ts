@@ -79,6 +79,12 @@ export interface AutoChargeLastDecline {
   message: string | null;
 }
 
+/** Pass 49 (C6.5): a check for this invoice came back from the bank. */
+export interface AutoChargeLastReturn {
+  /** YYYY-MM-DD. */
+  returnedOn: string | null;
+}
+
 /** One invoice the prompt offers. */
 export interface AutoChargeCandidate {
   invoiceId: string;
@@ -95,6 +101,8 @@ export interface AutoChargeCandidate {
   agreementName: string | null;
   /** Set when an earlier card charge for this invoice failed - listed, unchecked by default. */
   lastDecline: AutoChargeLastDecline | null;
+  /** Set when a returned payment reopened this invoice - listed, unchecked by default. */
+  lastReturn: AutoChargeLastReturn | null;
 }
 
 /** GET /api/invoices/auto-charge-candidates (CHARGE_CARD). */

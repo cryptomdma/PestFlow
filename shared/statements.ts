@@ -126,6 +126,8 @@ export interface StatementPaymentInput {
   refundedAt: string | Date | null;
   /** Pass 45 (C6.2e): the payment's completed refunds, each with its own amount and date. Omitted = none on record (a REFUNDED payment then falls back to `refundedAt`, whole). */
   refunds?: Array<{ amountCents: number; refundedAt: string | Date }>;
+  /** Pass 49 (C6.5): the day the bank returned it, YYYY-MM-DD - a RETURNED payment only. */
+  returnedOn?: string | null;
 }
 
 export interface StatementCreditMemoInput {
@@ -171,8 +173,10 @@ export interface StatementLedgerInput {
  * CREDIT_ON_ACCOUNT  a credit memo issued in the period with value still unapplied at the period's end: the same.
  * PAYMENT_REFUNDED   one refund of a payment made in the period (Pass 45: a payment can have several, each of part
  *                    of it): informational - the balance moves only through the applications a refund released.
+ * PAYMENT_RETURNED   a payment the bank returned in the period (Pass 49): informational. Its applications were
+ *                    released, so the invoices read as owed throughout and the payment itself is not listed.
  */
-export type StatementLineKind = "INVOICE" | "PAYMENT_APPLIED" | "CREDIT_APPLIED" | "PAYMENT_ON_ACCOUNT" | "CREDIT_ON_ACCOUNT" | "PAYMENT_REFUNDED";
+export type StatementLineKind = "INVOICE" | "PAYMENT_APPLIED" | "CREDIT_APPLIED" | "PAYMENT_ON_ACCOUNT" | "CREDIT_ON_ACCOUNT" | "PAYMENT_REFUNDED" | "PAYMENT_RETURNED";
 
 export interface StatementLine {
   kind: StatementLineKind;
@@ -314,6 +318,7 @@ const LINE_KIND_RANK: Record<StatementLineKind, number> = {
   PAYMENT_ON_ACCOUNT: 2,
   CREDIT_ON_ACCOUNT: 2,
   PAYMENT_REFUNDED: 3,
+  PAYMENT_RETURNED: 4,
 };
 
 /** Date, then an invoice before what was applied to it, then the reference - so a same-day charge and its payment read in order. */
@@ -351,7 +356,7 @@ function paymentNetAt(payment: StatementPaymentInput, cutoff: number): number {
   return Math.max(payment.amountCents - refunded, 0);
 }
 
-/** Whether a payment still held value at `cutoff`: PENDING and CONFIRMED do, for what is left of them; a REFUNDED one did until its last refund; VOIDED never did. */
+/** Whether a payment still held value at `cutoff`: PENDING and CONFIRMED do, for what is left of them; a REFUNDED one did until its last refund; VOIDED never did, and neither did a RETURNED one - the bank never paid it. */
 function paymentHeldValueAt(payment: StatementPaymentInput, cutoff: number): boolean {
   if (paymentHoldsValue(payment.status) || payment.status === "REFUNDED") return paymentNetAt(payment, cutoff) > 0;
   return false;
@@ -503,6 +508,25 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
           date: dayOf(receivedAt),
           at: new Date(receivedAt).toISOString(),
           description: `Payment received - ${describePaymentSource(payment)} ${formatCents(payment.amountCents)} - ${formatCents(unapplied)} on account, not applied to an invoice${payment.status === "PENDING" ? " - pending confirmation" : ""}`,
+          reference: payment.checkNumber ?? payment.referenceNumber ?? null,
+          invoiceId: null,
+          invoiceNumber: null,
+          chargeCents: 0,
+          creditCents: 0,
+          pendingCents: 0,
+          balanceCents: 0,
+        });
+      }
+    }
+    // Pass 49 (decision 8d): the bank's return, on the day it came back.
+    if (payment.status === "RETURNED" && payment.returnedOn) {
+      const returnedAt = Date.parse(`${payment.returnedOn}T00:00:00.000Z`);
+      if (inPeriod(returnedAt)) {
+        lines.push({
+          kind: "PAYMENT_RETURNED",
+          date: payment.returnedOn,
+          at: new Date(returnedAt).toISOString(),
+          description: `Payment returned - ${describePaymentSource(payment)} ${formatCents(payment.amountCents)} received ${dayOf(receivedAt)}`,
           reference: payment.checkNumber ?? payment.referenceNumber ?? null,
           invoiceId: null,
           invoiceNumber: null,

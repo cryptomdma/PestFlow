@@ -62,7 +62,9 @@ Mechanical reference only — stack, entry points, directories, environment. For
   -, `pay-link.ts` - the "pay this invoice" link: the flow, the limits, the refusal codes and what the office
   routes and the public page answer, Pass 44 -, `email.ts` - email delivery: the message states, who an
   invoice is emailed to, the shapes the Settings card, the Send dialog and the batch answer, the refusal codes
-  and the invoice email's fixed template (`buildInvoiceEmail`), Pass 46)
+  and the invoice email's fixed template (`buildInvoiceEmail`), Pass 46 -, `returned-payments.ts` - a check the bank
+  sent back: the reasons, who may be returned and why not, the two settings, the shapes of the payment modal and of the
+  alert, Pass 49)
 - `script/` — build/util scripts
 
 ## Migration convention
@@ -89,7 +91,10 @@ in `payment-methods-bootstrap.ts` beside `payment_provider_charges`; Pass 46's `
 is added by `billing-profile-bootstrap.ts`, which owns that table; Pass 47 adds
 `documents.statement_balance_cents` in `document-bootstrap.ts` and `email_messages.service_record_id` /
 `customer_id` / `location_id` in `email-bootstrap.ts` - each in the bootstrap that owns its table; Pass 48 adds
-`email_messages.payment_id` / `payment_refund_id` there too), run in sequence on every server
+`email_messages.payment_id` / `payment_refund_id` there too; Pass 49 adds the return columns of `payments` and
+`payment_applications.released_by_return` in `payments-bootstrap.ts`, `opportunities.priority` / `payment_id` and the
+`BILLING` category in `service-scheduling-bootstrap.ts` - the key to `payments` is added by `payments-bootstrap.ts`, which
+runs later - and `email_messages.include_attachments` in `email-bootstrap.ts`), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.

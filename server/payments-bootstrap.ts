@@ -248,4 +248,35 @@ export async function bootstrapPayments(): Promise<void> {
     console.log(`[payments-bootstrap] wrote a payment_refunds row for ${backfilled.rowCount} payment(s) refunded whole before Pass 45`);
   }
   await db.execute(sql`UPDATE payments SET refunded_cents = amount_cents WHERE status = 'REFUNDED' AND refunded_cents <> amount_cents`);
+
+  // Pass 49 (PLAN_ROADMAP_V2.md C6.5): a payment the bank returned - its
+  // stamps, the fee invoice issued with it, and which applications the return
+  // released. Nothing to backfill: no payment was RETURNED before this pass.
+  const returnColumns: Array<[string, string, string]> = [
+    ["payments", "returned_by_user_id", "varchar"],
+    ["payments", "returned_by_label", "text"],
+    ["payments", "returned_at", "timestamp"],
+    ["payments", "returned_on", "date"],
+    ["payments", "return_reason", "text"],
+    ["payments", "return_note", "text"],
+    ["payments", "return_fee_invoice_id", "varchar CONSTRAINT payments_return_fee_invoice_id_invoices_id_fk REFERENCES invoices(id)"],
+    ["payment_applications", "released_by_return", "boolean NOT NULL DEFAULT false"],
+  ];
+  for (const [table, column, ddl] of returnColumns) {
+    const existing = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table} AND column_name = ${column}`);
+    if (!existing.rows.length) {
+      await db.execute(sql.raw(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${ddl}`));
+      console.log(`[payments-bootstrap] added column ${table}.${column}`);
+    }
+  }
+  // opportunities.payment_id itself is added by service-scheduling-bootstrap.
+  const hasOpportunityKey = await db.execute(sql`
+    SELECT 1 FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+    WHERE c.contype = 'f' AND c.conrelid = 'opportunities'::regclass AND a.attname = 'payment_id'
+  `);
+  if (!hasOpportunityKey.rows.length) {
+    await db.execute(sql`ALTER TABLE opportunities ADD CONSTRAINT opportunities_payment_id_payments_id_fk FOREIGN KEY (payment_id) REFERENCES payments(id)`);
+    console.log("[payments-bootstrap] added key opportunities.payment_id -> payments.id");
+  }
 }
