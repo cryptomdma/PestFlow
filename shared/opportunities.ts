@@ -80,6 +80,7 @@ export const OPPORTUNITY_SOURCES = [
   "APPOINTMENT_CANCELLATION_WINBACK",
   "NON_CONTRACT_FOLLOW_UP",
   "PAYMENT_RETURNED",
+  "AUTO_CHARGE_DECLINED",
 ] as const;
 export type OpportunitySource = (typeof OPPORTUNITY_SOURCES)[number];
 
@@ -92,6 +93,7 @@ export const OPPORTUNITY_SOURCE_LABELS: Record<OpportunitySource, string> = {
   APPOINTMENT_CANCELLATION_WINBACK: "Cancelled service win-back",
   NON_CONTRACT_FOLLOW_UP: "Service follow-up",
   PAYMENT_RETURNED: "Returned payment",
+  AUTO_CHARGE_DECLINED: "Auto-charge declined",
 };
 
 export function describeOpportunitySource(source: string | null | undefined): string {
@@ -142,6 +144,7 @@ export function taxonomyForSource(source: string | null | undefined, hasAgreemen
     case "NON_CONTRACT_FOLLOW_UP":
       return { categoryKey: "SERVICE_DUE", workType: "ONE_TIME", mapped: true };
     case RETURNED_PAYMENT_SOURCE:
+    case AUTO_CHARGE_DECLINED_SOURCE:
       return { categoryKey: "BILLING", workType: "ONE_TIME", mapped: true };
     default:
       return { categoryKey: "SERVICE_DUE", workType: hasAgreement ? "AGREEMENT" : "ONE_TIME", mapped: false };
@@ -154,6 +157,21 @@ export function taxonomyForSource(source: string | null | undefined, hasAgreemen
 // location's tab; it converts to nothing; it is resolved by the ledger or by
 // hand, never by a sales disposition (server/storage.ts).
 export const RETURNED_PAYMENT_SOURCE = "PAYMENT_RETURNED" satisfies OpportunitySource;
+
+// Pass 51 (PLAN_ROADMAP_V2.md C6.6, decision 6a): the nightly job's charge
+// for an invoice was declined - the same kind of alert (BILLING, HIGH, tied
+// to a payment: the first declined attempt), one per invoice. It closes by
+// itself when the invoice is paid or void; unlike a returned payment it may
+// also be closed with any disposition, and it converts to nothing.
+export const AUTO_CHARGE_DECLINED_SOURCE = "AUTO_CHARGE_DECLINED" satisfies OpportunitySource;
+
+/** opportunities.dismissedReason of a decline alert the ledger closed. */
+export const AUTO_CHARGE_ALERT_SETTLED_REASON = "Settled - the invoice is paid or void";
+
+/** An alert about a payment rather than work to sell: it opens its payment and never converts to a service. */
+export function isPaymentAlertSource(source: string | null | undefined): boolean {
+  return source === RETURNED_PAYMENT_SOURCE || source === AUTO_CHARGE_DECLINED_SOURCE;
+}
 
 export const OPPORTUNITY_PRIORITIES = ["NORMAL", "HIGH"] as const;
 export type OpportunityPriority = (typeof OPPORTUNITY_PRIORITIES)[number];

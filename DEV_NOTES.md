@@ -372,6 +372,35 @@ invoices with more than one kept copy; `SELECT m.id, m.kind, d.invoice_id, d.con
 JOIN email_messages m ON m.id = e.message_id JOIN documents d ON d.id = e.document_id` the copies a notice carried. The
 dates are UTC days until the org timezone exists (C5.5).
 
+### The nightly auto-charge - Pass 51 (C6.6)
+
+**Restart `npm run dev:full` after the merge** - the restart adds five columns to `payment_methods`, creates
+`auto_charge_runs` and adds one column to `payment_provider_charges` (seven lines, once). Nothing is charged by the
+restart: the switch is off, and no card has an authorization on record.
+
+**What to check by hand** (none of it has been rendered in a browser; your Stripe account is in test mode):
+- **Settings → Payments**, under the provider form: **Automatic charges** - the switch, "Only invoices issued on or
+  after", "Largest automatic charge" and the line "If this were on, tonight's run would charge N invoices for $X" with
+  what is held and why. Before any card is authorized every invoice is held for "No authorization on record".
+- **Edit Location → Cards on file**: **Authorize auto-charge** on a card's row (how it was given, a note); the row then
+  says who recorded it and when; the same button withdraws it. **Add card** has the box too.
+- Turn the switch on: the confirmation shows the preview for the date you pick. Nothing is charged yet.
+- **Invoices**: a line "Auto-charge is on - no run yet · View" opens the log. **Run automatic charges now** there does
+  tonight's run at once (an invoice already tried today is not tried again). Each run lists what it charged, what was
+  declined and what it held.
+- A declined charge: Stripe's test card `4000 0000 0000 0341` saves and then declines. The invoice stays open, an
+  **Auto-charge declined** opportunity appears (High priority, "Open payment"), "Charge cards on file" lists the invoice
+  "Declined <date>" with "Next automatic try <date>", and - if **Settings → Email → "Email a notice when an automatic
+  charge is declined"** is on - the customer's notice is in the recent messages (your test redirect still applies).
+- The payment's Details and History read "System (auto-charge)".
+
+`SELECT r.created_at, r.trigger, r.run_date, r.livemode, r.queued, jsonb_array_length(r.held) AS held, r.note FROM
+auto_charge_runs r ORDER BY r.created_at DESC` lists the runs; `SELECT c.invoice_id, p.status, p.failure_code, p.created_at
+FROM payment_provider_charges c JOIN payments p ON p.id = c.payment_id WHERE c.auto_charge_run_id IS NOT NULL ORDER BY
+p.created_at` every automatic try; `SELECT brand, last4, auto_charge_authorized_at, auto_charge_authorized_by_label,
+auto_charge_authorization_method FROM payment_methods WHERE status = 'active'` the authorizations. The job runs at 02:00
+server time and "today", the due date and the retry days are UTC days until the org timezone exists (C5.5).
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

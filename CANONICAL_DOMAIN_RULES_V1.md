@@ -315,7 +315,9 @@ with no pointer resolves to - `resolveProfilePaymentMethod` in `shared/payment-m
   `removed` - removed is detached at the provider and kept, never deleted), livemode (the provider
   mode the card was captured in), createdAt, updatedAt
 * Optional: locationId, brand, expMonth / expYear, addedByUserId / addedByLabel, removedAt /
-  removedByUserId / removedByLabel
+  removedByUserId / removedByLabel, and the cardholder's **authorization for automatic charges** (Pass 51):
+  autoChargeAuthorizedAt, autoChargeAuthorizedByUserId / autoChargeAuthorizedByLabel, autoChargeAuthorizationMethod
+  (`SIGNED_AGREEMENT` | `PHONE` | `EMAIL` | `IN_PERSON` | `OTHER`), autoChargeAuthorizationNote - null = none on record
 * **PCI, a hard rule:** no card number, CVV or bank credential ever touches PestFlow. The client
   mounts the provider's own form (Stripe's Payment Element) against a SetupIntent the server created
   for the account's provider customer; on success the server reads the intent back from the
@@ -354,9 +356,15 @@ with no pointer resolves to - `resolveProfilePaymentMethod` in `shared/payment-m
   `autoChargeOnFile` at issue, or when its agreement names a card (that IS the instruction - read live, so an
   agreement's already-open invoices become eligible when the card is named). The office confirms a list -
   after a batch on the Invoices screen, or "Charge cards on file" there for every open eligible invoice, which
-  is how the nightly billing run's invoices are charged (the run itself charges nothing). Each confirmed
+  is how the nightly billing run's invoices are charged while the nightly auto-charge is off (the billing run itself
+  charges nothing). Each confirmed
   invoice is charged for what it can still take, never more, as its own Payment (§14); a decline leaves it
   open and never stops the rest. `CHARGE_CARD`.
+* **The cardholder's authorization (Pass 51, PLAN_ROADMAP_V2.md C6.6).** A card may carry the record that its holder
+  agreed to be charged with nobody confirming: when, who recorded it, how it was given and a note ("other" needs
+  one). It is recorded with the card (a box in Add card) or later on the card's row, replaced or withdrawn there
+  (`MANAGE_PAYMENT_METHODS`), and audited on the card. Only the nightly auto-charge reads it (§13); a charge the
+  office makes itself never needs it. No card is authorized by default, and none was backfilled.
 * **A card that is NOT on file (Pass 43, PLAN_ROADMAP_V2.md C6.2c - "Process card").** A card keyed in for one
   payment, from the Balance card of the location's Invoices tab (`CHARGE_CARD`). It needs no card on file and
   leaves none: the Payment (§14) carries only the brand and last four the provider reports. "Also save this card
@@ -1368,6 +1376,7 @@ Opportunities represent human follow-up/action work. They can come from:
 * agreement contact-required generated Services
 * cancellation recovery
 * a payment the bank returned (Pass 49) - the office's alert, not a sale
+* an automatic card charge that was declined (Pass 51) - the office's alert, not a sale
 * future retention-risk workflows
 
 Opportunities are not Appointments and do not automatically schedule work. They may convert to or link to Services depending on their source.
@@ -1393,7 +1402,8 @@ appointment is `WINBACK` (source `APPOINTMENT_CANCELLATION_WINBACK`, the cancel 
 since Pass 27 / C4.2 - the same review source on a field handoff requeues the service and stays
 `RESCHEDULE`); `WINBACK` can also be chosen by hand; a returned payment (source `PAYMENT_RETURNED`) is
 `BILLING`, work type `ONE_TIME` because the axis is required - no work comes of it. `opportunityType` (free
-text) is the display label only - transitional, not an axis.
+text) is the display label only - transitional, not an axis. A declined automatic charge (source
+`AUTO_CHARGE_DECLINED`, Pass 51) is `BILLING` / `ONE_TIME` the same way.
 
 An Opportunity may be **assigned** to one user (`assignedUserId`, a `users` FK; `assignedAt`
 stamped on every change, null when unassigned). Assigning, reassigning and unassigning by hand need
@@ -1406,7 +1416,7 @@ assigns nothing. Every assignee, category or work-type change is an audit `updat
 * A Payment marked Returned (§13) opens **one Opportunity** that names it (`paymentId`, unique), in the same
   transaction. It is assigned like any other: by the assignment rules at creation (a rule on the source "Returned
   payment" names the AR manager), then by hand.
-* `priority` is `NORMAL` or `HIGH`. A returned payment is `HIGH`, nothing else is, and nothing edits it. High
+* `priority` is `NORMAL` or `HIGH`. A returned payment and a declined automatic charge (below) are `HIGH`, nothing else is, and nothing edits it. High
   priority sorts first and is flagged in the queue and on the Location's tab.
 * It **converts to nothing**, and no closing disposition applies to it; a call or a note may be logged on it.
 * It **closes by itself** when every Invoice the return reopened, and the fee's Invoice, is `PAID` or `VOID` - money
@@ -1414,6 +1424,16 @@ assigns nothing. Every assignee, category or work-type change is an audit `updat
   another Payment is what reopened that Invoice (that return has its own).
 * It is **resolved by hand** (`APPLY_PAYMENT`, an optional note); one that reopened no Invoice closes only this way. One
   resolved by hand is never reopened by the ledger.
+
+### Canonical rule — the auto-charge decline alert (PLAN_ROADMAP_V2.md C6.6; owner 2026-12-19; Pass 51)
+
+* The **first** declined automatic charge of an Invoice (§13) opens **one Opportunity** naming that Payment
+  (`paymentId`), `HIGH`, category `BILLING`. Later declines of the same Invoice open none.
+* It **converts to nothing** and offers "Open payment" instead. Unlike the returned-payment alert it may be closed
+  with any disposition.
+* It **closes by itself** when the Invoice is `PAID` or `VOID`, with an activity and no audit row, and is not opened
+  again.
+* A decline of a charge the office made itself opens nothing.
 
 ### Canonical rule — assignment rules and zones (PLAN_ROADMAP_V2.md C4.1b, B7; Pass 26)
 
@@ -1602,11 +1622,12 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
   payment, and only once nothing was applied from it). A charge may be for less than the invoice's balance or for more: what the invoice
   cannot take stays on the Location's account as unapplied money (owner, 2026-12-03 - paid-in-advance
   customers), as an overpayment by check does.
-* A card is charged **automatically only with a confirmation** (Pass 42, C6.2b; B19). The instruction is
-  standing - the billing profile's `autoChargeOnFile` as the invoice froze it at issue, or an agreement that
-  names its own card (§4, §9) - but the act is the office's: it confirms a list, and each invoice on it becomes
-  one card Payment for what the invoice can still take. Nothing in the nightly billing run or in invoice
-  generation charges a card (an unattended nightly auto-charge is future work - C6.6).
+* A card is charged **automatically** in two ways, both on a standing instruction - the billing profile's
+  `autoChargeOnFile` as the invoice froze it at issue, or an agreement that names its own card (§4, §9). **With a
+  confirmation** (Pass 42, C6.2b; B19): the office confirms a list, and each invoice on it becomes one card Payment
+  for what the invoice can still take. **With nobody confirming** (Pass 51, C6.6): the nightly auto-charge, below -
+  only while the organization's switch is on and only for a card whose holder's authorization is on record. Invoice
+  generation and the billing run themselves never charge a card.
 * A card **keyed in for one payment** (Pass 43, C6.2c - "Process card") is the same kind of Payment: settled by
   the provider, `CAPTURED` at once, never voided or hand-confirmed, refunded through the provider. It names **no invoice**: it
   lands on the Location's account as unapplied money (optionally designated to an Agreement, as a deposit by
@@ -1817,6 +1838,39 @@ application and a payment recorded in error do not appear. The arithmetic is one
 * Nothing is stamped on the Payment; its messages are the record. Voiding a Payment sends nothing; a receipt still
   queued then is not sent.
 
+### Canonical rule — the nightly auto-charge and its decline notice (PLAN_ROADMAP_V2.md C6.6; owner 2026-12-19; Pass 51)
+
+* **Off until the organization turns it on** (`MANAGE_SETTINGS`; it needs a connected provider). Turning it on shows
+  first what tonight's run would charge and what it would hold, and charges nothing itself. It carries a **floor
+  date** - only Invoices issued on or after it, today by default - and an optional **largest automatic charge**.
+* **Each night, after the billing run**, every issued Invoice with something left to pay that carries the standing
+  instruction is either charged or **held with a reason**. It is charged when: it is due (the first night on or after
+  its due date, its issue date when it has none); its card - the agreement's, the profile's, the account default,
+  resolved that night - belongs to the connected provider and mode and carries the **cardholder's authorization** (§4);
+  it was issued on or after the floor date; it is not over the limit; nothing is queued or unsettled for it; money was
+  never applied to it and then released (a returned check, a refund, a void - the office decides those); and the
+  office's own charge of it was not declined.
+* **The amount** is what the Invoice can still take. The Payment is an ordinary card Payment (§14) collected by
+  "System (auto-charge)".
+* **A decline is tried again** 3 and 7 days after the first try - three tries in all - with the card that resolves on
+  that night. A decline the bank calls final, and a charge the bank would approve only with the cardholder present,
+  are never tried again. After the last try the job leaves the Invoice to the office: it stays on "Charge cards on
+  file", marked Declined and unchecked.
+* **Once a night.** One Invoice is charged at most once per UTC day whatever runs - the schedule, "Run automatic
+  charges now" (`MANAGE_SETTINGS`), two servers - and the whole night runs under one lock. A server that was down
+  does not catch up when it starts: a boot never charges, and a job that was not run within hours of its run, or
+  after the switch went off, charges nothing. The switch is the only stop.
+* **The office is told** by an Opportunity at the first decline ("the auto-charge decline alert", §Opportunities),
+  and sees every run - what was charged, declined and held, and why - in the run log on the Invoices screen
+  (`CHARGE_CARD`). A held Invoice writes no History row; the run log is its record.
+* **The customer is told only if the organization says so** (a second switch, off until turned on): one notice per
+  declined automatic try, to the Bill To address, naming the Invoice, the amount, the card's brand and last four and
+  whether and when the card will be tried again, with a pay link and the Remit To phone and email. It carries no PDF
+  and never the bank's reason. No notice is sent for a charge the office made, or when the provider could not be
+  reached.
+* It runs in whichever mode the provider is connected in; a run is stamped test or live.
+* The batch the office confirms is unchanged and needs neither the switch nor the authorization.
+
 ### Canonical rule — returned payments (PLAN_ROADMAP_V2.md C6.5; owner 2026-12-17; Pass 49)
 
 * **Returned is neither a void nor a refund.** A void says the Payment was recorded in error; a refund is money the
@@ -1974,6 +2028,19 @@ can take when the job runs. A decline, a 3-D Secure demand and a rule refusal ar
 event is `SENT` with its result and is never retried; only a job that throws before an answer is retried,
 with a growing delay, up to five attempts. A retry cannot charge twice: the charge's request key is the
 event's id, so a job that already wrote its Payment answers that Payment.
+
+**The nightly auto-charge (Pass 51, C6.6).** `server/jobs/billing-run.ts` `runNightlyJob` holds one database advisory
+lock for the night: the billing run, then one `runAutoCharge` per organization whose switch is on. A run is one
+transaction under a per-organization lock: an `auto_charge_runs` row (trigger `schedule` | `manual`, the UTC day, the
+provider and mode, who started it, how many were queued, and the held invoices with their reasons as they stood) and one
+`charge_invoice` outbox event per invoice, keyed `auto-charge:<invoiceId>:<UTC day>` - the key is unique, which is what
+makes a second run that night queue nothing for that invoice. The job is the batch charge's, with `collectedByLabel`
+"System (auto-charge)" and no user; its `payment_provider_charges` row carries `autoChargeRunId`, the mark of an
+automatic attempt, and the retry schedule is derived from those rows and their Payments - nothing is stored on the
+Invoice. The run log's figures are read from the events and the Payments, never stored. A failed attempt opens the alert
+(§Opportunities) and writes the notice - an `email_messages` row of kind `CHARGE_DECLINE_NOTICE` on the Payment, under
+the key `decline-notice:<paymentId>`, behind a savepoint. The rule is §13 "the nightly auto-charge and its decline
+notice".
 
 **Receipts and refund notices (Pass 48, C6.3c)** are `email_messages` rows that point at the Payment (`paymentId`)
 and, for a notice, at its `payment_refunds` row (`paymentRefundId`); nothing about them is on the Payment. The
@@ -2250,7 +2317,12 @@ and `payment_released` on each Invoice with the reason "Returned - <why>", signe
 own creation; the alert resolved by hand writes `payment_return_resolved` on the payment, and one the ledger closes or
 reopens writes no audit row (the Opportunity's activity list has it); the notice writes `return_notice_emailed` /
 `return_notice_email_failed` / `return_notice_email_bounced` / `return_notice_email_complained` on the payment. The two
-settings are `app_setting` rows. The org's email provider account (`email_provider_account`: `created` /
+settings are `app_setting` rows. Since Pass 51 (C6.6) an automatic charge writes the card charge's usual rows on the
+**`payment`** signed "System (auto-charge)" with no user; its decline notice writes `decline_notice_emailed` /
+`decline_notice_email_failed` / `decline_notice_email_bounced` / `decline_notice_email_complained` there, signed "System";
+the switch, the floor date, the largest charge and the notice's switch are `app_setting` rows; a card's authorization
+recorded, replaced or withdrawn is an `update` on the `payment_method` signed by the user; a held invoice and an alert
+closed by the ledger write no audit row (the run log and the Opportunity's activity list have them). The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the

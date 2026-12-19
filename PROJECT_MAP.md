@@ -33,7 +33,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   `storage.ts` (the single `IStorage`/`DatabaseStorage` repository — all org-scoped queries live here),
   `db.ts` (connection pool), `*-bootstrap.ts` (idempotent schema/seed scripts, one per feature area,
   run on every boot), `jobs/` (background work started in `server/index.ts`: `billing-run.ts`, the nightly
-  billing run, and since Pass 42 `outbox-worker.ts`, the in-process poller that drains `outbox_events` - today
+  billing run and, since Pass 51, the nightly auto-charge after it under one database lock (`runNightlyJob`), and since
+  Pass 42 `outbox-worker.ts`, the in-process poller that drains `outbox_events` - today
   the batch card charge's `charge_invoice` jobs and, since Pass 46, each email message's `send_message` job), `documents/`
   (PDF/HTML rendering), `integrations/` (the vendor ports - PLAN_BILLING_V1.md §0.4: `payments/types.ts` the
   port the domain imports, `payments/index.ts` the factory, `payments/providers/stripe.ts` the ONLY file that
@@ -64,7 +65,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   invoice is emailed to, the shapes the Settings card, the Send dialog and the batch answer, the refusal codes
   and the invoice email's fixed template (`buildInvoiceEmail`), Pass 46 -, `returned-payments.ts` - a check the bank
   sent back: the reasons, who may be returned and why not, the two settings, the shapes of the payment modal and of the
-  alert, Pass 49)
+  alert, Pass 49; since Pass 51 `auto-charge.ts` also holds the nightly auto-charge - its settings, the retry schedule,
+  the hold reasons, the run log's shapes - and `payment-methods.ts` the card's authorization for automatic charges)
 - `script/` — build/util scripts
 
 ## Migration convention
@@ -96,7 +98,9 @@ is added by `billing-profile-bootstrap.ts`, which owns that table; Pass 47 adds
 `BILLING` category in `service-scheduling-bootstrap.ts` - the key to `payments` is added by `payments-bootstrap.ts`, which
 runs later - and `email_messages.include_attachments` in `email-bootstrap.ts`; Pass 50 replaces the index
 `documents_invoice_id_uidx` by `documents_invoice_hash_uidx` in `document-bootstrap.ts` and creates
-`email_message_documents` in `email-bootstrap.ts`), run in sequence on every server
+`email_message_documents` in `email-bootstrap.ts`; Pass 51 adds the five authorization columns of `payment_methods`,
+creates `auto_charge_runs` and adds `payment_provider_charges.auto_charge_run_id` in `payment-methods-bootstrap.ts`,
+which owns all three), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.

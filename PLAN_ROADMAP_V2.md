@@ -461,7 +461,7 @@ zones from C4.1b, and only the last exists by then.
 | C6.3g | **Who an automatic email goes to, and when** (owner, 2026-12-17: FB-029 and FB-030 in `OWNER_FEEDBACK.md`; given this row by decision 0 of Pass 49). **(1) FB-029** - under the receipts switch on Settings → Email, a checkbox per case: a payment recorded against an invoice, collected at a visit, made by card or settled bank debit, recorded straight on the account - starting from today's rule (the last one off, Pass 48's 1d). **(2) FB-030** - who a refund notice goes to when the payer typed an address on the pay-link page: the Bill To address (today), the typed address, or both; the owner is undecided. The typed address was given for one receipt only (Pass 48, 3c), so using it for a refund needs the pay page to say so. Recommendation: both in one small pass, Bill To as the default. Unscheduled - the owner sequences it. | FB-029, FB-030 | C6.3c |
 | C6.3h (**Pass 50**) — **done** (`feature/phase-6-live-invoice-pdf`, 2026-12-18; see "Shipped in Pass 50" at the end of Part D) | **The invoice PDF follows the ledger** (owner, 2026-12-18, from finding F1 of Pass 49: a PDF made once says "Balance Due $0.00" for good). The owner's rule, not asked again: no list of triggers; the PDF is **rendered at the moment of the request, everywhere**; the bill is frozen (lines, prices, tax, total, Bill To, Service Location, issue date), the balance is live; a copy is stored only for what goes to a customer and only when it differs (one row per invoice and checksum, never changed afterwards); Open PDF stores nothing; the ledger is the changelog; the PDFs stored before stay as records. As built, decision by decision (Part E, "Owner's decisions of 2026-12-18 for Pass 50" - all as recommended): **(0)** this row, C6.6 carried forward as Pass 51. **(1a) the line** - under the totals: `Balance Due $60.00` in bold, then a small grey `Balance as of 2026-12-16` in the date style of "Issued" and "Due". **(1b) last activity** - anything that changed this invoice's paid or balance figure: a payment or credit memo applied to it, the confirmation of a payment applied to it, a release from it (by hand, or by a void, refund or return); not a refund of money never applied to it, an email or a pay link. **(1c)** dated by the day the ledger RECORDED it (a UTC day), not a typed business date (the received date, the bank's return day). **(1d)** money awaiting confirmation prints `Payment pending confirmation $40.00` under Balance Due, the balance unchanged, and counts as activity. **(1e)** every issued invoice prints Balance Due and the as-of line (the issue date when nothing has happened); "Paid" only when above zero. **(1f)** a draft, a voided invoice and a no-charge invoice print neither. **(2)** totals only - no list of payments. **(3)** the pay page's download is live and not stored. **(4a)** "Mark as sent without emailing" keeps a copy by the checksum rule, named on its History row. **(4b)** making a pay link renders and stores nothing. **(5)** "Open copy" on each message's line in the Send dialog's "Already sent" list (the modal's header, not its footer) and in Settings → Email's recent messages; the manual stamp has its own line there with its copy; `SEND_INVOICE`. **(6)** the returned-payment notice keeps its PDFs by the same rule (replacing Pass 49's B8), tied to the message through the new `email_message_documents` (63 tables); no statement email attaches invoices. **(7)** a copy is matched against ANY earlier copy of the invoice with that checksum. **(8)** the 25 PDFs stored before this pass are unchanged; the 2 attached to sent messages get "Open copy"; the other 23 appear on no screen. **(9)** attached service reports and branding follow the present on every render; a kept copy keeps what it was sent with. Migration: the unique index `documents_invoice_id_uidx` gives way to `documents_invoice_hash_uidx`; one new table; no new permission (33), no new env. | finding F1 | C6.3, C6.2d, C6.5 |
 | C6.5 (**Pass 49**) — **done** (`feature/phase-6-returned-payments`, 2026-12-17; see "Shipped in Pass 49" at the end of Part D) | **Bounced checks and returned payments.** As built, decision by decision (Part E, "Owner's decisions of 2026-12-17 for Pass 49" - as recommended except 1c, 3a and 5a, which the owner changed; 7a "for now"): **(1a) what it is** - a payment status of its own, `RETURNED`, beside Voided and Refunded. **(1b)** checks and "other" (money order, cashier's check) only; cash is released and voided, a card refunded. **(1c, owner)** a payment still awaiting confirmation: a setting under Settings → Billing Defaults, off by default; while off the refusal names both ways forward. **(1d)** nothing for bank debits yet; C6.4 can use the same status and release step. **(2a) the money** - one step releases the payment from every invoice it is applied to and each reopens for exactly that amount. **(2b)** a partly refunded check may be returned, with a warning. **(2c)** one refunded in full may not. **(2d)** final: a mistake is corrected by recording the payment again. **(2e)** a reopened invoice comes back to "Charge cards on file" unchecked, marked "Check returned <date>". **(3a, owner) where** - a new **payment modal** (Details on the payment's row): the payment's facts, **Refund** and **Returned**; Refund left the row; nothing on the invoice modal. **(3b)** five reasons - insufficient funds, account closed, stop payment, refused by the bank, other (which needs a note). **(3c)** the date it came back: today by default, not before it was received, not in the future. **(4a) the fee** - an "Add a returned-check fee" box, unchecked, its amount editable: its own untaxed invoice naming the check; the original invoice's prices never change. **(4b)** the default amount is a setting, blank until set. **(4c)** waiving it is voiding that invoice. **(5a, owner) the alert** - an **Opportunity** (source "Returned payment", category Billing, priority High): assignable, routed by the assignment rules, flagged in the queue, on the sidebar and on the location's Opportunities tab. **(5b)** and a "Returned - needs follow-up" list on top of the Payments screen and a red chip in the customer's header. **(5c)** it closes by itself once every reopened invoice and the fee are paid or void; money awaiting confirmation does not count. **(5d)** or by hand with an optional note; a return that reopened no invoice only by hand. **(6a) the notice** - offered right after the return, never automatic, and available later from the modal. **(6b)** one message per returned payment listing each reopened invoice and the fee with its balance. **(6c)** their PDFs attached, a box, checked. **(6d)** a pay link each, a box, checked. **(6f)** the bank's reason is left out. **(6g)** to the Bill To address, editable. **(7a) who** - `VOID_PAYMENT` (manager and admin, "for now"). **(7b)** resolving needs `APPLY_PAYMENT`, the notice `SEND_INVOICE`, adding a fee also `GENERATE_INVOICE`; no new permission. **(8a) reports** - it stops counting on the day it was received. **(8b)** the collections report says "Returned in this range" by the day it came back. **(8c)** a Returned status filter. **(8d)** a statement line on the return date. **(8e)** the reopened invoice ages from its own dates. **(9)** History as listed in canon §17. **(10a)** a receipt still queued is not sent; one already sent is not recalled. **(10b)** a re-deposited check is a new payment; if it bounces it is a second return with its own alert and fee. | — | C6.3c, C6.2e |
-| C6.6 | **Nightly auto-charge (auto-draft)** (owner, Pass 48, 2026-12-16: "Is the nightly auto-charge built yet? If not, make sure it is marked for future work."). **Not built.** What exists is Pass 42's (C6.2b): the standing instruction (the billing profile's auto-charge, or an agreement's own card) and the batch charge the office CONFIRMS; by decision 3b of that pass the nightly billing run writes invoices and charges nothing. To build: the run (or a job after it) charges each new invoice that carries the instruction, through the same charge job, with nobody confirming. With it belongs the **decline notice** the owner would accept for an auto-draft payment only (Pass 48, 1c). To decide: an organization switch and who may turn it on; whether the customer's agreement to be charged unattended must be on record; on the issue date or the due date; retries after a decline (how many, how far apart) and who is told; what the decline notice says and whether it carries a pay link; an overlap guard on the run (decision 4c of Pass 42 left it out because nothing was charged). The receipt for an approved one goes out by itself when the switch is on. Unscheduled - the owner sequences it. | Batch auto-charges cards on file | C6.2b, C6.3c |
+| C6.6 (**Pass 51**) — **done** (`feature/phase-6-nightly-auto-charge`, 2026-12-19; see "Shipped in Pass 51" at the end of Part D) | **Nightly auto-charge (auto-draft) and its decline notice** (owner, Pass 48, 2026-12-16: "Is the nightly auto-charge built yet? If not, make sure it is marked for future work."; on a decline notice: "probably not necessary unless it is for an auto-draft payment"). It stands on Pass 42 (C6.2b): the standing instruction, the card order and the charge job are unchanged, and so is the batch the office confirms. As built, decision by decision (Part E, "Owner's decisions of 2026-12-19 for Pass 51" - all as recommended): **(1a) the switch** - "Charge cards on file automatically each night" on Settings → Payments, off by default. **(1b)** `MANAGE_SETTINGS`, no new permission; it needs a connected provider. **(1c)** turning it on asks first, showing "tonight's run would charge N invoices for $X" and what is held back by reason; the same line stays on the card. **(1d)** the switch itself charges nothing. **(2a) which invoices** - every open invoice with the standing instruction, visit invoices included. **(2b)** a floor date, "only invoices issued on or after", today by default at turn-on, editable there. **(2c)** an invoice reopened by a returned check or a refund is never charged by the job. **(2d)** one the office tried by hand and that declined is left to the office. **(3a) when** - the first night on or after the due date (the issue date when it has none). **(3b)** at 02:00, in the same job, right after the billing run. **(4a) consent** - must be on record. **(4b)** on the CARD: "Cardholder authorized automatic charges" - when, who recorded it, how (signed agreement, by phone, by email, in person, other) and a note; a box in Add card, and on the card's row to record, replace or withdraw; audited. **(4c)** `MANAGE_PAYMENT_METHODS`. **(4d)** a card without it is held ("No authorization on record for the card"); the office's own charges never need it. **(4e)** no backfill - the 3 flagged profiles' cards start with none. **(5a) retries** - three tries: the first night, then 3 and 7 days after the first. **(5b)** never retried: a decline the bank calls final and a 3-D Secure demand. **(5c)** each try uses the card that resolves that night; a new card does not restart the count. **(5d)** then the job stops; "Charge cards on file" lists the invoice "Declined <date>", unchecked, with "Next automatic try <date>" while one is scheduled. **(6a) the office** - an Opportunity at the first decline, one per invoice (source "Auto-charge declined", category Billing, priority High), closed by itself when the invoice is paid or void. **(6b)** no second list on the Payments screen. **(6c) the customer** - a decline notice with its own switch on Settings → Email, off by default; one per declined automatic try; signed System. **(6d)** it names the invoice, the amount, the card's brand and last four, "we will try again on <date>" or "we will not try again", and the Remit To phone and email. **(6e)** a pay link, minted at send. **(6f)** no PDF. **(6g)** never the bank's reason. **(6h)** to the Bill To address. **(7a) the amount** - what the invoice can still take. **(7b)** an optional "largest automatic charge"; an invoice over it is held. **(8a) safety** - one database lock around the whole nightly job, and each charge keyed on invoice + UTC day. **(8b)** no catch-up at boot; a boot never charges. **(8c)** the billing run by hand still writes invoices only; "Run automatic charges now" is its own button in the run log (`MANAGE_SETTINGS`). **(8d)** no "skip tonight"; the switch is the stop. **(9a) where it is seen** - a run log opened from a line on the Invoices screen (`CHARGE_CARD`), one new table. **(9b)** the payments are ordinary card payments collected by "System (auto-charge)". **(9c)** History is signed the same; a held invoice writes no History row. **(10a) modes** - it runs in the provider's mode; test mode says "no real card is charged" and each run is stamped. **(10b)** a card saved in the other mode is held. Migration: five columns on `payment_methods`, the table `auto_charge_runs` (64 tables), one column and one index on `payment_provider_charges`; no new permission (33), no new env. Not in this row: the nightly run's invoices are still emailed by nothing (C6.3d). | Batch auto-charges cards on file | C6.2b, C6.3c |
 | C6.4 | **ACH (bank account) payments** (owner, 2026-12-07, after Pass 43: "those should definitely be in the roadmap, as the fees are often much closer to 0%"; unscheduled - the owner sequences it). Stripe's name for it is "ACH Direct Debit" / "US bank account" - the "bank debits" Pass 43's decision 3b turns off in the dashboard for now, because until this row exists a bank debit is only tolerated (recorded `ACH`, PENDING until the webhook), not designed for. To decide and build: a **bank account on file** (`payment_methods.type = ach` is named and never captured; the capture is Stripe's own bank-link / micro-deposit verification and needs the customer's authorization - a mandate - on record); charging it from the invoice, the batch list and auto-charge beside a card (which one an invoice prefers when an account has both); the **settlement delay** - a debit takes days, so the payment is PENDING and the invoice is not paid until the provider confirms; a debit that **fails or is returned AFTER it looked paid** (insufficient funds, a dispute up to 60 days later) - today nothing reverses a CAPTURED payment except a refund, so this needs a "returned" path that releases the applications and reopens the invoice (since Pass 49, C6.5, the status `RETURNED`, the release step, the alert and the customer's notice exist, for checks and "other" only); where the customer enters bank details (the pay-link page, C6.2d, is the natural place - the office should not key in a bank account read over the phone without the mandate); the wording on screens that say "card". Turning bank debits back on in the dashboard for a given form is the per-form Payment Method Configuration id of C6.2d. | ACH | C6.2d (the pay-link page and the per-form configuration), C6.2a |
 
 ### Phase 7 — Compensation engine (V1's "Phase 2.5")
@@ -6083,6 +6083,127 @@ Known limits, on purpose: no list of payments on the PDF (2); a copy made by Ope
 office's own download and is not recorded; "what the PDF said on a past day" is answered by the kept copies and by History, not by
 re-rendering the past.
 
+**Shipped in Pass 51** (`feature/phase-6-nightly-auto-charge`, 2026-12-19) — the C6.6 row as built: after the nightly billing run,
+every open invoice that carries the standing instruction and is due is charged to its card with nobody confirming - when the
+organization's switch is on and the card has the cardholder's authorization on record - and a decline is retried twice, alerts the
+office and (behind its own switch) tells the customer. The owner's answers are in Part E ("Owner's decisions of 2026-12-19 for
+Pass 51" - all as recommended). Signatures:
+
+```ts
+// shared/auto-charge.ts
+AUTO_CHARGE_ACTOR_LABEL = "System (auto-charge)"
+AUTO_CHARGE_SETTING_KEYS = { enabled: "auto_charge_nightly", startDate: "auto_charge_start_date", maxChargeCents: "auto_charge_max_cents" }
+interface AutoChargeSettings { enabled: boolean; startDate: string | null; maxChargeCents: number | null }
+AUTO_CHARGE_ATTEMPT_OFFSET_DAYS = [0, 3, 7]; AUTO_CHARGE_FINAL_FAILURE_CODES; isFinalAutoChargeFailure(code)
+resolveAutoChargeSchedule(attempts): { state: "first" } | { state: "retry"; failed; nextOn } | { state: "stopped"; failed; final } | { state: "office" }
+AUTO_CHARGE_HOLD_CODES / _LABELS   // NO_AUTHORIZATION, OVER_LIMIT, BEFORE_START_DATE, NOT_DUE, RETRY_LATER, STOPPED, OFFICE_DECLINE, REOPENED, NO_CARD, CARD_MODE, IN_FLIGHT, ALREADY_TODAY
+interface AutoChargePreview { asOf; chargeCount; chargeCents; held: { code; label; count; cents }[] }
+interface AutoChargeRunSummary { id; trigger: "schedule" | "manual"; runDate; mode; startedAt; startedByLabel; note; queued; charged; declined; other; chargedCents; held; finished }
+interface AutoChargeRunDetail extends AutoChargeRunSummary { items: BatchChargeItem[]; heldItems: AutoChargeHeldItem[] }
+interface AutoChargeOverview { settings; providerConfigured; providerMode; preview; lastRun }
+AutoChargeCandidate += nextAutoChargeOn: string | null;  ChargeInvoiceJobPayload += autoChargeRunId
+
+// shared/payment-methods.ts
+AUTO_CHARGE_AUTHORIZATION_METHODS = ["SIGNED_AGREEMENT", "PHONE", "EMAIL", "IN_PERSON", "OTHER"]
+StoredPaymentMethodSummary += autoChargeAuthorization: { at; byLabel; method; note } | null
+ConfirmPaymentMethodInput += autoChargeAuthorization?: { method; note? }
+
+// shared/email.ts: kind CHARGE_DECLINE_NOTICE; PaymentEmailSettings += declineNotices ("email_charge_decline_notices"); buildChargeDeclineNoticeEmail
+// shared/opportunities.ts: source AUTO_CHARGE_DECLINED ("Auto-charge declined", BILLING / ONE_TIME); isPaymentAlertSource(source)
+// shared/audit.ts: decline_notice_emailed / _email_failed / _email_bounced / _email_complained
+
+// shared/schema.ts
+// payment_methods += auto_charge_authorized_at, _authorized_by_user_id, _authorized_by_label, auto_charge_authorization_method, _note
+autoChargeRuns   // auto_charge_runs: orgId, trigger, runDate, provider, livemode, startedByUserId / Label, queued, held jsonb, note, createdAt
+// payment_provider_charges += auto_charge_run_id FK (the mark of an automatic try); index on invoice_id
+
+// server/storage.ts
+getAutoChargeSettings(); setAutoChargeSettings(patch, actor)
+previewAutoCharge({ startDate?, maxChargeCents? }): AutoChargePreview | null      // the dry run; null with no provider
+getAutoChargeOverview(); listAutoChargeRuns(limit = 30); getAutoChargeRun(id)
+runAutoCharge(trigger, actor?): AutoChargeRunSummary | null                       // plans, writes the run row, enqueues; the caller kicks the worker
+setPaymentMethodAutoChargeAuthorization(id, input | null, actor)
+planAutoChargeTx / readCardAttemptsTx / afterAutoChargeDecline / syncAutoChargeAlertsTx / prepareDeclineNoticeEmail   // private
+
+// server/jobs/billing-run.ts
+runAutoChargeCycle(): { orgs; queued; held; errors }      // one run per organization whose switch is on
+runNightlyJob(): { billing; autoCharge } | null           // both under pg_try_advisory_xact_lock; null = another run holds it
+// scheduleBillingRun now calls runNightlyJob
+
+// server/routes.ts
+GET   /api/auto-charge                                          // CHARGE_CARD or MANAGE_SETTINGS
+GET   /api/auto-charge/preview?startDate=&maxChargeCents=       // the same two
+PATCH /api/auto-charge/settings                                 // MANAGE_SETTINGS; { enabled?, startDate?, maxChargeCents? }, strict
+POST  /api/auto-charge/run                                      // MANAGE_SETTINGS; 409 AUTO_CHARGE_OFF while the switch is off
+GET   /api/auto-charge/runs, /api/auto-charge/runs/:id          // CHARGE_CARD
+POST  /api/payment-methods/:id/auto-charge-authorization        // MANAGE_PAYMENT_METHODS; { method, note? }
+POST  /api/payment-methods/:id/auto-charge-authorization/withdraw
+PATCH /api/settings/payment-emails                              // += declineNotices
+
+// client: components/auto-charge-settings.tsx (the section on Settings -> Payments), components/auto-charge-run-log.tsx (the Invoices
+//   screen's line and the log), payment-methods-block.tsx (the authorization), email-provider-settings-card.tsx (the notice's switch),
+//   batch-charge-dialog.tsx ("Next automatic try"), pages/opportunities.tsx and customer-detail.tsx (the alert opens its payment)
+```
+
+Behavior. **One plan, read twice.** `planAutoChargeTx` sorts every open invoice that carries the instruction into "charge tonight" or
+"held, for this reason" (the first that applies, in this order: no card, a card of another provider or mode, a charge queued or
+unsettled, issued before the floor date, reopened, the office's own decline, stopped, not due / retry later, no authorization, over
+the limit, already tried today). The switch's confirmation, the card's standing line and the run all read that plan, so the preview is
+the run. **The run** is one transaction under a per-organization lock: the `auto_charge_runs` row (what was held, as it stood) and one
+`charge_invoice` outbox job per invoice under the key `auto-charge:<invoice>:<UTC day>`, so a second run that night - by hand, by a
+second server, at the same moment - queues nothing for it. **The job** is Pass 42's, signed "System (auto-charge)"; its attempt is
+marked with the run on `payment_provider_charges`, which is what the retry schedule counts. **The whole night** (billing run, then
+charges) runs under one database advisory lock; a second nightly job finds it held and does nothing. **A decline** raises the alert
+once per invoice and writes the notice once per payment, both in the job and both safe to replay.
+
+Verified on a copy of the dev database with the FAKE payment and email providers (second dev machine, PowerShell): `npm run check`
+clean; boot 1 printed the five columns, the table and the column of `payment_provider_charges`; boot 2 printed only the serving line
+with all 64 table counts unchanged by name; a 108-assertion API smoke test as all four roles (off by default and refused without a
+provider; the preview before the switch; turning on charging nothing; a run with no authorization holding every invoice with its
+reason and writing no History row; the authorization recorded, refused, withdrawn and audited; the cap; a night's run through the
+schedule's door - an approved charge signed System (auto-charge) with its receipt, a decline with its alert and its notice read back
+through the fake mailbox, a 3-D Secure demand, a provider that throws, a charge the bank has not settled; the invoice left out for
+each of nine reasons; the same night run again and two runs at once charging once; a job that starts after the switch went off and one
+left over from a run hours old charging nothing; the three tries on days 0, 3 and 7 and the stop; a retry that goes through closing
+the alert; the office's batch charging an unauthorized, over-the-limit and old invoice as before, with no alert or notice on its
+decline; a decline with no address on file; the notice's switch off; two nightly jobs at once, one doing nothing; the billing run by
+hand charging nothing; the PDF following the ledger after an automatic charge and a decline; no vendor id or key in any answer, audit
+row, run row or log line of this pass); Pass 50's 59 assertions and Pass 49's 86 on fresh copies, unchanged; a Vite 200 on every
+touched client module. **Not exercised:** the holds "no card" and "card of another mode" (no fixture), two real servers, live mode, a
+real Stripe or Resend account. **Not rendered in a browser** - none of the new screens. **Nothing was charged or sent from the
+owner's database**, which was read only.
+
+Beyond the numbered decisions, for the owner to accept or change (B1-B21): **B1** "reopened" (2c) is read as: money was applied to the
+invoice and then released - a returned check, a refund, and also a void or a release by hand. **B2** a provider that could not be
+reached counts as one of the three tries and raises the alert, but the customer is not written to. **B3** a job that starts after the
+switch went off, or more than six hours after its run, charges nothing (the log says "Skipped"); the invoice waits for the next UTC
+day. **B4** the declines never retried: a 3-D Secure demand; a lost, stolen or pick-up card; an expired card; a wrong or invalid
+number or expiry; a card not supported or restricted; "do not try again"; a revoked authorization or stop-payment order; fraud.
+Everything else is retried. **B5** the alert has "Open payment" and no Convert, like the returned-payment alert, but any disposition
+may close it; it is not reopened if the invoice is owed again, closing by itself writes an activity and no audit row, and an invoice
+gets one alert ever. **B6** the sidebar's red count still counts returned payments only. **B7** no assignment rule was made for the
+new source. **B8** the overview and the preview are read with `CHARGE_CARD` or `MANAGE_SETTINGS`; a role with neither sees nothing of
+it. **B9** the Invoices screen's line appears once the switch is on or a run exists; "Run automatic charges now" is refused while the
+switch is off. **B10** a nightly run writes a log row every night the switch is on, even with nothing to do; the log lists the latest
+30 and nothing is pruned. **B11** the held invoices are kept on the run's row as they stood that night. **B12** with no provider
+connected at run time the run is logged with a note and charges nothing. **B13** turning the switch on again offers today as the floor
+date again (the earlier date is shown); the date and the cap have their own Save; the date cannot be cleared while on; the cap's
+ceiling is $1,000,000. **B14** the authorization: "Signed agreement" is the default way, "Other" needs a note (300 characters),
+"Replace" records it anew, withdrawing asks for no confirmation, the line shows on the card's row to everyone who sees the list, and
+a card saved through Process card's "also save this card" has none until recorded. **B15** "Next automatic try" on the office's list
+follows the schedule and the switch only, not the authorization or the cap. **B16** a decline of the office's own charge in the middle
+of the retries ends them (2d). **B17** the notice is written when it is sent, so it states the schedule as of then; it is not sent if
+the invoice is no longer owed by then; its switch cannot be turned on without an email provider; with no address it is kept `FAILED`
+and History says so. **B18** an index on `payment_provider_charges (invoice_id)`. **B19** the run log shows the office the bank's
+reason, as the batch dialog does. **B20** the notice is listed with the other messages ("Decline notice $X - <location>") and has no
+send-by-hand button. **B21** a charge the bank has not settled holds the invoice ("in flight") and raises nothing.
+
+Found, not changed: **F2**, **F3** and **F6** of Pass 50 as before - F3 matters more now: "today", the due date and the retry days are
+UTC days and the job runs at 02:00 server time until C5.5. **F7** the notice follows the Bill To rule, which on the dev data resolves
+to the location's primary contact before the customer's own address. **F8** when a tenant's agreement names the tenant's card, the
+notice still goes to the Bill To (6h) - an email on the card is future work. **F9** an auto-charged customer is never emailed the
+invoice itself (C6.3d).
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -6512,3 +6633,48 @@ decisions with a recommendation each, before any code; the owner's answer: "all 
 | 7 | A copy is matched against any earlier copy of the invoice with that checksum | **Yes** |
 | 8 | The 25 old copies unchanged; the 2 on sent messages get "Open copy"; the other 23 on no screen | **Yes** |
 | 9 | Attached service reports and branding follow the present on every render | **Yes** |
+
+**Owner's decisions of 2026-12-19 for Pass 51** (C6.6, the nightly auto-charge and its decline notice - asked as numbered decisions
+with a recommendation each, before any code; the owner's answer: "All as recommended").
+
+| # | Decision | Answer |
+|---|---|---|
+| 0 | The row is C6.6, on `feature/phase-6-nightly-auto-charge` | **Yes** |
+| 1a | An organization setting, "Charge cards on file automatically each night", off by default, on Settings → Payments | **Yes** |
+| 1b | `MANAGE_SETTINGS`, no new permission; turning it on needs a connected provider | **Yes** |
+| 1c | A confirmation before it turns on: "Tonight's run would charge N invoices for $X" and what is held and why; the same line stays on the card | **Yes** |
+| 1d | Turning it on charges nothing at that moment | **Yes** |
+| 2a | Every open invoice with the standing instruction, visit invoices included | **Yes** |
+| 2b | A floor date, "invoices issued on or after", default the day the switch is turned on, editable in the confirmation | **Yes** |
+| 2c | An invoice reopened by a returned check or a refund is never charged by the job | **Yes** |
+| 2d | An invoice whose card the office tried by hand and that declined is left to the office | **Yes** |
+| 3a | The first night on or after the due date (the issue date when none) | **Yes** |
+| 3b | 02:00, in the same job, right after the billing run | **Yes** |
+| 4a | The cardholder's consent must be on record | **Yes** |
+| 4b | Recorded on the card: when, who recorded it, how (signed agreement / by phone / by email / in person / other), an optional note; a box in Add card, "Record authorization" / "Withdraw" on the card's row; audited | **Yes** |
+| 4c | `MANAGE_PAYMENT_METHODS` | **Yes** |
+| 4d | A card without it is held; the office's batch never needs it | **Yes** |
+| 4e | No backfill for the 3 flagged profiles | **Yes** |
+| 5a | Three automatic tries: the first night, +3 days, +7 days after the first | **Yes** |
+| 5b | Never retried: a bank-final decline and a 3-D Secure demand | **Yes** |
+| 5c | Each try uses the card resolving that night; a new card does not restart the count | **Yes** |
+| 5d | After the last try or a final decline the job stops; the office's list shows "Declined <date>" unchecked, and the next automatic try while one is scheduled | **Yes** |
+| 6a | The office: an Opportunity at the first decline, one per invoice - source "Auto-charge declined", category Billing, priority High; it closes itself when the invoice is paid or void | **Yes** |
+| 6b | No second list on the Payments screen | **Yes** |
+| 6c | The customer: a decline notice with its own switch on Settings → Email, off by default; one per declined automatic try (at most 3); signed System | **Yes** |
+| 6d | Wording: the invoice number, the amount, the card's brand and last four, "we will try again on <date>" or "we will not try again", the Remit To phone and email | **Yes** |
+| 6e | A pay link in the body, minted at send | **Yes** |
+| 6f | No PDF | **Yes** |
+| 6g | The bank's reason is left out | **Yes** |
+| 6h | To the Bill To address (flagged: a tenant's card on an agreement still writes to the property manager; an email on the card is future work) | **Yes** |
+| 7a | The amount is what the invoice can still take | **Yes** |
+| 7b | An optional "largest automatic charge"; blank = no limit; over it is held | **Yes** |
+| 8a | One database lock around the whole nightly job; each charge keyed on invoice + UTC day | **Yes** |
+| 8b | No catch-up at boot; a boot never charges | **Yes** |
+| 8c | `POST /api/billing-run` keeps writing invoices only; "Run automatic charges now" is a separate button in the run log, `MANAGE_SETTINGS`, with the same preview | **Yes** |
+| 8d | No "skip tonight"; turning the switch off is the stop | **Yes** |
+| 9a | A run log (one new table), opened from a line beside "Charge cards on file" on the Invoices screen, `CHARGE_CARD` | **Yes** |
+| 9b | The payments are on the Payments screen like any card payment, collected by "System (auto-charge)" | **Yes** |
+| 9c | History signed "System (auto-charge)"; the settings audited; a held invoice writes no History row | **Yes** |
+| 10a | The job runs in the provider's mode; the card says "Test mode - no real card is charged"; each run is stamped with its mode | **Yes** |
+| 10b | A card saved in the other mode is held; the email test redirect covers the notice | **Yes** |

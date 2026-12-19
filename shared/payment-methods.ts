@@ -78,6 +78,8 @@ export const PAYMENT_METHOD_ERROR_CODES = {
   LOCATION_MISMATCH: "PAYMENT_METHOD_LOCATION_MISMATCH",
   /** 409: a removed card cannot be made the default. */
   REMOVED: "PAYMENT_METHOD_REMOVED",
+  /** 400: an auto-charge authorization the rules refuse (Pass 51; describeAutoChargeAuthorizationProblem). */
+  AUTHORIZATION_INVALID: "PAYMENT_METHOD_AUTHORIZATION_INVALID",
 } as const;
 export type PaymentMethodErrorCode = (typeof PAYMENT_METHOD_ERROR_CODES)[keyof typeof PAYMENT_METHOD_ERROR_CODES];
 
@@ -204,6 +206,51 @@ export function normalizePaymentMethodNickname(value: string | null | undefined)
   return trimmed ? trimmed.slice(0, PAYMENT_METHOD_NICKNAME_MAX) : null;
 }
 
+// Pass 51 (PLAN_ROADMAP_V2.md C6.6, decision 4): the cardholder's agreement
+// to be charged with nobody confirming, recorded ON THE CARD - when, by whom
+// in the office, and how it was given. The nightly job charges no card
+// without it; the office's own charges never need it.
+export const AUTO_CHARGE_AUTHORIZATION_METHODS = ["SIGNED_AGREEMENT", "PHONE", "EMAIL", "IN_PERSON", "OTHER"] as const;
+export type AutoChargeAuthorizationMethod = (typeof AUTO_CHARGE_AUTHORIZATION_METHODS)[number];
+
+export const AUTO_CHARGE_AUTHORIZATION_METHOD_LABELS: Record<AutoChargeAuthorizationMethod, string> = {
+  SIGNED_AGREEMENT: "Signed agreement",
+  PHONE: "By phone",
+  EMAIL: "By email",
+  IN_PERSON: "In person",
+  OTHER: "Other",
+};
+
+export const AUTO_CHARGE_AUTHORIZATION_NOTE_MAX = 300;
+
+export function describeAutoChargeAuthorizationMethod(method: string | null | undefined): string {
+  if (!method) return "";
+  return AUTO_CHARGE_AUTHORIZATION_METHOD_LABELS[method as AutoChargeAuthorizationMethod] ?? method;
+}
+
+/** POST /api/payment-methods/:id/auto-charge-authorization (MANAGE_PAYMENT_METHODS), and the same object in the Add card body. */
+export interface AutoChargeAuthorizationInput {
+  method: AutoChargeAuthorizationMethod;
+  /** Required when the method is OTHER. */
+  note?: string | null;
+}
+
+/** Why an authorization is refused, in words; null = fine. */
+export function describeAutoChargeAuthorizationProblem(input: { method: string; note?: string | null }): string | null {
+  if (!(AUTO_CHARGE_AUTHORIZATION_METHODS as readonly string[]).includes(input.method)) return "Choose how the cardholder gave the authorization";
+  if (input.method === "OTHER" && !input.note?.trim()) return "Say how the authorization was given";
+  if ((input.note?.trim().length ?? 0) > AUTO_CHARGE_AUTHORIZATION_NOTE_MAX) return `The note takes at most ${AUTO_CHARGE_AUTHORIZATION_NOTE_MAX} characters`;
+  return null;
+}
+
+/** The authorization on record for a card. */
+export interface AutoChargeAuthorization {
+  at: string | Date;
+  byLabel: string | null;
+  method: string;
+  note: string | null;
+}
+
 /** One row of GET /api/accounts/:accountId/payment-methods. */
 export interface StoredPaymentMethodSummary extends PaymentMethodDisplay {
   accountId: string;
@@ -211,6 +258,8 @@ export interface StoredPaymentMethodSummary extends PaymentMethodDisplay {
   addedByLabel: string | null;
   createdAt: string | Date;
   removedAt: string | Date | null;
+  /** Pass 51 (C6.6): null = the nightly job may not charge this card. */
+  autoChargeAuthorization: AutoChargeAuthorization | null;
 }
 
 /** What POST /api/accounts/:accountId/setup-intents answers: the client mounts the provider's card form with it. */
@@ -236,6 +285,8 @@ export interface ConfirmPaymentMethodInput {
   nickname?: string | null;
   /** Pass 40c (FB-028): the name on the card as the office typed it; the provider's own billing name wins when it reports one. */
   cardholderName?: string | null;
+  /** Pass 51 (C6.6): record the cardholder's authorization for automatic charges with the card; absent = none. */
+  autoChargeAuthorization?: AutoChargeAuthorizationInput | null;
 }
 
 const CARD_BRAND_LABELS: Record<string, string> = {

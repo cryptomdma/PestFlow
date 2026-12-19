@@ -106,6 +106,8 @@ import {
   type PaymentProviderName,
   type SetupIntentSession,
   type StoredPaymentMethodSummary,
+  describeAutoChargeAuthorizationProblem,
+  type AutoChargeAuthorizationInput,
 } from "@shared/payment-methods";
 import { createPaymentProvider, isSupportedPaymentProvider } from "./integrations/payments/index";
 import { credentialsEncryptionReady, decryptCredential, encryptCredential, fingerprintCredential } from "./integrations/payments/credentials";
@@ -286,7 +288,7 @@ import {
 } from "@shared/pay-link";
 import { getAppBaseUrl, APP_BASE_URL_ENV } from "./app-base-url";
 import { mintPayLinkToken } from "./pay-link-token";
-import { isOpportunityOpen, OPPORTUNITY_STATUSES, RETURNED_PAYMENT_SOURCE, taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
+import { AUTO_CHARGE_ALERT_SETTLED_REASON, AUTO_CHARGE_DECLINED_SOURCE, isOpportunityOpen, OPPORTUNITY_STATUSES, RETURNED_PAYMENT_SOURCE, taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
 import {
   describePaymentReturn,
   describeReturnBlock,
@@ -404,6 +406,7 @@ import {
   planRefundRelease,
   refundHoldsAmount,
   summarizeCollections,
+  utcDayKey,
   utcDayRange,
   type PaymentRefundInfo,
   type PaymentRefundOptions,
@@ -445,8 +448,26 @@ import {
   type ChargeCardSource,
   type ChargeInvoiceJobPayload,
   type ChargeInvoiceJobResult,
+  AUTO_CHARGE_ACTOR_LABEL,
+  AUTO_CHARGE_CAP_MAX_CENTS,
+  AUTO_CHARGE_ERROR_CODES,
+  AUTO_CHARGE_HOLD_CODES,
+  AUTO_CHARGE_HOLD_LABELS,
+  AUTO_CHARGE_SETTING_KEYS,
+  normalizeAutoChargeSettings,
+  resolveAutoChargeSchedule,
+  type AutoChargeAttempt,
+  type AutoChargeHeldItem,
+  type AutoChargeHoldCode,
+  type AutoChargeOverview,
+  type AutoChargePreview,
+  type AutoChargeRunDetail,
+  type AutoChargeRunSummary,
+  type AutoChargeRunTrigger,
+  type AutoChargeSettings,
 } from "@shared/auto-charge";
 import { outboxEvents } from "@shared/schema";
+import { autoChargeRuns, type AutoChargeRun } from "@shared/schema";
 import { emailMessageDocuments, emailMessages, emailProviderAccounts, emailProviderMessages, type EmailMessageRow, type EmailProviderAccount } from "@shared/schema";
 import {
   BATCH_EMAIL_MAX_INVOICES,
@@ -462,6 +483,8 @@ import {
   FAKE_EMAIL_PROVIDER,
   PAYMENT_EMAIL_SETTING_KEYS,
   batchEmailItemState,
+  buildChargeDeclineNoticeEmail,
+  chargeDeclineNoticeSubject,
   buildInvoiceEmail,
   buildPaymentReceiptEmail,
   buildRefundNoticeEmail,
@@ -631,6 +654,9 @@ function summarizeStoredPaymentMethod(row: StoredPaymentMethod): StoredPaymentMe
     addedByLabel: row.addedByLabel,
     createdAt: row.createdAt,
     removedAt: row.removedAt,
+    autoChargeAuthorization: row.autoChargeAuthorizedAt
+      ? { at: row.autoChargeAuthorizedAt, byLabel: row.autoChargeAuthorizedByLabel, method: row.autoChargeAuthorizationMethod ?? "OTHER", note: row.autoChargeAuthorizationNote }
+      : null,
   };
 }
 
@@ -651,6 +677,11 @@ function paymentMethodAuditSnapshot(row: StoredPaymentMethod): Record<string, un
     cardholderName: row.cardholderName,
     addedByLabel: row.addedByLabel,
     removedAt: row.removedAt,
+    // Pass 51 (C6.6): the authorization for automatic charges - who recorded it, when and how.
+    autoChargeAuthorizedAt: row.autoChargeAuthorizedAt,
+    autoChargeAuthorizedByLabel: row.autoChargeAuthorizedByLabel,
+    autoChargeAuthorizationMethod: row.autoChargeAuthorizationMethod,
+    autoChargeAuthorizationNote: row.autoChargeAuthorizationNote,
   };
 }
 
@@ -1489,6 +1520,22 @@ export class PaymentReturnError extends Error {
   }
 }
 
+/** Pass 51 (C6.6): a nightly auto-charge request the rules refuse (shared/auto-charge.ts AUTO_CHARGE_ERROR_CODES). */
+export class AutoChargeError extends Error {
+  readonly details = undefined;
+  constructor(
+    readonly status: 400 | 404 | 409,
+    readonly code: (typeof AUTO_CHARGE_ERROR_CODES)[keyof typeof AUTO_CHARGE_ERROR_CODES],
+    message: string,
+  ) {
+    super(message);
+    this.name = "AutoChargeError";
+  }
+}
+
+/** Pass 51 (C6.6, decision 8b): an automatic charge still queued this long after its run is not made - the next run takes the invoice. */
+const AUTO_CHARGE_JOB_MAX_AGE_HOURS = 6;
+
 export class PaymentChargeError extends Error {
   // Pass 43 (C6.2c): "Process card" refuses through the same class with its own codes (shared/process-card.ts).
   // Pass 44 (C6.2d): so does the pay link (shared/pay-link.ts).
@@ -2147,6 +2194,16 @@ export interface IStorage {
   enqueueBatchCharge(input: BatchChargeInput, actor?: AuditActor | null): Promise<BatchChargeEnqueueResult>;
   getBatchChargeProgress(batchKey: string): Promise<BatchChargeProgress | undefined>;
   runChargeInvoiceJob(eventId: string, payload: ChargeInvoiceJobPayload): Promise<ChargeInvoiceJobResult>;
+  // Pass 51 (C6.6): the nightly auto-charge - its settings, the preview, a
+  // run, the run log, and the authorization a card must carry.
+  getAutoChargeSettings(): Promise<AutoChargeSettings>;
+  setAutoChargeSettings(patch: Partial<AutoChargeSettings>, actor?: AuditActor | null): Promise<AutoChargeSettings>;
+  previewAutoCharge(overrides?: { startDate?: string | null; maxChargeCents?: number | null }): Promise<AutoChargePreview | null>;
+  getAutoChargeOverview(): Promise<AutoChargeOverview>;
+  runAutoCharge(trigger: AutoChargeRunTrigger, actor?: AuditActor | null): Promise<AutoChargeRunSummary | null>;
+  listAutoChargeRuns(limit?: number): Promise<AutoChargeRunSummary[]>;
+  getAutoChargeRun(id: string): Promise<AutoChargeRunDetail | undefined>;
+  setPaymentMethodAutoChargeAuthorization(paymentMethodId: string, input: AutoChargeAuthorizationInput | null, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary>;
   /** Verify and process one webhook delivery for this org's provider account; a redelivered event answers `duplicate`. */
   handlePaymentProviderWebhook(providerAccountId: string, rawBody: Buffer, signature: string): Promise<{ outcome: string; duplicate: boolean }>;
   getLocationCardOnFile(locationId: string): Promise<LocationCardOnFile | undefined>;
@@ -5421,6 +5478,12 @@ export class DatabaseStorage implements IStorage {
   // confirm of the same intent answers the same row. The account's first
   // active card is its default whatever the body says.
   async confirmSetupIntentForAccount(accountId: string, input: ConfirmPaymentMethodInput, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary> {
+    // Pass 51 (C6.6): an authorization recorded with the card is checked before anything is asked of the provider.
+    const authorization = input.autoChargeAuthorization ?? null;
+    const authorizationProblem = authorization ? describeAutoChargeAuthorizationProblem(authorization) : null;
+    if (authorizationProblem) {
+      throw new PaymentMethodError(400, PAYMENT_METHOD_ERROR_CODES.AUTHORIZATION_INVALID, authorizationProblem);
+    }
     const { provider } = await this.requirePaymentProviderTx(db);
     const account = await this.requireAccountTx(db, accountId);
     const locationId = input.locationId ?? null;
@@ -5489,6 +5552,15 @@ export class DatabaseStorage implements IStorage {
             cardholderName: normalizeCardholderName(captured.cardholderName) ?? normalizeCardholderName(input.cardholderName),
             addedByUserId: actor?.userId ?? null,
             addedByLabel: actor?.actorLabel ?? null,
+            ...(authorization
+              ? {
+                  autoChargeAuthorizedAt: new Date(),
+                  autoChargeAuthorizedByUserId: actor?.userId ?? null,
+                  autoChargeAuthorizedByLabel: actor?.actorLabel ?? null,
+                  autoChargeAuthorizationMethod: authorization.method,
+                  autoChargeAuthorizationNote: authorization.note?.trim() || null,
+                }
+              : {}),
           })
           .returning();
         await this.auditCreatedTx(tx, "payment_method", inserted.id, paymentMethodAuditSnapshot(inserted), actor);
@@ -5534,6 +5606,53 @@ export class DatabaseStorage implements IStorage {
       const [updated] = await tx
         .update(paymentMethods)
         .set({ nickname: next, updatedAt: new Date() })
+        .where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, row.id)))
+        .returning();
+      await this.auditChangeTx(tx, "payment_method", row.id, paymentMethodAuditSnapshot(row), paymentMethodAuditSnapshot(updated), actor);
+      return summarizeStoredPaymentMethod(updated);
+    });
+  }
+
+  // Pass 51 (C6.6, decision 4): record, replace or withdraw (null) the
+  // cardholder's authorization for charges nobody confirms. On the card, so
+  // it covers the billing profile's card and an agreement's own card alike.
+  // Audited as the card's `update`; withdrawing clears the columns and the
+  // audit trail keeps what was there. A removed card is refused.
+  async setPaymentMethodAutoChargeAuthorization(paymentMethodId: string, input: AutoChargeAuthorizationInput | null, actor?: AuditActor | null): Promise<StoredPaymentMethodSummary> {
+    const problem = input ? describeAutoChargeAuthorizationProblem(input) : null;
+    if (problem) {
+      throw new PaymentMethodError(400, PAYMENT_METHOD_ERROR_CODES.AUTHORIZATION_INVALID, problem);
+    }
+    return db.transaction(async (tx) => {
+      const [row] = await tx.select().from(paymentMethods).where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, paymentMethodId)));
+      if (!row) {
+        throw new PaymentMethodError(404, PAYMENT_METHOD_ERROR_CODES.NOT_FOUND, "Card on file not found");
+      }
+      if (row.status !== "active") {
+        throw new PaymentMethodError(409, PAYMENT_METHOD_ERROR_CODES.REMOVED, "A removed card cannot carry an authorization");
+      }
+      if (!input && !row.autoChargeAuthorizedAt) return summarizeStoredPaymentMethod(row);
+      const [updated] = await tx
+        .update(paymentMethods)
+        .set(
+          input
+            ? {
+                autoChargeAuthorizedAt: new Date(),
+                autoChargeAuthorizedByUserId: actor?.userId ?? null,
+                autoChargeAuthorizedByLabel: actor?.actorLabel ?? null,
+                autoChargeAuthorizationMethod: input.method,
+                autoChargeAuthorizationNote: input.note?.trim() || null,
+                updatedAt: new Date(),
+              }
+            : {
+                autoChargeAuthorizedAt: null,
+                autoChargeAuthorizedByUserId: null,
+                autoChargeAuthorizedByLabel: null,
+                autoChargeAuthorizationMethod: null,
+                autoChargeAuthorizationNote: null,
+                updatedAt: new Date(),
+              },
+        )
         .where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, row.id)))
         .returning();
       await this.auditChangeTx(tx, "payment_method", row.id, paymentMethodAuditSnapshot(row), paymentMethodAuditSnapshot(updated), actor);
@@ -6811,6 +6930,9 @@ export class DatabaseStorage implements IStorage {
       }
       if (opportunity.source === RETURNED_PAYMENT_SOURCE) {
         throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.ALERT_STATE, "A returned payment's follow-up is not work to schedule, so it does not convert to a service");
+      }
+      if (opportunity.source === AUTO_CHARGE_DECLINED_SOURCE) {
+        throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.ALERT_STATE, "A declined automatic charge is not work to schedule, so it does not convert to a service");
       }
 
       if (opportunity.convertedServiceId) {
@@ -13977,6 +14099,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   private async syncReturnedPaymentAlertsTx(tx: DbTransaction, invoiceId: string): Promise<void> {
+    // Pass 51 (C6.6): a declined automatic charge's alert follows the same ledger moments.
+    await this.syncAutoChargeAlertsTx(tx, invoiceId);
     const reopenedBy = await tx
       .select({ paymentId: paymentApplications.paymentId })
       .from(paymentApplications)
@@ -15644,7 +15768,7 @@ export class DatabaseStorage implements IStorage {
             paymentMethodId: card.id,
           })
           .returning();
-        await tx.insert(paymentProviderCharges).values({ orgId: this.orgId, paymentId: payment.id, invoiceId: invoice.id, provider: provider.name, livemode, idempotencyKey });
+        await tx.insert(paymentProviderCharges).values({ orgId: this.orgId, paymentId: payment.id, invoiceId: invoice.id, provider: provider.name, livemode, idempotencyKey, autoChargeRunId: input.autoChargeRunId ?? null });
         await this.recordAuditLogTx(tx, { entityType: "payment", entityId: payment.id, action: "payment_recorded", actor, after: payment });
         return { invoice, card, payment };
       });
@@ -16789,20 +16913,12 @@ export class DatabaseStorage implements IStorage {
       );
     const queuedInvoiceIds = new Set(liveJobs.map((job) => (job.payload as { invoiceId?: string } | null)?.invoiceId).filter((id): id is string => !!id));
 
-    // The latest card attempt per invoice: PENDING = in flight, FAILED = the
-    // decline the list shows (and leaves unchecked).
-    const attempts = await reader
-      .select({ invoiceId: paymentProviderCharges.invoiceId, status: payments.status, createdAt: payments.createdAt, failureMessage: payments.failureMessage })
-      .from(paymentProviderCharges)
-      .innerJoin(payments, eq(payments.id, paymentProviderCharges.paymentId))
-      .where(and(eq(paymentProviderCharges.orgId, this.orgId), inArray(paymentProviderCharges.invoiceId, rows.map((row) => row.id))))
-      .orderBy(desc(payments.createdAt));
-    const latestAttempt = new Map<string, (typeof attempts)[number]>();
-    for (const attempt of attempts) {
-      if (attempt.invoiceId && !latestAttempt.has(attempt.invoiceId)) {
-        latestAttempt.set(attempt.invoiceId, attempt);
-      }
-    }
+    // The card attempts per invoice, oldest first. The latest one: PENDING =
+    // in flight, FAILED = the decline the list shows (and leaves unchecked).
+    // Pass 51: while the nightly job is on, a declined invoice it will try
+    // again says when (decision 5d).
+    const attemptsByInvoice = await this.readCardAttemptsTx(reader, rows.map((row) => row.id));
+    const nightlyOn = (await this.readAutoChargeSettingsTx(reader)).enabled;
 
     // Pass 49 (decision 2e): the latest returned payment that reopened each invoice.
     const returnRows = await reader
@@ -16846,7 +16962,9 @@ export class DatabaseStorage implements IStorage {
         skip("Nothing is left to pay on this invoice (pending payments included)");
         continue;
       }
-      const attempt = latestAttempt.get(invoice.id);
+      const invoiceAttempts = attemptsByInvoice.get(invoice.id) ?? [];
+      const attempt = invoiceAttempts[invoiceAttempts.length - 1];
+      const schedule = resolveAutoChargeSchedule(invoiceAttempts);
       if (queuedInvoiceIds.has(invoice.id) || attempt?.status === "PENDING") {
         inFlight += 1;
         skip("A card charge for this invoice is already queued or in flight");
@@ -16863,8 +16981,9 @@ export class DatabaseStorage implements IStorage {
         card: summarizeStoredPaymentMethod(context.resolved),
         cardSource: context.source,
         agreementName: context.agreement?.agreementName ?? null,
-        lastDecline: attempt?.status === "FAILED" ? { at: attempt.createdAt, message: attempt.failureMessage } : null,
+        lastDecline: attempt?.status === "FAILED" ? { at: attempt.at, message: attempt.failureMessage } : null,
         lastReturn: lastReturnByInvoice.get(invoice.id) ?? null,
+        nextAutoChargeOn: nightlyOn && schedule.state === "retry" ? schedule.nextOn : null,
       });
     }
     return { offered, skipped, inFlight };
@@ -17011,12 +17130,30 @@ export class DatabaseStorage implements IStorage {
     });
     const skippedResult = (message: string): ChargeInvoiceJobResult => ({ state: "skipped", message, paymentId: null, amountCents: payload.amountCents });
     const idempotencyKey = `outbox:${eventId}`;
+    // Pass 51 (C6.6): the nightly job's own charge. After a decline it raises
+    // the office's alert and queues the customer's notice - both safe to run
+    // again, so a replayed job runs them again.
+    const automatic = !!payload.autoChargeRunId;
     const [prior] = await db
       .select()
       .from(paymentProviderCharges)
       .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.idempotencyKey, idempotencyKey)));
     if (prior) {
-      return describe(await this.describeChargeResult(prior.paymentId, payload.invoiceId, true));
+      const repeated = await this.describeChargeResult(prior.paymentId, payload.invoiceId, true);
+      if (automatic && repeated.outcome === "failed") await this.afterAutoChargeDecline(prior.paymentId);
+      return describe(repeated);
+    }
+    if (automatic) {
+      // Nobody confirmed this charge, so it is made only while the switch is
+      // on and only by the run that queued it: a job left over from a night
+      // the server was down is not charged at the next boot (decision 8b).
+      if (!(await this.getAutoChargeSettings()).enabled) {
+        return skippedResult("Automatic charges were turned off before this charge was made");
+      }
+      const stale = await db.execute(sql`SELECT created_at < now() - make_interval(hours => ${AUTO_CHARGE_JOB_MAX_AGE_HOURS}) AS stale FROM outbox_events WHERE id = ${eventId}`);
+      if ((stale.rows[0] as { stale?: boolean } | undefined)?.stale) {
+        return skippedResult("The run ended before this charge was made; the next run takes the invoice");
+      }
     }
     const options = await this.getInvoiceChargeOptions(payload.invoiceId);
     if (!options) {
@@ -17029,18 +17166,502 @@ export class DatabaseStorage implements IStorage {
     // take now (money may have arrived since the confirmation).
     const amountCents = Math.min(payload.amountCents, options.capacityCents);
     try {
-      return describe(
-        await this.chargeInvoiceWithStoredCard(
-          payload.invoiceId,
-          { amountCents, paymentMethodId: payload.paymentMethodId, idempotencyKey },
-          { userId: payload.actorUserId, actorLabel: payload.actorLabel },
-        ),
+      const result = await this.chargeInvoiceWithStoredCard(
+        payload.invoiceId,
+        { amountCents, paymentMethodId: payload.paymentMethodId, idempotencyKey, autoChargeRunId: payload.autoChargeRunId ?? null },
+        { userId: payload.actorUserId, actorLabel: payload.actorLabel },
       );
+      if (automatic && result.outcome === "failed") await this.afterAutoChargeDecline(result.paymentId);
+      return describe(result);
     } catch (error) {
       if (error instanceof PaymentChargeError || error instanceof PaymentProviderError) {
         return skippedResult(error.message);
       }
       throw error;
+    }
+  }
+
+  // =========================================================================
+  // Pass 51 (PLAN_ROADMAP_V2.md C6.6): the nightly auto-charge. The standing
+  // instruction, the card and the charge job are Pass 42's; this is the run
+  // nobody confirms. shared/auto-charge.ts tells the rules:
+  //
+  //   plan     every open invoice carrying the instruction is either charged
+  //            tonight or held with a reason (planAutoChargeTx) - the switch's
+  //            preview and the run read the same plan.
+  //   run      one transaction under a per-org advisory lock: the run-log row,
+  //            and one charge_invoice job per invoice keyed on invoice + UTC
+  //            day, so two runs (or two servers) on one night charge once.
+  //   job      runChargeInvoiceJob, signed "System (auto-charge)"; the attempt
+  //            is marked with its run on payment_provider_charges, which is
+  //            what the retry schedule counts.
+  //   decline  the office's alert (an opportunity, one per invoice) and the
+  //            customer's notice (its own switch) - afterAutoChargeDecline.
+  //
+  // A held invoice writes no audit row; the run log is its record.
+  // =========================================================================
+
+  private async readAutoChargeSettingsTx(reader: DbReader): Promise<AutoChargeSettings> {
+    return normalizeAutoChargeSettings({
+      enabled: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.enabled),
+      startDate: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.startDate),
+      maxChargeCents: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.maxChargeCents),
+    });
+  }
+
+  async getAutoChargeSettings(): Promise<AutoChargeSettings> {
+    return this.readAutoChargeSettingsTx(db);
+  }
+
+  // Turning the switch ON needs a connected provider (as the email switches
+  // need theirs); turning it off never does. While it is on there is always a
+  // floor date: one not given is today (decision 2b), and it cannot be
+  // cleared. Nothing is charged by this write - the next run does that.
+  async setAutoChargeSettings(patch: Partial<AutoChargeSettings>, actor?: AuditActor | null): Promise<AutoChargeSettings> {
+    if (patch.startDate != null && (!/^\d{4}-\d{2}-\d{2}$/.test(patch.startDate) || Number.isNaN(new Date(`${patch.startDate}T00:00:00Z`).getTime()))) {
+      throw new AutoChargeError(400, AUTO_CHARGE_ERROR_CODES.INVALID, "The start date must be a date (YYYY-MM-DD)");
+    }
+    if (patch.maxChargeCents != null && (!Number.isInteger(patch.maxChargeCents) || patch.maxChargeCents <= 0 || patch.maxChargeCents > AUTO_CHARGE_CAP_MAX_CENTS)) {
+      throw new AutoChargeError(400, AUTO_CHARGE_ERROR_CODES.INVALID, "The largest automatic charge must be more than zero");
+    }
+    return db.transaction(async (tx) => {
+      const before = await this.readAutoChargeSettingsTx(tx);
+      if (patch.enabled === true && !before.enabled && !(await this.readActivePaymentProviderAccountTx(tx))?.secretKeyEncrypted) {
+        throw new PaymentProviderError(409, PAYMENT_PROVIDER_ERROR_CODES.NOT_CONFIGURED, "No payment provider is connected - connect one before turning automatic charges on.");
+      }
+      const enabled = patch.enabled ?? before.enabled;
+      let startDate = patch.startDate !== undefined ? patch.startDate : before.startDate;
+      if (enabled && !startDate) startDate = utcDayKey(new Date());
+      if (startDate !== before.startDate) {
+        if (startDate) await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.startDate, startDate, actor);
+        else await this.clearSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.startDate, actor);
+      }
+      if (patch.maxChargeCents !== undefined && patch.maxChargeCents !== before.maxChargeCents) {
+        if (patch.maxChargeCents === null) await this.clearSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.maxChargeCents, actor);
+        else await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.maxChargeCents, String(patch.maxChargeCents), actor);
+      }
+      if (patch.enabled !== undefined) await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.enabled, patch.enabled ? "on" : "off", actor);
+      return this.readAutoChargeSettingsTx(tx);
+    });
+  }
+
+  /** Every card attempt made for these invoices, oldest first per invoice (shared/auto-charge.ts AutoChargeAttempt, plus what the lists print). */
+  private async readCardAttemptsTx(
+    reader: DbReader,
+    invoiceIds: string[],
+  ): Promise<Map<string, Array<AutoChargeAttempt & { paymentId: string; at: Date; failureMessage: string | null }>>> {
+    const result = new Map<string, Array<AutoChargeAttempt & { paymentId: string; at: Date; failureMessage: string | null }>>();
+    if (!invoiceIds.length) return result;
+    const rows = await reader
+      .select({
+        invoiceId: paymentProviderCharges.invoiceId,
+        runId: paymentProviderCharges.autoChargeRunId,
+        paymentId: payments.id,
+        status: payments.status,
+        createdAt: payments.createdAt,
+        failureCode: payments.failureCode,
+        failureMessage: payments.failureMessage,
+      })
+      .from(paymentProviderCharges)
+      .innerJoin(payments, eq(payments.id, paymentProviderCharges.paymentId))
+      .where(and(eq(paymentProviderCharges.orgId, this.orgId), inArray(paymentProviderCharges.invoiceId, invoiceIds)))
+      .orderBy(asc(payments.createdAt), asc(payments.id));
+    for (const row of rows) {
+      if (!row.invoiceId) continue;
+      const list = result.get(row.invoiceId) ?? [];
+      list.push({ on: utcDayKey(row.createdAt), status: row.status, failureCode: row.failureCode, automatic: !!row.runId, paymentId: row.paymentId, at: row.createdAt, failureMessage: row.failureMessage });
+      result.set(row.invoiceId, list);
+    }
+    return result;
+  }
+
+  /** The outbox key of the nightly job's charge for one invoice on one UTC day (decision 8a). */
+  private autoChargeJobKey(invoiceId: string, day: string): string {
+    return `auto-charge:${invoiceId}:${day}`;
+  }
+
+  // What a run on `today` does with every open invoice that carries the
+  // standing instruction: charge it, or hold it for the first reason that
+  // applies. An invoice without the instruction, or with nothing left to
+  // pay, is not the job's business and appears nowhere.
+  private async planAutoChargeTx(
+    reader: DbTransaction,
+    settings: Pick<AutoChargeSettings, "startDate" | "maxChargeCents">,
+    connected: { provider: string; livemode: boolean },
+    today: string,
+  ): Promise<{ charge: AutoChargeCandidate[]; held: AutoChargeHeldItem[] }> {
+    const charge: AutoChargeCandidate[] = [];
+    const held: AutoChargeHeldItem[] = [];
+    const rows = await reader
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.orgId, this.orgId), gt(invoices.balanceDueCents, 0), notInArray(invoices.status, ["DRAFT", "VOID"])))
+      .orderBy(invoices.invoiceNumber);
+    if (!rows.length) return { charge, held };
+    const invoiceIds = rows.map((row) => row.id);
+
+    const liveJobs = await reader
+      .select({ payload: outboxEvents.payload })
+      .from(outboxEvents)
+      .where(and(eq(outboxEvents.orgId, this.orgId), eq(outboxEvents.port, "payments"), eq(outboxEvents.eventType, CHARGE_INVOICE_EVENT_TYPE), inArray(outboxEvents.status, ["PENDING", "PROCESSING"])));
+    const queuedInvoiceIds = new Set(liveJobs.map((job) => (job.payload as { invoiceId?: string } | null)?.invoiceId).filter((id): id is string => !!id));
+    const todaysJobs = await reader
+      .select({ key: outboxEvents.idempotencyKey })
+      .from(outboxEvents)
+      .where(and(eq(outboxEvents.orgId, this.orgId), inArray(outboxEvents.idempotencyKey, invoiceIds.map((id) => this.autoChargeJobKey(id, today)))));
+    const triedToday = new Set(todaysJobs.map((job) => job.key));
+    const attemptsByInvoice = await this.readCardAttemptsTx(reader, invoiceIds);
+    // Decision 2c: money that was applied to the invoice and then released (a
+    // returned check, a refund, a void, or by hand) - the office decides.
+    const releasedRows = await reader
+      .select({ invoiceId: paymentApplications.invoiceId })
+      .from(paymentApplications)
+      .where(and(eq(paymentApplications.orgId, this.orgId), inArray(paymentApplications.invoiceId, invoiceIds), eq(paymentApplications.released, true)));
+    const reopened = new Set(releasedRows.map((row) => row.invoiceId));
+    const customerRows = await reader.select().from(customers).where(and(eq(customers.orgId, this.orgId), inArray(customers.id, Array.from(new Set(rows.map((row) => row.customerId))))));
+    const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
+
+    for (const invoice of rows) {
+      if (!isInvoiceIssued(invoice.status)) continue;
+      const context = await this.readInvoiceChargeContextTx(reader, invoice);
+      if (!context.accountId || !context.autoCharge) continue;
+      const sums = await this.sumInvoiceApplicationsTx(reader, invoice.id);
+      const capacityCents = invoice.totalAmountCents - sums.allCents;
+      if (capacityCents <= 0) continue;
+      const customerName = this.customerDisplayName(customerById.get(invoice.customerId));
+      const hold = (code: AutoChargeHoldCode, detail?: string | null, nextOn: string | null = null) =>
+        held.push({ invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, customerName, amountCents: capacityCents, code, reason: detail ? `${AUTO_CHARGE_HOLD_LABELS[code]} (${detail})` : AUTO_CHARGE_HOLD_LABELS[code], nextOn });
+
+      if (!context.resolved || !context.source) {
+        hold("NO_CARD");
+        continue;
+      }
+      if (context.resolved.provider !== connected.provider || context.resolved.livemode !== connected.livemode) {
+        hold("CARD_MODE");
+        continue;
+      }
+      const attempts = attemptsByInvoice.get(invoice.id) ?? [];
+      if (queuedInvoiceIds.has(invoice.id) || attempts[attempts.length - 1]?.status === "PENDING") {
+        hold("IN_FLIGHT");
+        continue;
+      }
+      const issuedDay = utcDayKey(invoice.issuedAt ?? invoice.createdAt);
+      if (settings.startDate && issuedDay < settings.startDate) {
+        hold("BEFORE_START_DATE", `issued ${issuedDay}`);
+        continue;
+      }
+      if (reopened.has(invoice.id)) {
+        hold("REOPENED");
+        continue;
+      }
+      const schedule = resolveAutoChargeSchedule(attempts);
+      if (schedule.state === "office") {
+        hold("OFFICE_DECLINE");
+        continue;
+      }
+      if (schedule.state === "stopped") {
+        hold("STOPPED", schedule.final ? "the card cannot be tried again" : `${schedule.failed} tries`);
+        continue;
+      }
+      // Decision 3a: the first night on or after the due date (the issue date without one).
+      const dueDay = schedule.state === "retry" ? schedule.nextOn : invoice.dueDate ? utcDayKey(invoice.dueDate) : issuedDay;
+      if (dueDay > today) {
+        hold(schedule.state === "retry" ? "RETRY_LATER" : "NOT_DUE", dueDay, dueDay);
+        continue;
+      }
+      if (!context.resolved.autoChargeAuthorizedAt) {
+        hold("NO_AUTHORIZATION");
+        continue;
+      }
+      if (settings.maxChargeCents && capacityCents > settings.maxChargeCents) {
+        hold("OVER_LIMIT", formatCents(settings.maxChargeCents));
+        continue;
+      }
+      if (triedToday.has(this.autoChargeJobKey(invoice.id, today))) {
+        hold("ALREADY_TODAY");
+        continue;
+      }
+      charge.push({
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerId: invoice.customerId,
+        customerName,
+        locationId: context.location?.id ?? null,
+        locationName: context.location?.name ?? null,
+        amountCents: capacityCents,
+        card: summarizeStoredPaymentMethod(context.resolved),
+        cardSource: context.source,
+        agreementName: context.agreement?.agreementName ?? null,
+        lastDecline: null,
+        lastReturn: null,
+        nextAutoChargeOn: null,
+      });
+    }
+    return { charge, held };
+  }
+
+  // The dry run (decisions 1c, 8c): what a run now would do, in totals. With
+  // no floor date stored (the switch never turned on) the floor is today -
+  // what turning it on now would set. Null without a connected provider.
+  async previewAutoCharge(overrides: { startDate?: string | null; maxChargeCents?: number | null } = {}): Promise<AutoChargePreview | null> {
+    const providerRow = await this.readActivePaymentProviderAccountTx(db);
+    if (!providerRow?.secretKeyEncrypted) return null;
+    const today = utcDayKey(new Date());
+    return db.transaction(async (tx) => {
+      const stored = await this.readAutoChargeSettingsTx(tx);
+      const plan = await this.planAutoChargeTx(
+        tx,
+        {
+          startDate: (overrides.startDate !== undefined ? overrides.startDate : stored.startDate) ?? today,
+          maxChargeCents: overrides.maxChargeCents !== undefined ? overrides.maxChargeCents : stored.maxChargeCents,
+        },
+        { provider: providerRow.provider, livemode: providerRow.mode === "live" },
+        today,
+      );
+      return {
+        asOf: today,
+        chargeCount: plan.charge.length,
+        chargeCents: plan.charge.reduce((sum, candidate) => sum + candidate.amountCents, 0),
+        held: AUTO_CHARGE_HOLD_CODES.map((code) => {
+          const items = plan.held.filter((item) => item.code === code);
+          return { code, label: AUTO_CHARGE_HOLD_LABELS[code], count: items.length, cents: items.reduce((sum, item) => sum + item.amountCents, 0) };
+        }).filter((group) => group.count > 0),
+      };
+    });
+  }
+
+  async getAutoChargeOverview(): Promise<AutoChargeOverview> {
+    const providerRow = await this.readActivePaymentProviderAccountTx(db);
+    const [lastRun] = await this.listAutoChargeRuns(1);
+    return {
+      settings: await this.getAutoChargeSettings(),
+      providerConfigured: !!providerRow?.secretKeyEncrypted,
+      providerMode: providerRow ? (providerRow.mode === "live" ? "live" : "test") : null,
+      preview: await this.previewAutoCharge(),
+      lastRun: lastRun ?? null,
+    };
+  }
+
+  // One run. `schedule` with the switch off answers null and writes nothing;
+  // "Run now" (`manual`) with the switch off is refused. The advisory lock
+  // makes two runs of one org take turns, and the second then finds every
+  // invoice of the first already queued (IN_FLIGHT) or keyed for today
+  // (ALREADY_TODAY). The caller kicks the outbox worker.
+  async runAutoCharge(trigger: AutoChargeRunTrigger, actor?: AuditActor | null): Promise<AutoChargeRunSummary | null> {
+    const today = utcDayKey(new Date());
+    const runId = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`auto-charge:${this.orgId}`}))`);
+      const settings = await this.readAutoChargeSettingsTx(tx);
+      if (!settings.enabled) {
+        if (trigger === "manual") {
+          throw new AutoChargeError(409, AUTO_CHARGE_ERROR_CODES.OFF, "Automatic charges are off - turn them on under Settings -> Payments first.");
+        }
+        return null;
+      }
+      const base = {
+        orgId: this.orgId,
+        trigger,
+        runDate: today,
+        startedByUserId: trigger === "manual" ? actor?.userId ?? null : null,
+        startedByLabel: trigger === "manual" ? actor?.actorLabel ?? null : null,
+      };
+      const providerRow = await this.readActivePaymentProviderAccountTx(tx);
+      if (!providerRow?.secretKeyEncrypted) {
+        const [blocked] = await tx.insert(autoChargeRuns).values({ ...base, note: "No payment provider is connected - nothing was charged" }).returning();
+        return blocked.id;
+      }
+      const plan = await this.planAutoChargeTx(tx, settings, { provider: providerRow.provider, livemode: providerRow.mode === "live" }, today);
+      const [run] = await tx
+        .insert(autoChargeRuns)
+        .values({ ...base, provider: providerRow.provider, livemode: providerRow.mode === "live", queued: plan.charge.length, held: plan.held })
+        .returning();
+      for (const candidate of plan.charge) {
+        const payload: ChargeInvoiceJobPayload = {
+          invoiceId: candidate.invoiceId,
+          invoiceNumber: candidate.invoiceNumber,
+          customerName: candidate.customerName,
+          paymentMethodId: candidate.card.id,
+          cardLabel: describeStoredPaymentMethod(candidate.card),
+          amountCents: candidate.amountCents,
+          actorUserId: null,
+          actorLabel: AUTO_CHARGE_ACTOR_LABEL,
+          autoChargeRunId: run.id,
+        };
+        await recordOutboxEvent(tx, {
+          orgId: this.orgId,
+          port: "payments",
+          eventType: CHARGE_INVOICE_EVENT_TYPE,
+          payload,
+          idempotencyKey: this.autoChargeJobKey(candidate.invoiceId, today),
+          batchKey: `auto:${run.id}`,
+        });
+      }
+      return run.id;
+    });
+    if (!runId) return null;
+    const detail = await this.getAutoChargeRun(runId);
+    if (!detail) return null;
+    const { items: _items, heldItems: _heldItems, ...summary } = detail;
+    return summary;
+  }
+
+  private async describeAutoChargeRun(run: AutoChargeRun): Promise<AutoChargeRunDetail> {
+    const progress = run.queued > 0 ? await this.getBatchChargeProgress(`auto:${run.id}`) : undefined;
+    const items = progress?.items ?? [];
+    const heldItems = (Array.isArray(run.held) ? run.held : []) as AutoChargeHeldItem[];
+    return {
+      id: run.id,
+      trigger: run.trigger === "manual" ? "manual" : "schedule",
+      runDate: run.runDate,
+      mode: run.provider ? (run.livemode ? "live" : "test") : null,
+      startedAt: run.createdAt,
+      startedByLabel: run.startedByLabel,
+      note: run.note,
+      queued: run.queued,
+      charged: progress?.captured ?? 0,
+      declined: progress?.failed ?? 0,
+      other: items.filter((item) => item.state === "pending" || item.state === "skipped" || item.state === "error").length,
+      chargedCents: progress?.capturedCents ?? 0,
+      held: heldItems.length,
+      finished: progress ? progress.finished : true,
+      items,
+      heldItems,
+    };
+  }
+
+  async listAutoChargeRuns(limit = 30): Promise<AutoChargeRunSummary[]> {
+    const rows = await db
+      .select()
+      .from(autoChargeRuns)
+      .where(eq(autoChargeRuns.orgId, this.orgId))
+      .orderBy(desc(autoChargeRuns.createdAt), desc(autoChargeRuns.id))
+      .limit(Math.min(Math.max(limit, 1), 100));
+    const result: AutoChargeRunSummary[] = [];
+    for (const row of rows) {
+      const { items: _items, heldItems: _heldItems, ...summary } = await this.describeAutoChargeRun(row);
+      result.push(summary);
+    }
+    return result;
+  }
+
+  async getAutoChargeRun(id: string): Promise<AutoChargeRunDetail | undefined> {
+    const [row] = await db.select().from(autoChargeRuns).where(and(eq(autoChargeRuns.orgId, this.orgId), eq(autoChargeRuns.id, id)));
+    return row ? this.describeAutoChargeRun(row) : undefined;
+  }
+
+  // After the nightly job's charge FAILED (decision 6). Safe to run twice for
+  // one payment: the alert is one per invoice (an invoice that already has
+  // one, open or closed, gets no second), the notice one per payment (its
+  // request key). The alert's failure is the job's (it is retried); the
+  // notice's never is - email trouble does not undo anything.
+  private async afterAutoChargeDecline(paymentId: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [found] = await tx
+        .select({ payment: payments, charge: paymentProviderCharges })
+        .from(payments)
+        .innerJoin(paymentProviderCharges, eq(paymentProviderCharges.paymentId, payments.id))
+        .where(and(eq(payments.orgId, this.orgId), eq(payments.id, paymentId)));
+      if (!found || found.payment.status !== "FAILED" || !found.charge.autoChargeRunId || !found.charge.invoiceId) return;
+      const { payment } = found;
+      const [invoice] = await tx.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, found.charge.invoiceId)));
+      if (!invoice) return;
+
+      const [existing] = await tx
+        .select({ id: opportunities.id })
+        .from(opportunities)
+        .innerJoin(paymentProviderCharges, eq(paymentProviderCharges.paymentId, opportunities.paymentId))
+        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.source, AUTO_CHARGE_DECLINED_SOURCE), eq(paymentProviderCharges.invoiceId, invoice.id)))
+        .limit(1);
+      if (!existing) {
+        await this.insertOpportunityTx(tx, {
+          locationId: payment.locationId,
+          source: AUTO_CHARGE_DECLINED_SOURCE,
+          ...opportunityTaxonomyColumns(AUTO_CHARGE_DECLINED_SOURCE, false),
+          opportunityType: "Auto-charge declined",
+          dueDate: normalizeDateOnly(new Date())!,
+          status: "OPEN",
+          priority: "HIGH",
+          paymentId: payment.id,
+          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through on ${utcDayKey(payment.createdAt)}${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
+        });
+      }
+
+      // The customer's notice: a real decline only - a provider that could
+      // not be reached is the office's to know, not the cardholder's.
+      if (payment.failureCode === CHARGE_FAILURE_PROVIDER_ERROR) return;
+      try {
+        await tx.transaction(async (savepoint) => {
+          if (!(await this.readActiveEmailProviderAccountTx(savepoint))) return;
+          if (!(await this.readPaymentEmailSettingsTx(savepoint)).declineNotices) return;
+          const address = (await this.resolveInvoiceEmailRecipientTx(savepoint, invoice)).address;
+          const [row] = await savepoint
+            .insert(emailMessages)
+            .values({
+              orgId: this.orgId,
+              kind: "CHARGE_DECLINE_NOTICE",
+              paymentId: payment.id,
+              customerId: payment.customerId,
+              locationId: payment.locationId,
+              toAddresses: address ? [address] : [],
+              subject: chargeDeclineNoticeSubject(await this.orgNameTx(savepoint)),
+              includePayLink: true,
+              includeAttachments: false,
+              status: address ? "QUEUED" : "FAILED",
+              ...(address ? {} : { failureMessage: EMAIL_NO_ADDRESS_MESSAGE, statusAt: new Date() }),
+              idempotencyKey: `decline-notice:${payment.id}`,
+              sentByUserId: null,
+              sentByLabel: SYSTEM_AUDIT_ACTOR.actorLabel ?? null,
+            })
+            .onConflictDoNothing()
+            .returning();
+          if (!row) return;
+          if (address) {
+            const payload: SendEmailJobPayload = { messageId: row.id };
+            await recordOutboxEvent(savepoint, { orgId: this.orgId, port: EMAIL_OUTBOX_PORT, eventType: EMAIL_SEND_EVENT_TYPE, payload, idempotencyKey: `email:${row.id}` });
+            return;
+          }
+          await this.recordAuditLogTx(savepoint, {
+            entityType: "payment",
+            entityId: payment.id,
+            action: "decline_notice_email_failed",
+            actor: SYSTEM_AUDIT_ACTOR,
+            after: { to: [], cc: [], subject: row.subject, reason: EMAIL_NO_ADDRESS_MESSAGE, requestedBy: row.sentByLabel },
+          });
+        });
+      } catch (error) {
+        console.error(`[auto-charge] the decline notice for payment ${payment.id} was not queued: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  }
+
+  // Decision 6a: a decline alert closes by itself once its invoice is PAID or
+  // VOID - called wherever an invoice's rollup is recomputed or it is voided
+  // (through syncReturnedPaymentAlertsTx). It writes an activity and no audit
+  // row, and is not reopened if the invoice is owed again later.
+  private async syncAutoChargeAlertsTx(tx: DbTransaction, invoiceId: string): Promise<void> {
+    const [invoice] = await tx.select({ status: invoices.status }).from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
+    if (!invoice || (invoice.status !== "PAID" && invoice.status !== "VOID")) return;
+    const alerts = await tx
+      .select({ id: opportunities.id, status: opportunities.status })
+      .from(opportunities)
+      .innerJoin(paymentProviderCharges, eq(paymentProviderCharges.paymentId, opportunities.paymentId))
+      .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.source, AUTO_CHARGE_DECLINED_SOURCE), eq(paymentProviderCharges.invoiceId, invoiceId)));
+    const now = new Date();
+    for (const alert of alerts) {
+      if (!isOpportunityOpen(alert.status)) continue;
+      await tx
+        .update(opportunities)
+        .set({ status: "DISMISSED", dismissedAt: now, dismissedReason: AUTO_CHARGE_ALERT_SETTLED_REASON, nextActionDate: null, updatedAt: now })
+        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.id, alert.id)));
+      await this.createOpportunityActivityTx(tx, {
+        opportunityId: alert.id,
+        dispositionKey: "PAYMENT_SETTLED",
+        dispositionLabel: "Closed - settled",
+        notes: "The invoice is paid or void",
+        nextActionDate: null,
+        createdByUserId: null,
+        createdByLabel: SYSTEM_AUDIT_ACTOR.actorLabel ?? null,
+      });
     }
   }
 
@@ -17555,7 +18176,7 @@ export class DatabaseStorage implements IStorage {
     const ids = (pick: (row: EmailMessageRow) => string | null) => Array.from(new Set(others.map(pick).filter((id): id is string => !!id)));
     const documentIds = ids((row) => (row.kind === "STATEMENT" ? row.documentId : null));
     const recordIds = ids((row) => row.serviceRecordId);
-    const paymentIds = ids((row) => (row.kind === "PAYMENT_RECEIPT" || row.kind === "PAYMENT_RETURN_NOTICE" ? row.paymentId : null));
+    const paymentIds = ids((row) => (row.kind === "PAYMENT_RECEIPT" || row.kind === "PAYMENT_RETURN_NOTICE" || row.kind === "CHARGE_DECLINE_NOTICE" ? row.paymentId : null));
     const refundIds = ids((row) => row.paymentRefundId);
     const paymentRows = paymentIds.length
       ? await db.select({ id: payments.id, amountCents: payments.amountCents }).from(payments).where(and(eq(payments.orgId, this.orgId), inArray(payments.id, paymentIds)))
@@ -17594,6 +18215,9 @@ export class DatabaseStorage implements IStorage {
       } else if (row.kind === "PAYMENT_RETURN_NOTICE") {
         const payment = paymentRows.find((candidate) => candidate.id === row.paymentId);
         what = payment ? `Returned payment notice ${formatCents(payment.amountCents)}` : "Returned payment notice";
+      } else if (row.kind === "CHARGE_DECLINE_NOTICE") {
+        const payment = paymentRows.find((candidate) => candidate.id === row.paymentId);
+        what = payment ? `Decline notice ${formatCents(payment.amountCents)}` : "Decline notice";
       } else {
         const record = recordRows.find((candidate) => candidate.id === row.serviceRecordId);
         what = record ? `Service report ${serviceReportDay(record.serviceDate)}` : "Service report";
@@ -17883,6 +18507,7 @@ export class DatabaseStorage implements IStorage {
     return {
       receipts: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.receipts)),
       refundNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.refundNotices)),
+      declineNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.declineNotices)),
     };
   }
 
@@ -17890,10 +18515,10 @@ export class DatabaseStorage implements IStorage {
   // never does. Nothing is sent for payments already taken.
   async setPaymentEmailSettings(patch: Partial<PaymentEmailSettings>, actor?: AuditActor | null): Promise<PaymentEmailSettings> {
     return db.transaction(async (tx) => {
-      if ((patch.receipts || patch.refundNotices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
+      if ((patch.receipts || patch.refundNotices || patch.declineNotices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
         throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one before turning this on.");
       }
-      for (const field of ["receipts", "refundNotices"] as const) {
+      for (const field of ["receipts", "refundNotices", "declineNotices"] as const) {
         const value = patch[field];
         if (value !== undefined) await this.upsertSettingTx(tx, PAYMENT_EMAIL_SETTING_KEYS[field], value ? "on" : "off", actor);
       }
@@ -18209,6 +18834,73 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
+  // Pass 51 (C6.6, decision 6): the decline notice as it leaves. It is about
+  // the FAILED payment of an automatic charge; the invoice is the one that
+  // attempt was made for. Words only (6f); one pay link, minted once and kept
+  // encrypted on the row until the message is sent, like the return notice's.
+  // Whether the card will be tried again is the schedule as it stands now
+  // (shared/auto-charge.ts) - and "not again" when the switch is off. An
+  // invoice no longer owed sends nothing.
+  private async prepareDeclineNoticeEmail(
+    message: EmailMessageRow,
+    branding: { orgName: string; remitToPhone: string | null; remitToEmail: string | null },
+  ): Promise<{ failure: string } | { built: BuiltEmail; attachments: EmailAttachmentFile[]; remitToEmail: string | null; payLinkIncluded: boolean }> {
+    const payment = message.paymentId ? await this.getPayment(message.paymentId) : undefined;
+    const [charge] = payment
+      ? await db.select().from(paymentProviderCharges).where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)))
+      : [];
+    const [invoice] = charge?.invoiceId ? await db.select().from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, charge.invoiceId))) : [];
+    if (!payment || payment.status !== "FAILED" || !invoice) {
+      return { failure: "The declined charge is no longer on record, so its notice was not emailed." };
+    }
+    if (!isInvoiceIssued(invoice.status) || invoice.balanceDueCents <= 0) {
+      return { failure: `Invoice ${invoice.invoiceNumber} is no longer owed, so the decline notice was not emailed.` };
+    }
+    let link: { url: string; expiresAt: string } | null = null;
+    if (message.includePayLink) {
+      if (message.payLinkEncrypted) {
+        link = JSON.parse(decryptCredential(message.payLinkEncrypted));
+      } else {
+        try {
+          const created = await this.createInvoicePayLink(invoice.id, { userId: message.sentByUserId, actorLabel: message.sentByLabel });
+          link = { url: created.payLinkUrl, expiresAt: new Date(created.expiresAt).toISOString() };
+          await db
+            .update(emailMessages)
+            .set({ payLinkEncrypted: encryptCredential(JSON.stringify(link)) })
+            .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+        } catch (error) {
+          if (!(error instanceof PaymentChargeError) && !(error instanceof PaymentProviderError)) throw error;
+        }
+      }
+    }
+    const attempts = (await this.readCardAttemptsTx(db, [invoice.id])).get(invoice.id) ?? [];
+    const automaticFailed = attempts.filter((attempt) => attempt.automatic && attempt.status === "FAILED");
+    const schedule = resolveAutoChargeSchedule(attempts);
+    const isLatest = automaticFailed[automaticFailed.length - 1]?.paymentId === payment.id;
+    const nextAttemptOn = isLatest && schedule.state === "retry" && (await this.getAutoChargeSettings()).enabled ? schedule.nextOn : null;
+    const [card] = payment.paymentMethodId
+      ? await db.select().from(paymentMethods).where(and(eq(paymentMethods.orgId, this.orgId), eq(paymentMethods.id, payment.paymentMethodId)))
+      : [];
+    return {
+      built: buildChargeDeclineNoticeEmail({
+        orgName: branding.orgName,
+        cardLabel: card ? `${describeCardBrand(card.brand, card.type === "ach" ? "ach" : "card")} ending in ${card.last4}` : "card on file",
+        amountCents: payment.amountCents,
+        attemptedAt: payment.createdAt,
+        invoiceNumber: invoice.invoiceNumber,
+        balanceDueCents: invoice.balanceDueCents,
+        nextAttemptOn,
+        payLinkUrl: link?.url ?? null,
+        payLinkExpiresAt: link?.expiresAt ?? null,
+        remitToPhone: branding.remitToPhone,
+        remitToEmail: branding.remitToEmail,
+      }),
+      attachments: [],
+      remitToEmail: branding.remitToEmail,
+      payLinkIncluded: !!link,
+    };
+  }
+
   // The words of a receipt or a refund notice, from the ledger as it stands
   // when the message leaves. A payment voided or wholly refunded while its
   // receipt was queued fails with that reason (decision 10c).
@@ -18321,6 +19013,15 @@ export class DatabaseStorage implements IStorage {
         about: {},
       };
     }
+    // Pass 51 (C6.6): a decline notice's are on the failed payment.
+    if (row.kind === "CHARGE_DECLINE_NOTICE" && row.paymentId) {
+      return {
+        entityType: "payment",
+        entityId: row.paymentId,
+        actions: { emailed: "decline_notice_emailed", failed: "decline_notice_email_failed", bounced: "decline_notice_email_bounced", complained: "decline_notice_email_complained" },
+        about: {},
+      };
+    }
     if (row.kind === "SERVICE_REPORT" && row.serviceRecordId) {
       const [record] = await reader.select({ serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, row.serviceRecordId)));
       return {
@@ -18347,6 +19048,9 @@ export class DatabaseStorage implements IStorage {
     }
     if (message.kind === "PAYMENT_RETURN_NOTICE") {
       return this.prepareReturnNoticeEmail(message, branding);
+    }
+    if (message.kind === "CHARGE_DECLINE_NOTICE") {
+      return this.prepareDeclineNoticeEmail(message, branding);
     }
     if (message.kind === "STATEMENT") {
       const document = message.documentId ? await this.getStatementDocument(message.documentId) : undefined;

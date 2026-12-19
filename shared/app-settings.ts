@@ -28,6 +28,10 @@ export const APP_SETTING_KEY_LABELS: Record<string, string> = {
   returned_payment_allow_pending: "Billing defaults: unconfirmed payments can be marked returned",
   email_payment_receipts: "Email: automatic payment receipts",
   email_refund_notices: "Email: automatic refund notices",
+  email_charge_decline_notices: "Email: decline notices for automatic charges",
+  auto_charge_nightly: "Payments: charge cards on file automatically each night",
+  auto_charge_start_date: "Payments: automatic charges start with invoices issued on",
+  auto_charge_max_cents: "Payments: largest automatic charge (cents)",
 };
 
 /** "Invoicing on finalization" for a known key; "Some new key" for one this list does not know. */

@@ -276,6 +276,50 @@ export async function bootstrapPaymentMethods(): Promise<void> {
   }
   await db.execute(sql`CREATE INDEX IF NOT EXISTS agreements_payment_method_id_idx ON agreements (payment_method_id)`);
 
+  // Pass 51 (PLAN_ROADMAP_V2.md C6.6): the nightly auto-charge. The
+  // cardholder's authorization on the card (five nullable columns, no
+  // backfill - a card saved before this pass has none and is not charged by
+  // the job); the run log, auto_charge_runs (org_id NOT NULL from the first
+  // CREATE); and the run an attempt belongs to on payment_provider_charges,
+  // its key named explicitly (db:push's derived name is over 63 characters).
+  for (const [column, type] of [
+    ["auto_charge_authorized_at", "timestamp"],
+    ["auto_charge_authorized_by_user_id", "varchar"],
+    ["auto_charge_authorized_by_label", "text"],
+    ["auto_charge_authorization_method", "text"],
+    ["auto_charge_authorization_note", "text"],
+  ]) {
+    if (!(await columnExists("payment_methods", column))) {
+      await db.execute(sql.raw(`ALTER TABLE payment_methods ADD COLUMN IF NOT EXISTS ${column} ${type}`));
+      console.log(`[payment-methods-bootstrap] added column payment_methods.${column}`);
+    }
+  }
+  if (!(await tableExists("auto_charge_runs"))) {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS auto_charge_runs (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id varchar NOT NULL,
+        trigger text NOT NULL DEFAULT 'schedule',
+        run_date date NOT NULL,
+        provider text,
+        livemode boolean NOT NULL DEFAULT false,
+        started_by_user_id varchar,
+        started_by_label text,
+        queued integer NOT NULL DEFAULT 0,
+        held jsonb NOT NULL DEFAULT '[]'::jsonb,
+        note text,
+        created_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    console.log("[payment-methods-bootstrap] created table auto_charge_runs");
+  }
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS auto_charge_runs_org_created_idx ON auto_charge_runs (org_id, created_at)`);
+  if (!(await columnExists("payment_provider_charges", "auto_charge_run_id"))) {
+    await db.execute(sql`ALTER TABLE payment_provider_charges ADD COLUMN IF NOT EXISTS auto_charge_run_id varchar CONSTRAINT payment_provider_charges_auto_charge_run_fk REFERENCES auto_charge_runs(id)`);
+    console.log("[payment-methods-bootstrap] added column payment_provider_charges.auto_charge_run_id");
+  }
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS payment_provider_charges_invoice_id_idx ON payment_provider_charges (invoice_id)`);
+
   const keyProblem = describeCredentialsKeyProblem();
   if (keyProblem) {
     console.warn(`[payment-methods-bootstrap] ${PAYMENT_CREDENTIALS_KEY_ENV} is ${keyProblem}: Settings -> Payments cannot store a provider key until it is set in .env (PROJECT_MAP.md) and the server restarted`);

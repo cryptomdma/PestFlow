@@ -23,6 +23,7 @@ import { InvoiceDetailDialog } from "@/components/invoice-detail-dialog";
 import { InvoiceStatusBadge, InvoiceStatusIcon, isInvoiceOverdue } from "@/components/invoice-status-badge";
 import { BatchInvoiceDialog } from "@/components/batch-invoice-dialog";
 import { BatchChargeDialog } from "@/components/batch-charge-dialog";
+import { AutoChargeStatusLine } from "@/components/auto-charge-run-log";
 import { DraftInvoiceForVisitDialog } from "@/components/draft-invoice-for-visit-dialog";
 import {
   Search,
@@ -191,6 +192,9 @@ export default function Invoices() {
         </div>
         {actions}
       </div>
+
+      {/* Pass 51 (C6.6): the nightly auto-charge's last run and its log - shown once the switch is on or a run exists. */}
+      {canChargeCard ? <AutoChargeStatusLine onOpenInvoice={openInvoice} /> : null}
 
       <div className="grid gap-4 md:grid-cols-3">
         <Card>

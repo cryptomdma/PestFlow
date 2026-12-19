@@ -21,6 +21,7 @@ import {
   OPPORTUNITY_SOURCES,
   OPPORTUNITY_WORK_TYPES,
   RETURNED_PAYMENT_SOURCE,
+  isPaymentAlertSource,
   compareOpportunities,
   describeOpportunitySource,
   describeOpportunityWorkType,
@@ -329,6 +330,9 @@ export default function Opportunities() {
             const isTerminal = opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED";
             // Pass 49 (C6.5): an alert, not a sale - no Convert and no closing disposition; it is resolved from its payment.
             const isReturnedPayment = opportunity.source === RETURNED_PAYMENT_SOURCE;
+            // Pass 51 (C6.6): a declined automatic charge is the same kind of alert - it opens its payment and never
+            // converts - but any disposition may close it.
+            const isPaymentAlert = isPaymentAlertSource(opportunity.source);
             const offeredDispositions = isReturnedPayment ? activeDispositions.filter((item) => !item.isTerminal) : activeDispositions;
             const isPatching = patchOpportunity.isPending && patchOpportunity.variables?.id === opportunity.id;
             // The assign control lists the session user first, then every
@@ -367,7 +371,7 @@ export default function Opportunities() {
                     {location?.zip ? <p className="text-xs text-muted-foreground">{[location.city, location.state, location.zip].filter(Boolean).join(", ")}</p> : null}
                   </div>
                   <div className="text-sm text-muted-foreground">
-                    {isReturnedPayment ? null : (
+                    {isPaymentAlert ? null : (
                       <>
                         <p>Service: {sourceServiceType?.name || "Service"}</p>
                         <p>{sourceRecord?.serviceDate ? formatDateOnly(String(sourceRecord.serviceDate)) : "Service date unknown"}</p>
@@ -429,7 +433,7 @@ export default function Opportunities() {
                     <Button type="button" variant="outline" size="sm" onClick={() => setHistoryOpportunity(opportunity)}>
                       View History
                     </Button>
-                    {isReturnedPayment ? (
+                    {isPaymentAlert ? (
                       <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)} data-testid={`button-opportunity-payment-${opportunity.id}`}>
                         Open payment
                       </Button>

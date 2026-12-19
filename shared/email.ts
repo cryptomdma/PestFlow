@@ -44,7 +44,8 @@
 // Pass 48 (C6.3c) - payment receipts and refund notices, same row, job and
 // port (Part E, "Owner's decisions of 2026-12-16 for Pass 48"):
 //   1  a receipt exists from the moment a payment is taken (shared/payments.ts
-//      describeReceiptBlock); no decline notice.
+//      describeReceiptBlock); no decline notice (since Pass 51 one exists,
+//      for the nightly auto-charge only - buildChargeDeclineNoticeEmail).
 //   2  two org switches, both off by default (PAYMENT_EMAIL_SETTING_KEYS),
 //      send one automatically; a button sends one by hand either way. Money
 //      put straight on the account never sends one by itself.
@@ -85,16 +86,18 @@ export interface SendEmailJobResult {
 }
 
 /** What a message carries (email_messages.kind). */
-export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE"] as const;
+export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE", "CHARGE_DECLINE_NOTICE"] as const;
 export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
 
-/** app_settings keys of the two automatic messages (Pass 48, decisions 2a / 5b). "on" | "off"; no row = off. */
-export const PAYMENT_EMAIL_SETTING_KEYS = { receipts: "email_payment_receipts", refundNotices: "email_refund_notices" } as const;
+/** app_settings keys of the automatic messages (Pass 48, decisions 2a / 5b; Pass 51, decision 6c - the decline notice of an AUTOMATIC charge). "on" | "off"; no row = off. */
+export const PAYMENT_EMAIL_SETTING_KEYS = { receipts: "email_payment_receipts", refundNotices: "email_refund_notices", declineNotices: "email_charge_decline_notices" } as const;
 
 /** GET / PATCH /api/settings/payment-emails. */
 export interface PaymentEmailSettings {
   receipts: boolean;
   refundNotices: boolean;
+  /** Pass 51 (C6.6): a notice to the customer when the nightly job's charge is declined. Never sent for a charge the office made. */
+  declineNotices: boolean;
 }
 
 export function normalizePaymentEmailSetting(value: string | null | undefined): boolean {
@@ -746,4 +749,55 @@ export function buildReturnedPaymentNoticeEmail(input: ReturnedPaymentNoticeTemp
     return `<p style="margin:0 0 10px 12px;">${escapeHtml(label(invoice))}${invoice.payLinkUrl ? `<br><a href="${escapeHtml(invoice.payLinkUrl)}">Pay ${escapeHtml(invoice.invoiceNumber)} online</a>${expires ? ` <span style="color:#6b7280;">(good until ${escapeHtml(expires)})</span>` : ""}` : ""}</p>`;
   });
   return { subject, text: [head.text, ...textRows, tail.text].join("\n\n"), html: `${head.html}${htmlRows.join("")}${tail.html}` };
+}
+
+// ---------------------------------------------------------------------------
+// Pass 51 (C6.6, decision 6): the nightly job's charge was declined. One
+// message per declined automatic attempt, never for a charge the office made.
+// It says what was tried, whether the card will be tried again and when, and
+// how to pay now. Never in it: the bank's reason (6g), a PDF (6f - the pay
+// page offers it).
+// ---------------------------------------------------------------------------
+
+export function chargeDeclineNoticeSubject(orgName: string): string {
+  return `Your card payment was declined - ${orgName}`;
+}
+
+export interface ChargeDeclineNoticeTemplateInput {
+  orgName: string;
+  /** "Visa ending 4242". */
+  cardLabel: string;
+  amountCents: number;
+  attemptedAt: string | Date;
+  invoiceNumber: string;
+  balanceDueCents: number;
+  /** YYYY-MM-DD of the next automatic try; null = the card will not be tried again. */
+  nextAttemptOn: string | null;
+  payLinkUrl: string | null;
+  payLinkExpiresAt: string | Date | null;
+  remitToPhone: string | null;
+  remitToEmail: string | null;
+}
+
+export function buildChargeDeclineNoticeEmail(input: ChargeDeclineNoticeTemplateInput): BuiltEmail {
+  const subject = chargeDeclineNoticeSubject(input.orgName);
+  const tried = day(input.attemptedAt);
+  const next = day(input.nextAttemptOn);
+  const expires = day(input.payLinkExpiresAt);
+  const before = [
+    "Hello,",
+    `We tried to charge your ${input.cardLabel} ${money(input.amountCents)} for invoice ${input.invoiceNumber}${tried ? ` on ${tried}` : ""}, and the charge was declined.`,
+    next ? `We will try the card again on ${next}.` : "We will not try this card again automatically.",
+    `Balance due on invoice ${input.invoiceNumber}: ${money(input.balanceDueCents)}.`,
+  ];
+  const contact = [input.remitToPhone?.trim() ? `call ${input.remitToPhone.trim()}` : null, input.remitToEmail?.trim() ? `write to ${input.remitToEmail.trim()}` : null].filter(Boolean).join(" or ");
+  const after = [`To use a different card, reply to this email${contact ? ` or ${contact}` : ""}.`, `Thank you,\n${input.orgName}`];
+  const head = plainEmail(subject, before);
+  const tail = plainEmail(subject, after);
+  if (!input.payLinkUrl) {
+    return { subject, text: [head.text, tail.text].join("\n\n"), html: `${head.html}${tail.html}` };
+  }
+  const linkText = `Pay online: ${input.payLinkUrl}${expires ? ` (good until ${expires})` : ""}`;
+  const linkHtml = `<p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;"><a href="${escapeHtml(input.payLinkUrl)}" style="display:inline-block;padding:10px 18px;background:#1f2937;color:#ffffff;text-decoration:none;border-radius:6px;">Pay online</a>${expires ? ` <span style="color:#6b7280;">(good until ${escapeHtml(expires)})</span>` : ""}</p>`;
+  return { subject, text: [head.text, linkText, tail.text].join("\n\n"), html: `${head.html}${linkHtml}${tail.html}` };
 }

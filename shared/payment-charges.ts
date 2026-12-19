@@ -65,6 +65,8 @@ export interface ChargeInvoiceInput {
   paymentMethodId?: string | null;
   /** The client's key for this attempt (one per dialog open). A repeat with the same key answers the first attempt and charges nothing. */
   idempotencyKey: string;
+  /** Pass 51 (C6.6): set by the nightly job only (never by a route) - the run this attempt belongs to, kept on payment_provider_charges. */
+  autoChargeRunId?: string | null;
 }
 
 /** captured = charged and counted; failed = declined (or authentication required), nothing charged; pending = the provider has not settled it yet. */

@@ -295,6 +295,12 @@ export type AuditAction =
   | "return_notice_email_failed"
   | "return_notice_email_bounced"
   | "return_notice_email_complained"
+  // Pass 51 (C6.6): the customer's notice of a declined AUTOMATIC charge, on
+  // the failed `payment` - the same four outcomes as every message.
+  | "decline_notice_emailed"
+  | "decline_notice_email_failed"
+  | "decline_notice_email_bounced"
+  | "decline_notice_email_complained"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -391,6 +397,10 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   return_notice_email_failed: "Returned payment notice email failed",
   return_notice_email_bounced: "Returned payment notice email bounced",
   return_notice_email_complained: "Returned payment notice email marked as spam",
+  decline_notice_emailed: "Decline notice emailed",
+  decline_notice_email_failed: "Decline notice email failed",
+  decline_notice_email_bounced: "Decline notice email bounced",
+  decline_notice_email_complained: "Decline notice email marked as spam",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",
