@@ -20,7 +20,7 @@ import {
   OPPORTUNITY_ASSIGNEE_UNASSIGNED,
   OPPORTUNITY_SOURCES,
   OPPORTUNITY_WORK_TYPES,
-  RETURNED_PAYMENT_SOURCE,
+  isPaymentAlertSource,
   compareOpportunities,
   describeOpportunitySource,
   describeOpportunityWorkType,
@@ -328,8 +328,10 @@ export default function Opportunities() {
             const sourceServiceType = sourceService?.serviceTypeId ? serviceTypeById.get(sourceService.serviceTypeId) : serviceType;
             const isTerminal = opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED";
             // Pass 49 (C6.5): an alert, not a sale - no Convert and no closing disposition; it is resolved from its payment.
-            const isReturnedPayment = opportunity.source === RETURNED_PAYMENT_SOURCE;
-            const offeredDispositions = isReturnedPayment ? activeDispositions.filter((item) => !item.isTerminal) : activeDispositions;
+            // Pass 51 (C6.6) and 51b: a declined automatic charge is the same kind of alert, worked the same way -
+            // follow-up dispositions only, closed by the ledger or by "Mark resolved" on its payment.
+            const isPaymentAlert = isPaymentAlertSource(opportunity.source);
+            const offeredDispositions = isPaymentAlert ? activeDispositions.filter((item) => !item.isTerminal) : activeDispositions;
             const isPatching = patchOpportunity.isPending && patchOpportunity.variables?.id === opportunity.id;
             // The assign control lists the session user first, then every
             // other active user, plus the current assignee even when inactive
@@ -367,7 +369,7 @@ export default function Opportunities() {
                     {location?.zip ? <p className="text-xs text-muted-foreground">{[location.city, location.state, location.zip].filter(Boolean).join(", ")}</p> : null}
                   </div>
                   <div className="text-sm text-muted-foreground">
-                    {isReturnedPayment ? null : (
+                    {isPaymentAlert ? null : (
                       <>
                         <p>Service: {sourceServiceType?.name || "Service"}</p>
                         <p>{sourceRecord?.serviceDate ? formatDateOnly(String(sourceRecord.serviceDate)) : "Service date unknown"}</p>
@@ -429,7 +431,7 @@ export default function Opportunities() {
                     <Button type="button" variant="outline" size="sm" onClick={() => setHistoryOpportunity(opportunity)}>
                       View History
                     </Button>
-                    {isReturnedPayment ? (
+                    {isPaymentAlert ? (
                       <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)} data-testid={`button-opportunity-payment-${opportunity.id}`}>
                         Open payment
                       </Button>

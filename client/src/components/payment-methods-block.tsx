@@ -21,7 +21,11 @@
 // the account, a billing profile picks one (PaymentMethodSelect). Pass 40b
 // (FB-025): a card takes an optional nickname ("Tenant") - typed in the Add
 // card dialog, changed from the row's Rename (PATCH /api/payment-methods/:id);
-// PestFlow's own field, never sent to the provider.
+// PestFlow's own field, never sent to the provider. Pass 51 (C6.6): a card
+// also carries the cardholder's authorization for automatic charges - a box
+// in the Add card dialog, and "Authorize auto-charge" / "Authorization" on
+// the row (record, replace or withdraw; MANAGE_PAYMENT_METHODS). The nightly
+// job charges no card without it.
 
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -49,8 +53,15 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, getApiErrorMessage } from "@/lib/queryClient";
 import { invalidatePaymentMethodViews } from "@/lib/invalidate-audit-views";
+import { invalidateAutoChargeViews } from "@/components/auto-charge-settings";
 import { can, describePermissionHolders, PERMISSIONS } from "@shared/permissions";
 import {
+  AUTO_CHARGE_AUTHORIZATION_METHODS,
+  AUTO_CHARGE_AUTHORIZATION_METHOD_LABELS,
+  AUTO_CHARGE_AUTHORIZATION_NOTE_MAX,
+  describeAutoChargeAuthorizationMethod,
+  describeAutoChargeAuthorizationProblem,
+  type AutoChargeAuthorizationMethod,
   PAYMENT_METHOD_CARDHOLDER_NAME_MAX,
   PAYMENT_METHOD_NICKNAME_MAX,
   describePaymentProvider,
@@ -146,6 +157,29 @@ export function PaymentMethodsBlock({
   const [removing, setRemoving] = useState<StoredPaymentMethodSummary | null>(null);
   const [renaming, setRenaming] = useState<StoredPaymentMethodSummary | null>(null);
   const [nicknameDraft, setNicknameDraft] = useState("");
+  // Pass 51 (C6.6): the authorization dialog of one card.
+  const [authorizing, setAuthorizing] = useState<StoredPaymentMethodSummary | null>(null);
+  const [authorizationMethod, setAuthorizationMethod] = useState<AutoChargeAuthorizationMethod>("SIGNED_AGREEMENT");
+  const [authorizationNote, setAuthorizationNote] = useState("");
+  const authorizationProblem = describeAutoChargeAuthorizationProblem({ method: authorizationMethod, note: authorizationNote });
+
+  const authorize = useMutation({
+    mutationFn: async ({ method, withdraw }: { method: StoredPaymentMethodSummary; withdraw: boolean }) =>
+      (
+        await apiRequest(
+          "POST",
+          `/api/payment-methods/${method.id}/auto-charge-authorization${withdraw ? "/withdraw" : ""}`,
+          withdraw ? {} : { method: authorizationMethod, note: authorizationNote.trim() || null },
+        )
+      ).json(),
+    onSuccess: (_saved, { withdraw }) => {
+      invalidatePaymentMethodViews();
+      invalidateAutoChargeViews();
+      setAuthorizing(null);
+      toast({ title: withdraw ? "Authorization withdrawn" : "Authorization recorded" });
+    },
+    onError: (err: Error) => toast({ title: "Could not save the authorization", description: getApiErrorMessage(err), variant: "destructive" }),
+  });
 
   const rename = useMutation({
     mutationFn: async ({ method, nickname }: { method: StoredPaymentMethodSummary; nickname: string }) =>
@@ -207,8 +241,31 @@ export function PaymentMethodsBlock({
                 <span data-testid={`text-card-${method.id}`}>{describeStoredPaymentMethod(method)}</span>
                 {method.cardholderName && <span className="text-xs text-muted-foreground" data-testid={`text-card-holder-${method.id}`}>{method.cardholderName}</span>}
                 <CardBadges method={method} />
+                {method.autoChargeAuthorization ? (
+                  <span className="w-full text-xs text-muted-foreground" data-testid={`text-card-authorization-${method.id}`}>
+                    Automatic charges authorized - {describeAutoChargeAuthorizationMethod(method.autoChargeAuthorization.method)}, {new Date(method.autoChargeAuthorization.at).toLocaleDateString()}
+                    {method.autoChargeAuthorization.byLabel ? `, recorded by ${method.autoChargeAuthorization.byLabel}` : ""}
+                    {method.autoChargeAuthorization.note ? ` - ${method.autoChargeAuthorization.note}` : ""}
+                  </span>
+                ) : null}
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    const current = method.autoChargeAuthorization;
+                    setAuthorizationMethod(current && (AUTO_CHARGE_AUTHORIZATION_METHODS as readonly string[]).includes(current.method) ? (current.method as AutoChargeAuthorizationMethod) : "SIGNED_AGREEMENT");
+                    setAuthorizationNote(current?.note ?? "");
+                    setAuthorizing(method);
+                  }}
+                  disabled={!canManage || authorize.isPending}
+                  title={canManage ? "The cardholder's authorization for automatic (nightly) charges" : managedBy}
+                  data-testid={`button-card-authorization-${method.id}`}
+                >
+                  {method.autoChargeAuthorization ? "Authorization" : "Authorize auto-charge"}
+                </Button>
                 {!method.isDefault && (
                   <Button type="button" size="sm" variant="ghost" onClick={() => makeDefault.mutate(method)} disabled={!canManage || makeDefault.isPending} title={canManage ? undefined : managedBy} data-testid={`button-card-default-${method.id}`}>
                     Make default
@@ -260,6 +317,67 @@ export function PaymentMethodsBlock({
               <Button type="button" onClick={() => { if (renaming) rename.mutate({ method: renaming, nickname: nicknameDraft }); }} disabled={rename.isPending} data-testid="button-card-nickname-save">
                 {rename.isPending ? "Saving..." : "Save"}
               </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!authorizing} onOpenChange={(open) => { if (!open) setAuthorizing(null); }}>
+        <DialogContent className="max-w-md" data-testid="dialog-card-authorization">
+          <DialogHeader>
+            <DialogTitle>Authorization for automatic charges</DialogTitle>
+          </DialogHeader>
+          {/* A div, not a form: this dialog renders inside Edit Location's form. */}
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">{authorizing ? describeStoredPaymentMethod(authorizing) : ""}</p>
+            <p className="text-xs text-muted-foreground">
+              Record that the cardholder agreed to have this card charged automatically. The nightly auto-charge charges no card without it; charges the office makes itself never need it.
+            </p>
+            {authorizing?.autoChargeAuthorization ? (
+              <p className="text-xs" data-testid="text-card-authorization-current">
+                On record: {describeAutoChargeAuthorizationMethod(authorizing.autoChargeAuthorization.method)}, {new Date(authorizing.autoChargeAuthorization.at).toLocaleDateString()}
+                {authorizing.autoChargeAuthorization.byLabel ? `, recorded by ${authorizing.autoChargeAuthorization.byLabel}` : ""}.
+              </p>
+            ) : null}
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-card-authorization-method`}>How it was given</Label>
+              <Select value={authorizationMethod} onValueChange={(next) => setAuthorizationMethod(next as AutoChargeAuthorizationMethod)}>
+                <SelectTrigger id={`${idPrefix}-card-authorization-method`} data-testid="select-card-authorization-method"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {AUTO_CHARGE_AUTHORIZATION_METHODS.map((value) => (
+                    <SelectItem key={value} value={value}>{AUTO_CHARGE_AUTHORIZATION_METHOD_LABELS[value]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-card-authorization-note`}>Note {authorizationMethod === "OTHER" ? "" : "(optional)"}</Label>
+              <Input
+                id={`${idPrefix}-card-authorization-note`}
+                value={authorizationNote}
+                maxLength={AUTO_CHARGE_AUTHORIZATION_NOTE_MAX}
+                placeholder="e.g. signed with the service agreement"
+                onChange={(e) => setAuthorizationNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
+                data-testid="input-card-authorization-note"
+              />
+              {authorizationProblem ? <p className="text-xs text-destructive">{authorizationProblem}</p> : null}
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <div>
+                {authorizing?.autoChargeAuthorization ? (
+                  <Button type="button" variant="outline" onClick={() => { if (authorizing) authorize.mutate({ method: authorizing, withdraw: true }); }} disabled={authorize.isPending} data-testid="button-card-authorization-withdraw">
+                    Withdraw
+                  </Button>
+                ) : null}
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => setAuthorizing(null)} disabled={authorize.isPending}>Cancel</Button>
+                <Button type="button" onClick={() => { if (authorizing) authorize.mutate({ method: authorizing, withdraw: false }); }} disabled={authorize.isPending || !!authorizationProblem} data-testid="button-card-authorization-save">
+                  {authorize.isPending ? "Saving..." : authorizing?.autoChargeAuthorization ? "Replace" : "Record authorization"}
+                </Button>
+              </div>
             </div>
           </div>
         </DialogContent>
@@ -364,8 +482,13 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
   const [nickname, setNickname] = useState("");
   const [cardComplete, setCardComplete] = useState(false);
   const [cardholderName, setCardholderName] = useState("");
+  // Pass 51 (C6.6): the cardholder's authorization for automatic charges, recorded with the card when the box is ticked.
+  const [authorized, setAuthorized] = useState(false);
+  const [authorizationMethod, setAuthorizationMethod] = useState<AutoChargeAuthorizationMethod>("SIGNED_AGREEMENT");
+  const [authorizationNote, setAuthorizationNote] = useState("");
+  const authorizationProblem = authorized ? describeAutoChargeAuthorizationProblem({ method: authorizationMethod, note: authorizationNote }) : null;
   const holder = cardholderName.trim().replace(/\s+/g, " ");
-  const canSave = !!stripe && !!elements && cardComplete && !!holder && !submitting;
+  const canSave = !!stripe && !!elements && cardComplete && !!holder && !submitting && !authorizationProblem;
 
   // A refusal is said twice: the banner above the card field (it stays) and a toast (seen wherever the dialog is scrolled).
   const fail = (message: string) => {
@@ -392,9 +515,16 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
         return;
       }
       const setupIntentId = result.setupIntent?.id ?? session.setupIntentId;
-      const res = await apiRequest("POST", `/api/accounts/${accountId}/payment-methods`, { setupIntentId, makeDefault, nickname: nickname.trim() || null, cardholderName: holder });
+      const res = await apiRequest("POST", `/api/accounts/${accountId}/payment-methods`, {
+        setupIntentId,
+        makeDefault,
+        nickname: nickname.trim() || null,
+        cardholderName: holder,
+        ...(authorized ? { autoChargeAuthorization: { method: authorizationMethod, note: authorizationNote.trim() || null } } : {}),
+      });
       const saved = (await res.json()) as StoredPaymentMethodSummary;
       invalidatePaymentMethodViews();
+      invalidateAutoChargeViews();
       toast({ title: "Card saved", description: `${describeStoredPaymentMethod(saved)} is on file${saved.isDefault ? " as the default card" : ""}.` });
       onDone();
     } catch (err) {
@@ -464,6 +594,42 @@ function CardForm({ accountId, session, onDone, providerName }: { accountId: str
         <Checkbox checked={makeDefault} onCheckedChange={(checked) => setMakeDefault(checked === true)} data-testid="checkbox-add-card-default" />
         <span>Make this the account's default card</span>
       </label>
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={authorized} onCheckedChange={(checked) => setAuthorized(checked === true)} data-testid="checkbox-add-card-authorized" />
+          <span>The cardholder authorized automatic charges to this card</span>
+        </label>
+        {authorized ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="add-card-authorization-method">How it was given</Label>
+              <Select value={authorizationMethod} onValueChange={(next) => setAuthorizationMethod(next as AutoChargeAuthorizationMethod)}>
+                <SelectTrigger id="add-card-authorization-method" data-testid="select-add-card-authorization-method"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {AUTO_CHARGE_AUTHORIZATION_METHODS.map((value) => (
+                    <SelectItem key={value} value={value}>{AUTO_CHARGE_AUTHORIZATION_METHOD_LABELS[value]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="add-card-authorization-note">Note {authorizationMethod === "OTHER" ? "" : "(optional)"}</Label>
+              <Input
+                id="add-card-authorization-note"
+                value={authorizationNote}
+                maxLength={AUTO_CHARGE_AUTHORIZATION_NOTE_MAX}
+                onChange={(e) => setAuthorizationNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
+                data-testid="input-add-card-authorization-note"
+              />
+            </div>
+          </div>
+        ) : null}
+        {authorizationProblem ? <p className="text-xs text-destructive">{authorizationProblem}</p> : null}
+        <p className="text-xs text-muted-foreground">Needed only for the nightly auto-charge. It can be recorded or withdrawn later from the card's row.</p>
+      </div>
       <p className="text-xs text-muted-foreground">The card details go to {describePaymentProvider(providerName)} directly; PestFlow stores the cardholder name, brand, last four and expiry.</p>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onDone} disabled={submitting}>Cancel</Button>

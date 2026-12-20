@@ -1,7 +1,9 @@
 import cron from "node-cron";
-import { and, eq, isNotNull, lte } from "drizzle-orm";
+import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "../db";
-import { agreements, billingPlans } from "@shared/schema";
+import { agreements, appSettings, billingPlans } from "@shared/schema";
+import { AUTO_CHARGE_SETTING_KEYS } from "@shared/auto-charge";
+import { kickOutboxWorker } from "./outbox-worker";
 import { isScheduleBilledPlan, resolveBillingPlanCharge } from "@shared/billing-plan";
 import { advanceAgreementDate, createOrgScopedStorage } from "../storage";
 
@@ -96,10 +98,71 @@ export async function runBillingCycle(): Promise<BillingRunResult> {
   return result;
 }
 
+export interface AutoChargeNightResult {
+  orgs: number;
+  queued: number;
+  held: number;
+  errors: number;
+}
+
+// Pass 51 (PLAN_ROADMAP_V2.md C6.6): the charges nobody confirms - one run
+// per organization whose switch is on (storage.runAutoCharge, which plans,
+// writes the run log and enqueues the jobs; the outbox worker charges them).
+// An organization's failure is logged and does not stop the others.
+export async function runAutoChargeCycle(): Promise<AutoChargeNightResult> {
+  const enabled = await db
+    .select({ orgId: appSettings.orgId })
+    .from(appSettings)
+    .where(and(eq(appSettings.key, AUTO_CHARGE_SETTING_KEYS.enabled), eq(appSettings.value, "on")));
+  const result: AutoChargeNightResult = { orgs: enabled.length, queued: 0, held: 0, errors: 0 };
+  for (const { orgId } of enabled) {
+    try {
+      const run = await createOrgScopedStorage(orgId).runAutoCharge("schedule");
+      if (run) {
+        result.queued += run.queued;
+        result.held += run.held;
+      }
+    } catch (err) {
+      result.errors += 1;
+      console.error(`Auto-charge run error for organization ${orgId}:`, err);
+    }
+  }
+  if (result.queued > 0) kickOutboxWorker();
+  return result;
+}
+
+/** The advisory-lock key of the nightly job ("PestFlow nightly"), one per database. */
+const NIGHTLY_JOB_LOCK_KEY = 5106602;
+
+// The whole night's work under ONE database lock (decision 8a; Pass 42's 4c
+// left the run unguarded because it charged nothing): the billing run writes
+// its invoices, then the auto-charge takes what is due. A second server, or a
+// run still going when the next one fires, finds the lock held and does
+// nothing. The lock is a transaction-level advisory lock on a connection that
+// does no other work, so it is released when the job ends or the process dies.
+export async function runNightlyJob(): Promise<{ billing: BillingRunResult; autoCharge: AutoChargeNightResult } | null> {
+  return db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(${NIGHTLY_JOB_LOCK_KEY}) AS locked`);
+    if (!(locked.rows[0] as { locked?: boolean } | undefined)?.locked) {
+      return null;
+    }
+    const billing = await runBillingCycle();
+    const autoCharge = await runAutoChargeCycle();
+    return { billing, autoCharge };
+  });
+}
+
 export function scheduleBillingRun(): void {
   cron.schedule("0 2 * * *", () => {
-    runBillingCycle()
-      .then((result) => console.log(`Billing run complete: ${JSON.stringify(result)}`))
-      .catch((err) => console.error("Billing run failed:", err));
+    runNightlyJob()
+      .then((result) => {
+        if (!result) {
+          console.log("Nightly job skipped: another run holds the lock");
+          return;
+        }
+        console.log(`Billing run complete: ${JSON.stringify(result.billing)}`);
+        if (result.autoCharge.orgs > 0) console.log(`Auto-charge run complete: ${JSON.stringify(result.autoCharge)}`);
+      })
+      .catch((err) => console.error("Nightly job failed:", err));
   });
 }

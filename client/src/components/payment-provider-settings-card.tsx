@@ -10,7 +10,8 @@
 // listed under the form so a key rotation is visible without a database.
 // The server stores the secrets encrypted under PAYMENT_CREDENTIALS_KEY;
 // when that variable is missing the card says so instead of offering a Save
-// that would 503.
+// that would 503. Pass 51 (C6.6): the nightly auto-charge's switch, floor
+// date, cap and dry run sit under the form (AutoChargeSettingsSection).
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -35,6 +36,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { AuditLogEntryCard, type AuditLogEntry } from "@/components/audit-log-entry-card";
+import { AutoChargeSettingsSection } from "@/components/auto-charge-settings";
 import {
   PAYMENT_PROVIDER_MODES,
   PAYMENT_WEBHOOK_EVENT_TYPES,
@@ -255,6 +257,8 @@ export function PaymentProviderSettingsCard({ canManageSettings, settingsManager
             </div>
           </form>
         )}
+
+        <AutoChargeSettingsSection canManageSettings={canManageSettings} />
 
         <div className="space-y-2">
           <p className="text-sm font-medium">Recent changes</p>

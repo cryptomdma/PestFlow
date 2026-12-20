@@ -97,7 +97,7 @@ import { InitialChargeDuePrompt, type WithInitialChargeDue } from "@/components/
 import { InvoiceRowLedger, LocationLedgerPanel } from "@/components/location-ledger-panel";
 import { PaymentDialog } from "@/components/payment-dialog";
 import { describeReturnedAlert, useReturnedPaymentAlerts } from "@/lib/returned-payments";
-import { compareOpportunities, RETURNED_PAYMENT_SOURCE } from "@shared/opportunities";
+import { compareOpportunities, isPaymentAlertSource } from "@shared/opportunities";
 import { InvoiceDetailDialog } from "@/components/invoice-detail-dialog";
 import { StatementDialog } from "@/components/statement-dialog";
 import { CustomerAgingChips, LocationAgingStrip, LocationAgingSummaryRow } from "@/components/aging-strip";
@@ -4203,7 +4203,7 @@ function OpportunitiesTab({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {activeDispositions.filter((disposition) => opportunity.source !== RETURNED_PAYMENT_SOURCE || !disposition.isTerminal).map((disposition) => (
+                  {activeDispositions.filter((disposition) => !isPaymentAlertSource(opportunity.source) || !disposition.isTerminal).map((disposition) => (
                     <DropdownMenuItem
                       key={disposition.id}
                       onClick={() => {
@@ -4220,7 +4220,7 @@ function OpportunitiesTab({
                 View History
               </Button>
               {/* Pass 49 (C6.5): a returned payment is resolved from its payment, never converted. */}
-              {opportunity.source === RETURNED_PAYMENT_SOURCE ? (
+              {isPaymentAlertSource(opportunity.source) ? (
                 <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)}>Open payment</Button>
               ) : (
                 <Button type="button" size="sm" disabled={opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED"} onClick={() => setConvertOpportunity(opportunity)}>

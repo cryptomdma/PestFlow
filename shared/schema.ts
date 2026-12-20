@@ -163,6 +163,16 @@ export const paymentMethods = pgTable("payment_methods", {
   livemode: boolean("livemode").notNull().default(false),
   nickname: text("nickname"), // Pass 40b (FB-025): the office's name for the card; display only
   cardholderName: text("cardholder_name"), // Pass 40c (FB-028): the name on the card, as typed at capture and sent to the provider; display only
+  // Pass 51 (C6.6, decision 4): the cardholder's authorization for charges
+  // nobody confirms - when it was recorded, by whom, how it was given
+  // (shared/payment-methods.ts AUTO_CHARGE_AUTHORIZATION_METHODS). All null =
+  // none on record: the nightly job does not charge the card. Withdrawing
+  // clears them (the audit trail keeps what was there).
+  autoChargeAuthorizedAt: timestamp("auto_charge_authorized_at"),
+  autoChargeAuthorizedByUserId: varchar("auto_charge_authorized_by_user_id"),
+  autoChargeAuthorizedByLabel: text("auto_charge_authorized_by_label"),
+  autoChargeAuthorizationMethod: text("auto_charge_authorization_method"),
+  autoChargeAuthorizationNote: text("auto_charge_authorization_note"),
   addedByUserId: varchar("added_by_user_id"),
   addedByLabel: text("added_by_label"),
   removedAt: timestamp("removed_at"),
@@ -1306,6 +1316,34 @@ export const payments = pgTable("payments", {
 // provider is the payment's own id. `invoiceId` is the invoice the charge was
 // made for, which is where a charge the webhook settles later is applied.
 // No route, projection or audit row selects from this table.
+// Pass 51 (C6.6): `autoChargeRunId` marks an attempt the nightly job made
+// (null = the office's dialog or batch) - what the retry schedule counts.
+
+// Pass 51 (PLAN_ROADMAP_V2.md C6.6, decision 9a): one row per run of the
+// nightly auto-charge - the run log. `trigger` schedule | manual ("Run now");
+// `runDate` the UTC day it ran for; `provider` / `livemode` the connected
+// provider at that moment (null provider = none was connected, `note` says
+// so). The invoices it charged are its outbox events (batch key
+// `auto:<id>`), read live; the ones it held back are `held`, a snapshot
+// (shared/auto-charge.ts AutoChargeHeldItem[]). Never updated. Created by
+// server/payment-methods-bootstrap.ts.
+export const autoChargeRuns = pgTable("auto_charge_runs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  trigger: text("trigger").notNull().default("schedule"), // schedule | manual
+  runDate: date("run_date").notNull(),
+  provider: text("provider"),
+  livemode: boolean("livemode").notNull().default(false),
+  startedByUserId: varchar("started_by_user_id"),
+  startedByLabel: text("started_by_label"),
+  queued: integer("queued").notNull().default(0),
+  held: jsonb("held").notNull().default(sql`'[]'::jsonb`),
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  orgCreatedIdx: index("auto_charge_runs_org_created_idx").on(table.orgId, table.createdAt),
+}));
+
 export const paymentProviderCharges = pgTable("payment_provider_charges", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
@@ -1316,9 +1354,13 @@ export const paymentProviderCharges = pgTable("payment_provider_charges", {
   providerPaymentId: text("provider_payment_id"),
   providerRefundId: text("provider_refund_id"),
   idempotencyKey: text("idempotency_key").notNull(),
+  autoChargeRunId: varchar("auto_charge_run_id"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => ({
+  // Named explicitly: db:push's derived name would exceed Postgres's 63 characters.
+  autoChargeRun: foreignKey({ name: "payment_provider_charges_auto_charge_run_fk", columns: [table.autoChargeRunId], foreignColumns: [autoChargeRuns.id] }),
+  invoiceIdx: index("payment_provider_charges_invoice_id_idx").on(table.invoiceId),
   payment: uniqueIndex("payment_provider_charges_payment_uidx").on(table.paymentId),
   idempotency: uniqueIndex("payment_provider_charges_idempotency_uidx").on(table.orgId, table.idempotencyKey),
   providerPayment: index("payment_provider_charges_provider_payment_idx").on(table.provider, table.providerPaymentId),
@@ -1814,7 +1856,7 @@ export const emailProviderAccounts = pgTable("email_provider_accounts", {
 export const emailMessages = pgTable("email_messages", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
-  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE | PAYMENT_RETURN_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
+  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE | PAYMENT_RETURN_NOTICE | CHARGE_DECLINE_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
   invoiceId: varchar("invoice_id").references(() => invoices.id),
   // An INVOICE message: the kept copy of the PDF it carried (Pass 50: the
   // copy with that checksum, shared by every message that carried the same
@@ -2031,6 +2073,7 @@ export type Payment = typeof payments.$inferSelect;
 export type InsertPayment = z.infer<typeof insertPaymentSchema>;
 export type PaymentApplication = typeof paymentApplications.$inferSelect;
 export type PaymentProviderCharge = typeof paymentProviderCharges.$inferSelect;
+export type AutoChargeRun = typeof autoChargeRuns.$inferSelect;
 export type PaymentRefund = typeof paymentRefunds.$inferSelect;
 export type PaymentProviderEvent = typeof paymentProviderEvents.$inferSelect;
 export type AccessToken = typeof accessTokens.$inferSelect;

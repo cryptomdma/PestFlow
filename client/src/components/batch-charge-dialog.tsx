@@ -268,6 +268,11 @@ export function BatchChargeDialog({
                               Declined {new Date(candidate.lastDecline.at).toLocaleDateString()}{candidate.lastDecline.message ? `: ${candidate.lastDecline.message}` : ""}
                             </p>
                           ) : null}
+                          {candidate.nextAutoChargeOn ? (
+                            <p className="text-xs text-muted-foreground" data-testid={`text-batch-charge-next-auto-${candidate.invoiceId}`}>
+                              Next automatic try {formatDayKey(candidate.nextAutoChargeOn)}
+                            </p>
+                          ) : null}
                         </div>
                       </div>
                     );

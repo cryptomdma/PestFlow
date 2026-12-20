@@ -263,6 +263,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
           {([
             { field: "receipts", label: "Email a receipt when a payment is taken", help: "For a payment recorded against an invoice, collected at a visit, or made by card. Money put straight on the account does not send one - use Receipt on the payment's row." },
             { field: "refundNotices", label: "Email a notice when a refund is made", help: "For a refund made here, recorded here, or made in the payment provider's dashboard." },
+            { field: "declineNotices", label: "Email a notice when an automatic charge is declined", help: "Only for the nightly auto-charge (Settings -> Payments), never for a charge the office makes. It names the invoice, the amount and the card, says whether the card will be tried again and when, and carries a pay link. The bank's reason is left out." },
           ] as const).map(({ field, label, help }) => {
             const on = automatic?.[field] ?? false;
             return (

@@ -14,6 +14,12 @@ export function useReturnedPaymentAlerts(customerId?: string) {
   });
 }
 
+/** Pass 51b (6d): declined automatic charges whose follow-up is open. The key starts with /api/payments too. */
+export function useDeclinedChargeAlertCount(): number {
+  const { data } = useQuery<{ count: number }>({ queryKey: ["/api/payments/declined-alerts"], refetchInterval: 5 * 60 * 1000 });
+  return data?.count ?? 0;
+}
+
 /** A UTC day key as a calendar date, without the viewer's zone shifting it. */
 export function formatDayKey(key: string) {
   return new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });

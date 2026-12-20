@@ -28,8 +28,9 @@ import {
   AGREEMENT_UNITS,
   SCHEDULING_MODES,
 } from "@shared/agreement-types";
-import { BATCH_CHARGE_MAX_INVOICES } from "@shared/auto-charge";
-import { AgreementPaymentMethodError } from "./storage";
+import { AUTO_CHARGE_CAP_MAX_CENTS, AUTO_CHARGE_ERROR_CODES, BATCH_CHARGE_MAX_INVOICES } from "@shared/auto-charge";
+import { AgreementPaymentMethodError, AutoChargeError } from "./storage";
+import type { RequestHandler } from "express";
 import { kickOutboxWorker } from "./jobs/outbox-worker";
 import { findEmailProviderAccountOrgId } from "./storage";
 import { EmailProviderError } from "./integrations/email/index";
@@ -39,7 +40,7 @@ import type { Request } from "express";
 import { requirePermission } from "./auth";
 import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PaymentReturnError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
-import { PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
+import { AUTO_CHARGE_AUTHORIZATION_METHODS, AUTO_CHARGE_AUTHORIZATION_NOTE_MAX, PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { registerPublicPayRoutes } from "./public-pay-routes";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
 import { USER_STATUSES } from "@shared/users";
@@ -699,7 +700,7 @@ export async function registerRoutes(
   // Pass 40 (C6.1): a provider-side failure or configuration gap, or a
   // card-on-file rule - both carry a status and a code.
   const respondPaymentError = (res: any, e: unknown): boolean => {
-    if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError) && !(e instanceof PaymentChargeError) && !(e instanceof PaymentReturnError)) return false;
+    if (!(e instanceof PaymentProviderError) && !(e instanceof PaymentMethodError) && !(e instanceof PaymentChargeError) && !(e instanceof PaymentReturnError) && !(e instanceof AutoChargeError)) return false;
     res.status(e.status).json({ code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) });
     return true;
   };
@@ -1581,7 +1582,16 @@ export async function registerRoutes(
       locationId: z.string().trim().min(1).nullable().optional(),
       nickname: z.string().trim().max(PAYMENT_METHOD_NICKNAME_MAX).nullable().optional(),
       cardholderName: z.string().trim().max(PAYMENT_METHOD_CARDHOLDER_NAME_MAX).nullable().optional(),
+      // Pass 51 (C6.6): record the cardholder's authorization for automatic charges with the card.
+      autoChargeAuthorization: z
+        .object({ method: z.enum(AUTO_CHARGE_AUTHORIZATION_METHODS), note: z.string().trim().max(AUTO_CHARGE_AUTHORIZATION_NOTE_MAX).nullable().optional() })
+        .strict()
+        .nullable()
+        .optional(),
     })
+    .strict();
+  const autoChargeAuthorizationSchema = z
+    .object({ method: z.enum(AUTO_CHARGE_AUTHORIZATION_METHODS), note: z.string().trim().max(AUTO_CHARGE_AUTHORIZATION_NOTE_MAX).nullable().optional() })
     .strict();
   // Pass 40b (FB-025): the one field a card on file's PATCH takes.
   const paymentMethodNicknameSchema = z.object({ nickname: z.string().trim().max(PAYMENT_METHOD_NICKNAME_MAX).nullable() }).strict();
@@ -1767,6 +1777,28 @@ export async function registerRoutes(
       res.json(await req.storage.setPaymentMethodNickname(req.params.id, validated.nickname, getAuditActor(req)));
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 51 (C6.6, decision 4): the cardholder's authorization for automatic
+  // charges - record (or replace) it, and withdraw it. On the card.
+  app.post("/api/payment-methods/:id/auto-charge-authorization", requirePermission(PERMISSIONS.MANAGE_PAYMENT_METHODS), async (req, res) => {
+    try {
+      const validated = autoChargeAuthorizationSchema.parse(req.body ?? {});
+      res.json(await req.storage.setPaymentMethodAutoChargeAuthorization(req.params.id, validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/payment-methods/:id/auto-charge-authorization/withdraw", requirePermission(PERMISSIONS.MANAGE_PAYMENT_METHODS), async (req, res) => {
+    try {
+      res.json(await req.storage.setPaymentMethodAutoChargeAuthorization(req.params.id, null, getAuditActor(req)));
+    } catch (e: any) {
       if (respondPaymentError(res, e)) return;
       res.status(400).json({ message: e.message });
     }
@@ -3452,7 +3484,7 @@ export async function registerRoutes(
   // taken, a notice when a refund is made. Readable by anyone; the PATCH is
   // MANAGE_SETTINGS, takes either switch or both, and refuses to turn one on
   // while no email provider is connected (409).
-  const paymentEmailSettingsSchema = z.object({ receipts: z.boolean().optional(), refundNotices: z.boolean().optional() }).strict();
+  const paymentEmailSettingsSchema = z.object({ receipts: z.boolean().optional(), refundNotices: z.boolean().optional(), declineNotices: z.boolean().optional() }).strict();
 
   app.get("/api/settings/payment-emails", async (req, res) => {
     res.json(await req.storage.getPaymentEmailSettings());
@@ -4051,6 +4083,70 @@ export async function registerRoutes(
     res.json(data);
   });
 
+  // Pass 51 (PLAN_ROADMAP_V2.md C6.6): the nightly auto-charge. The overview
+  // (settings, the dry-run preview, the last run) and the preview with other
+  // values are read by whoever may charge a card OR manage settings; the
+  // switch, the floor date and the cap are MANAGE_SETTINGS, as is "Run now";
+  // the run log is CHARGE_CARD. Nothing here answers a provider id.
+  const requireAutoChargeReader: RequestHandler = (req, res, next) => {
+    const role = req.user?.role ?? "";
+    if (!can(role, PERMISSIONS.CHARGE_CARD) && !can(role, PERMISSIONS.MANAGE_SETTINGS)) {
+      return res.status(403).json({ message: "You don't have permission to perform this action" });
+    }
+    next();
+  };
+  const autoChargeSettingsSchema = z
+    .object({
+      enabled: z.boolean().optional(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+      maxChargeCents: z.number().int().positive().max(AUTO_CHARGE_CAP_MAX_CENTS).nullable().optional(),
+      processCardAuthorizes: z.boolean().optional(),
+    })
+    .strict();
+
+  app.get("/api/auto-charge", requireAutoChargeReader, async (req, res) => {
+    res.json(await req.storage.getAutoChargeOverview());
+  });
+
+  app.get("/api/auto-charge/preview", requireAutoChargeReader, async (req, res) => {
+    const startDate = typeof req.query.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.startDate) ? req.query.startDate : undefined;
+    const rawCap = typeof req.query.maxChargeCents === "string" ? req.query.maxChargeCents : undefined;
+    const maxChargeCents = rawCap === undefined ? undefined : /^\d+$/.test(rawCap) && Number(rawCap) > 0 ? Number(rawCap) : null;
+    res.json(await req.storage.previewAutoCharge({ startDate, maxChargeCents }));
+  });
+
+  app.patch("/api/auto-charge/settings", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const validated = autoChargeSettingsSchema.parse(req.body ?? {});
+      res.json(await req.storage.setAutoChargeSettings(validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/auto-charge/run", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const run = await req.storage.runAutoCharge("manual", getAuditActor(req));
+      if (run && run.queued > 0) kickOutboxWorker();
+      res.json(run);
+    } catch (e: any) {
+      if (respondPaymentError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/auto-charge/runs", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    res.json(await req.storage.listAutoChargeRuns());
+  });
+
+  app.get("/api/auto-charge/runs/:id", requirePermission(PERMISSIONS.CHARGE_CARD), async (req, res) => {
+    const data = await req.storage.getAutoChargeRun(req.params.id);
+    if (!data) return res.status(404).json({ code: AUTO_CHARGE_ERROR_CODES.RUN_NOT_FOUND, message: "Auto-charge run not found" });
+    res.json(data);
+  });
+
   // Deliberately narrow: this used to accept insertInvoiceSchema.partial(),
   // which let any authenticated user rewrite amountCents/taxCents/
   // totalAmountCents/customerId/serviceRecordId/billingProfileSnapshot/
@@ -4492,6 +4588,11 @@ export async function registerRoutes(
     res.json(await req.storage.getReturnedPaymentAlerts(customerId));
   });
 
+  // Pass 51b (6d): how many declined automatic charges still need follow-up - the sidebar's count. Open like the list above.
+  app.get("/api/payments/declined-alerts", async (req, res) => {
+    res.json({ count: await req.storage.countOpenAutoChargeAlerts() });
+  });
+
   app.get("/api/payments/:id/details", async (req, res) => {
     const data = await req.storage.getPaymentDetails(req.params.id);
     if (!data) return res.status(404).json({ message: "Payment not found" });
@@ -4858,6 +4959,8 @@ export async function registerRoutes(
   // isn't stuck waiting for 2am to force a run or verify one worked.
   app.post("/api/billing-run", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
     try {
+      // Pass 51 (C6.6, decision 8c): by hand this still writes invoices only -
+      // the charges have their own "Run now" (POST /api/auto-charge/run).
       const result = await runBillingCycle();
       res.json(result);
     } catch (e: any) {

@@ -198,6 +198,8 @@ export function PaymentDialog({ paymentId, onOpenChange }: { /** null = closed. 
   });
 
   const returned = payment?.returned ?? null;
+  // Pass 51b: a declined automatic charge's follow-up is closed from here too, like a returned payment's.
+  const declineFollowUp = payment?.declineFollowUp ?? null;
   const canRefund = can(role, PERMISSIONS.REFUND_PAYMENT);
   const canReturn = can(role, PERMISSIONS.VOID_PAYMENT);
   const canNotify = can(role, PERMISSIONS.SEND_INVOICE);
@@ -274,6 +276,17 @@ export function PaymentDialog({ paymentId, onOpenChange }: { /** null = closed. 
                 </div>
               ) : null}
 
+              {declineFollowUp ? (
+                <div className="space-y-1 rounded-md border border-destructive/40 p-3 text-sm" data-testid="block-payment-decline-follow-up">
+                  <p><span className="font-medium">Automatic charge declined</span>{declineFollowUp.invoiceNumber ? ` - invoice ${declineFollowUp.invoiceNumber}` : ""}</p>
+                  <p className="text-xs text-muted-foreground" data-testid="text-decline-follow-up">
+                    {declineFollowUp.open
+                      ? "Needs follow-up. It closes when the invoice is paid or void, or when it is marked resolved."
+                      : `Follow-up closed${declineFollowUp.closedReason ? `: ${declineFollowUp.closedReason}` : ""}.`}
+                  </p>
+                </div>
+              ) : null}
+
               {resolving ? (
                 <div className="space-y-2 rounded-md border p-3">
                   <Label htmlFor="resolve-note">Note (optional)</Label>
@@ -289,7 +302,7 @@ export function PaymentDialog({ paymentId, onOpenChange }: { /** null = closed. 
 
               <div className="flex flex-wrap justify-end gap-2">
                 {returned && !justReturned ? <DocumentSendControl target={{ kind: "returnNotice", paymentId: payment.id }} /> : null}
-                {returned?.alertOpen && canResolve && !resolving ? <Button type="button" size="sm" variant="outline" onClick={() => setResolving(true)} data-testid="button-resolve-return">Mark resolved</Button> : null}
+                {(returned?.alertOpen || declineFollowUp?.open) && canResolve && !resolving ? <Button type="button" size="sm" variant="outline" onClick={() => setResolving(true)} data-testid="button-resolve-return">Mark resolved</Button> : null}
                 {canRefund && !payment.refundBlockedReason ? <Button type="button" size="sm" variant="outline" onClick={() => setRefundOpen(true)} data-testid={`button-refund-payment-${payment.id}`}>Refund</Button> : null}
                 {showReturn ? <Button type="button" size="sm" variant="outline" disabled={!!payment.returnBlockedReason} onClick={() => setReturnOpen(true)} data-testid={`button-return-payment-${payment.id}`}>Returned</Button> : null}
                 <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>Close</Button>
