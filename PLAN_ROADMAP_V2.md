@@ -6198,6 +6198,16 @@ and History says so. **B18** an index on `payment_provider_charges (invoice_id)`
 reason, as the batch dialog does. **B20** the notice is listed with the other messages ("Decline notice $X - <location>") and has no
 send-by-hand button. **B21** a charge the bank has not settled holds the invoice ("in flight") and raises nothing.
 
+**Owner's review of 2026-12-20 (PR #123 still open).** B1-B4, B8-B13 and B15-B21: accepted. Four he asked to change - not built
+yet, each waits on numbered decisions ("Pass 51b"): **B5** "either one or the other" - the alert is the office's communication task,
+so it must take follow-up calls and callbacks and stay open through them; never two alerts open for the same bounced check or failed
+payment; but a later failure (a second check that bounces) must be able to raise a new one. **B6** an opportunity for "any and all
+failed payments", a bounced check and a failed card-on-file charge kept apart in how they are categorized but under much the same
+policy; the card's alert "once that retry method fails", not at the first decline (this changes 6a as built). **B7** failed payments
+"should naturally be assigned to an AR manager or at least to the AR department"; billing opportunities configurable in Settings.
+**B14** a card saved through Process card "should retain authorization" - the person processing it has verbal authorization, usually
+on a recorded call - "perhaps this makes more sense as a setting".
+
 Found, not changed: **F2**, **F3** and **F6** of Pass 50 as before - F3 matters more now: "today", the due date and the retry days are
 UTC days and the job runs at 02:00 server time until C5.5. **F7** the notice follows the Bill To rule, which on the dev data resolves
 to the location's primary contact before the customer's own address. **F8** when a tenant's agreement names the tenant's card, the

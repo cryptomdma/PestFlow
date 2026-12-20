@@ -2711,21 +2711,14 @@ Rules that matter most to me (unchanged):
 - Keep the pass to its row. The row has four parts; decision 0 also asks which of them this pass builds. ACH (C6.4),
   the receipt settings (C6.3g) and the technician's receipt (C6.3f) are their own passes.
 
-Open from Pass 51, answer or leave ("Shipped in Pass 51"): B1 - "reopened" means any money applied and then released
-(a void or a release by hand too); B2 - a provider that could not be reached counts as a try and alerts the office but
-does not write to the customer; B3 - a job that starts after the switch went off, or six hours after its run, charges
-nothing; B4 - the list of declines never retried; B5 - the decline alert closes with any disposition, is not reopened,
-one per invoice ever; B6 - the sidebar's red count still counts returned payments only; B7 - no assignment rule for the
-new source; B8 - the overview is read with CHARGE_CARD or MANAGE_SETTINGS; B9 - the Invoices line appears once the
-switch is on or a run exists; B10 - a log row every night the switch is on, the latest 30 listed, nothing pruned; B11 -
-held invoices kept on the run as they stood; B12 - a run with no provider is logged with a note; B13 - turning on again
-offers today as the floor date, the date and the cap have their own Save, the cap's ceiling is $1,000,000; B14 - the
-authorization's defaults (Signed agreement, Other needs a note, no confirmation to withdraw, none for a card saved by
-Process card); B15 - "Next automatic try" follows the schedule and the switch only; B16 - the office's own decline ends
-the retries; B17 - the notice is written when sent and not sent if the invoice is no longer owed; B18 - an index; B19 -
-the run log shows the bank's reason to the office; B20 - the notice has no send-by-hand button; B21 - an unsettled
-charge holds the invoice and raises nothing. Findings F7 (the Bill To rule resolves to the primary contact first), F8
-(a tenant's card still writes to the Bill To), F9 (this row).
+Answered from Pass 51 (2026-12-20; "Shipped in Pass 51", "Owner's review"): B1 to B4, B8 to B13 and B15 to B21 are
+accepted - do not ask again. Four I asked to change: B5 - a failed payment's alert takes follow-up calls and stays open
+through them, never two open for one failed payment, and a later failure can open a new one; B6 - every failed payment
+gets an alert, a bounced check and a failed card kept apart, the card's only once its retries are spent; B7 - these
+alerts go to the AR manager or department, configurable in Settings; B14 - a card saved through Process card keeps an
+authorization, perhaps behind a setting. If the roadmap has a "Shipped in Pass 51b" record they are built - read it; if
+it has none they are still open: ask me, as decision 0b, whether they come before this row. Findings F7 (the Bill To
+rule resolves to the primary contact first), F8 (a tenant's card still writes to the Bill To), F9 (this row).
 Still open from Pass 50: B1 to B9; from Pass 49: B1 to B7, B9 to B12; from Pass 48: B2, B3, B5, B6, B8; from Pass 47:
 B1, B2, B3, B6, B10, B12; from Pass 46: B1, B2, B3, B4, B7, B9, B12. If my hands-on test of Passes 44 to 51 found
 defects they are in OWNER_FEEDBACK.md - review them first.
