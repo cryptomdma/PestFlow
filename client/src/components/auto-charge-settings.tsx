@@ -172,6 +172,23 @@ export function AutoChargeSettingsSection({ canManageSettings }: { canManageSett
         </div>
       </div>
 
+      {/* Pass 51b (the owner's review, B14): off by default - unattended charging never starts from a default. */}
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-3">
+          <Switch
+            id="auto-charge-process-card-authorizes"
+            checked={settings?.processCardAuthorizes ?? false}
+            onCheckedChange={(value) => save.mutate({ processCardAuthorizes: value })}
+            disabled={disabled}
+            data-testid="switch-auto-charge-process-card-authorizes"
+          />
+          <Label htmlFor="auto-charge-process-card-authorizes" className="font-normal">A card saved through Process card is authorized for automatic charges</Label>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          When on, "Also save this card on file" records the cardholder's authorization as given by phone to the person who took the card. It applies to cards saved from then on; a card saved earlier is authorized on its own row.
+        </p>
+      </div>
+
       {data?.preview ? (
         <AutoChargePreviewLines preview={data.preview} lead={on ? "Tonight's run would charge" : "If this were on, tonight's run would charge"} />
       ) : null}

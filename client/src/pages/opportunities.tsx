@@ -20,7 +20,6 @@ import {
   OPPORTUNITY_ASSIGNEE_UNASSIGNED,
   OPPORTUNITY_SOURCES,
   OPPORTUNITY_WORK_TYPES,
-  RETURNED_PAYMENT_SOURCE,
   isPaymentAlertSource,
   compareOpportunities,
   describeOpportunitySource,
@@ -329,11 +328,10 @@ export default function Opportunities() {
             const sourceServiceType = sourceService?.serviceTypeId ? serviceTypeById.get(sourceService.serviceTypeId) : serviceType;
             const isTerminal = opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED";
             // Pass 49 (C6.5): an alert, not a sale - no Convert and no closing disposition; it is resolved from its payment.
-            const isReturnedPayment = opportunity.source === RETURNED_PAYMENT_SOURCE;
-            // Pass 51 (C6.6): a declined automatic charge is the same kind of alert - it opens its payment and never
-            // converts - but any disposition may close it.
+            // Pass 51 (C6.6) and 51b: a declined automatic charge is the same kind of alert, worked the same way -
+            // follow-up dispositions only, closed by the ledger or by "Mark resolved" on its payment.
             const isPaymentAlert = isPaymentAlertSource(opportunity.source);
-            const offeredDispositions = isReturnedPayment ? activeDispositions.filter((item) => !item.isTerminal) : activeDispositions;
+            const offeredDispositions = isPaymentAlert ? activeDispositions.filter((item) => !item.isTerminal) : activeDispositions;
             const isPatching = patchOpportunity.isPending && patchOpportunity.variables?.id === opportunity.id;
             // The assign control lists the session user first, then every
             // other active user, plus the current assignee even when inactive

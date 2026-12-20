@@ -291,6 +291,9 @@ export type AuditAction =
   // the same four outcomes as every message.
   | "payment_returned"
   | "payment_return_resolved"
+  // Pass 51b: a person closed a declined automatic charge's follow-up by hand
+  // (on the declined `payment`); the ledger closing it writes none.
+  | "auto_charge_alert_resolved"
   | "return_notice_emailed"
   | "return_notice_email_failed"
   | "return_notice_email_bounced"
@@ -393,6 +396,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   refund_notice_email_complained: "Refund notice email marked as spam",
   payment_returned: "Payment returned",
   payment_return_resolved: "Returned payment resolved",
+  auto_charge_alert_resolved: "Declined auto-charge resolved",
   return_notice_emailed: "Returned payment notice emailed",
   return_notice_email_failed: "Returned payment notice email failed",
   return_notice_email_bounced: "Returned payment notice email bounced",

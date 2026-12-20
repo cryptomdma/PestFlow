@@ -215,6 +215,12 @@ export const BATCH_CHARGE_STATE_LABELS: Record<BatchChargeItemState, string> = {
 //   7  what the invoice can still take; an optional cap holds larger ones.
 //   8  each charge is keyed on invoice + UTC day - a night run twice charges once.
 //   9  the run log (auto_charge_runs); payments signed "System (auto-charge)".
+//
+// Pass 51b (the owner's review of 2026-12-20): the office's alert opens when
+// the automatic tries are over, not at the first decline (B6); it is worked
+// like a returned payment's - follow-ups keep it open, money or "Mark
+// resolved" closes it, never two open for one invoice (B5); and a card saved
+// through Process card can carry the authorization, behind a setting (B14).
 // =============================================================================
 
 /** Who an automatic charge's payment, audit rows and run are signed by. */
@@ -225,7 +231,12 @@ export const AUTO_CHARGE_SETTING_KEYS = {
   enabled: "auto_charge_nightly",
   startDate: "auto_charge_start_date",
   maxChargeCents: "auto_charge_max_cents",
+  /** Pass 51b (B14): "on" = a card saved through Process card is recorded as authorized for automatic charges. */
+  processCardAuthorizes: "auto_charge_process_card_authorizes",
 } as const;
+
+/** payment_methods.autoChargeAuthorizationNote of an authorization the Process card dialog recorded (method PHONE). */
+export const PROCESS_CARD_AUTHORIZATION_NOTE = "Recorded with Process card";
 
 /** A guard against a typo, not a business rule. */
 export const AUTO_CHARGE_CAP_MAX_CENTS = 100_000_000;
@@ -237,14 +248,17 @@ export interface AutoChargeSettings {
   startDate: string | null;
   /** The largest automatic charge; null = no cap. */
   maxChargeCents: number | null;
+  /** Pass 51b (B14): a card saved through Process card's "also save this card" is authorized for automatic charges, by the user who took it. Off by default. */
+  processCardAuthorizes: boolean;
 }
 
-export function normalizeAutoChargeSettings(raw: { enabled: string | null; startDate: string | null; maxChargeCents: string | null }): AutoChargeSettings {
+export function normalizeAutoChargeSettings(raw: { enabled: string | null; startDate: string | null; maxChargeCents: string | null; processCardAuthorizes?: string | null }): AutoChargeSettings {
   const cap = raw.maxChargeCents && /^\d+$/.test(raw.maxChargeCents) ? Number(raw.maxChargeCents) : 0;
   return {
     enabled: raw.enabled === "on",
     startDate: raw.startDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.startDate) ? raw.startDate : null,
     maxChargeCents: cap > 0 && cap <= AUTO_CHARGE_CAP_MAX_CENTS ? cap : null,
+    processCardAuthorizes: raw.processCardAuthorizes === "on",
   };
 }
 
@@ -323,6 +337,11 @@ export type AutoChargeSchedule =
   | { state: "retry"; failed: number; nextOn: string }
   | { state: "stopped"; failed: number; final: boolean }
   | { state: "office" };
+
+/** Pass 51b (B6): the automatic tries for an invoice are over - nothing more will be tried without the office. This is when its alert opens. */
+export function autoChargeTriesAreOver(attempts: ReadonlyArray<AutoChargeAttempt>): boolean {
+  return resolveAutoChargeSchedule(attempts).state !== "retry";
+}
 
 export function resolveAutoChargeSchedule(attempts: ReadonlyArray<AutoChargeAttempt>): AutoChargeSchedule {
   const failed = attempts.filter((attempt) => attempt.status === "FAILED");

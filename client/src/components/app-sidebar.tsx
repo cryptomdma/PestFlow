@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
-import { useReturnedPaymentAlerts } from "@/lib/returned-payments";
+import { useDeclinedChargeAlertCount, useReturnedPaymentAlerts } from "@/lib/returned-payments";
 
 const mainNav = [
   { title: "Dashboard", url: "/", icon: LayoutDashboard },
@@ -58,6 +58,13 @@ export function AppSidebar() {
   // Pass 49 (C6.5): returned payments nobody has settled or resolved yet.
   const { data: returnedAlerts } = useReturnedPaymentAlerts();
   const returnedCount = returnedAlerts?.length ?? 0;
+  // Pass 51b (6d): and the declined automatic charges - one red count for every failed payment waiting on the office.
+  const declinedCount = useDeclinedChargeAlertCount();
+  const failedCount = returnedCount + declinedCount;
+  const failedTitle = [
+    returnedCount ? `${returnedCount} returned ${returnedCount === 1 ? "payment" : "payments"}` : null,
+    declinedCount ? `${declinedCount} declined automatic ${declinedCount === 1 ? "charge" : "charges"}` : null,
+  ].filter(Boolean).join(" and ");
 
   const isActive = (url: string) => {
     if (url === "/") return location === "/";
@@ -92,8 +99,8 @@ export function AppSidebar() {
                       <span>{item.title}</span>
                     </Link>
                   </SidebarMenuButton>
-                  {item.url === "/opportunities" && returnedCount > 0 ? (
-                    <SidebarMenuBadge className="bg-destructive text-white" title={`${returnedCount} returned ${returnedCount === 1 ? "payment needs" : "payments need"} follow-up`} data-testid="badge-nav-returned-payments">{returnedCount}</SidebarMenuBadge>
+                  {item.url === "/opportunities" && failedCount > 0 ? (
+                    <SidebarMenuBadge className="bg-destructive text-white" title={`${failedTitle} ${failedCount === 1 ? "needs" : "need"} follow-up`} data-testid="badge-nav-returned-payments">{failedCount}</SidebarMenuBadge>
                   ) : null}
                 </SidebarMenuItem>
               ))}

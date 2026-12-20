@@ -288,7 +288,7 @@ import {
 } from "@shared/pay-link";
 import { getAppBaseUrl, APP_BASE_URL_ENV } from "./app-base-url";
 import { mintPayLinkToken } from "./pay-link-token";
-import { AUTO_CHARGE_ALERT_SETTLED_REASON, AUTO_CHARGE_DECLINED_SOURCE, isOpportunityOpen, OPPORTUNITY_STATUSES, RETURNED_PAYMENT_SOURCE, taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
+import { AUTO_CHARGE_ALERT_SETTLED_REASON, AUTO_CHARGE_DECLINED_SOURCE, isOpportunityOpen, isPaymentAlertSource, OPPORTUNITY_STATUSES, RETURNED_PAYMENT_SOURCE, taxonomyForSource, type OpportunityWorkType } from "@shared/opportunities";
 import {
   describePaymentReturn,
   describeReturnBlock,
@@ -456,6 +456,8 @@ import {
   AUTO_CHARGE_SETTING_KEYS,
   normalizeAutoChargeSettings,
   resolveAutoChargeSchedule,
+  autoChargeTriesAreOver,
+  PROCESS_CARD_AUTHORIZATION_NOTE,
   type AutoChargeAttempt,
   type AutoChargeHeldItem,
   type AutoChargeHoldCode,
@@ -2491,6 +2493,7 @@ export interface IStorage {
   getReturnedPaymentAlerts(customerId?: string): Promise<ReturnedPaymentAlert[]>;
   /** Close a follow-up by hand. */
   resolveReturnedPayment(paymentId: string, note: string | null, actor?: AuditActor | null): Promise<void>;
+  countOpenAutoChargeAlerts(): Promise<number>;
   applyPayment(paymentId: string, input: ApplyLedgerSourceInput): Promise<{ application: PaymentApplication; invoice: Invoice } | undefined>;
   releasePaymentApplication(input: ReleaseApplicationInput): Promise<{ application: PaymentApplication; invoice: Invoice } | undefined>;
   getCreditMemosByLocation(locationId: string): Promise<CreditMemo[]>;
@@ -6853,14 +6856,21 @@ export class DatabaseStorage implements IStorage {
       }
       // Pass 49 (C6.5): a returned payment's follow-up takes a call like any
       // other, but money closes it, or "Mark resolved" - never a sales
-      // outcome, and a closed one is not reopened by a call.
-      if (opportunity.source === RETURNED_PAYMENT_SOURCE && (disposition.isTerminal || !isOpportunityOpen(disposition.resultingStatus) || !isOpportunityOpen(opportunity.status))) {
+      // outcome, and a closed one is not reopened by a call. Pass 51b (the
+      // owner's review, B5): a declined automatic charge's follow-up is
+      // worked the same way.
+      if (isPaymentAlertSource(opportunity.source) && (disposition.isTerminal || !isOpportunityOpen(disposition.resultingStatus) || !isOpportunityOpen(opportunity.status))) {
+        const isReturn = opportunity.source === RETURNED_PAYMENT_SOURCE;
         throw new PaymentReturnError(
           409,
           PAYMENT_RETURN_ERROR_CODES.ALERT_STATE,
           isOpportunityOpen(opportunity.status)
-            ? "A returned payment's follow-up closes when its invoices are paid, or with Mark resolved - not with this disposition"
-            : "This returned payment's follow-up is already closed",
+            ? isReturn
+              ? "A returned payment's follow-up closes when its invoices are paid, or with Mark resolved - not with this disposition"
+              : "A declined automatic charge's follow-up closes when its invoice is paid or void, or with Mark resolved - not with this disposition"
+            : isReturn
+              ? "This returned payment's follow-up is already closed"
+              : "This declined charge's follow-up is already closed",
         );
       }
 
@@ -14313,19 +14323,24 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  // "Mark resolved". Pass 51b: the follow-up of a declined automatic charge
+  // is closed by hand through this same door (it is tied to the declined
+  // payment); its audit row is `auto_charge_alert_resolved`.
   async resolveReturnedPayment(paymentId: string, note: string | null, actor?: AuditActor | null): Promise<void> {
     const trimmed = note?.trim().slice(0, PAYMENT_RETURN_NOTE_MAX) || null;
     await db.transaction(async (tx) => {
       const [alert] = await tx
         .select()
         .from(opportunities)
-        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.paymentId, paymentId), eq(opportunities.source, RETURNED_PAYMENT_SOURCE)))
+        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.paymentId, paymentId), inArray(opportunities.source, [RETURNED_PAYMENT_SOURCE, AUTO_CHARGE_DECLINED_SOURCE])))
+        .orderBy(desc(opportunities.createdAt))
         .for("update");
       if (!alert) {
         throw new PaymentReturnError(404, PAYMENT_RETURN_ERROR_CODES.ALERT_NOT_FOUND, "This payment has no returned-payment follow-up");
       }
+      const isDecline = alert.source === AUTO_CHARGE_DECLINED_SOURCE;
       if (!isOpportunityOpen(alert.status)) {
-        throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.ALERT_STATE, "This returned payment's follow-up is already closed");
+        throw new PaymentReturnError(409, PAYMENT_RETURN_ERROR_CODES.ALERT_STATE, isDecline ? "This declined charge's follow-up is already closed" : "This returned payment's follow-up is already closed");
       }
       const now = new Date();
       const closedReason = trimmed ? `Resolved by hand: ${trimmed}` : "Resolved by hand";
@@ -14345,7 +14360,7 @@ export class DatabaseStorage implements IStorage {
       await this.recordAuditLogTx(tx, {
         entityType: "payment",
         entityId: paymentId,
-        action: "payment_return_resolved",
+        action: isDecline ? "auto_charge_alert_resolved" : "payment_return_resolved",
         actor,
         before: { followUp: alert.status },
         after: { followUp: "Resolved", note: trimmed },
@@ -14362,9 +14377,18 @@ export class DatabaseStorage implements IStorage {
     const appliedCents = live.reduce((sum, row) => sum + row.application.amountCents, 0);
     const settings = await this.getReturnedPaymentSettings();
     const [alert] = await db
-      .select({ status: opportunities.status, dismissedReason: opportunities.dismissedReason })
+      .select({ status: opportunities.status, dismissedReason: opportunities.dismissedReason, source: opportunities.source })
       .from(opportunities)
-      .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.paymentId, payment.id)));
+      .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.paymentId, payment.id)))
+      .orderBy(desc(opportunities.createdAt));
+    // Pass 51b: the invoice a declined automatic charge's follow-up is about.
+    const [declinedFor] = alert?.source === AUTO_CHARGE_DECLINED_SOURCE
+      ? await db
+          .select({ invoiceNumber: invoices.invoiceNumber })
+          .from(paymentProviderCharges)
+          .innerJoin(invoices, eq(invoices.id, paymentProviderCharges.invoiceId))
+          .where(and(eq(paymentProviderCharges.orgId, this.orgId), eq(paymentProviderCharges.paymentId, payment.id)))
+      : [];
     return {
       id: payment.id,
       customerId: payment.customerId,
@@ -14401,7 +14425,19 @@ export class DatabaseStorage implements IStorage {
             closedReason: alert?.dismissedReason ?? null,
           }
         : null,
+      declineFollowUp: alert?.source === AUTO_CHARGE_DECLINED_SOURCE
+        ? { open: isOpportunityOpen(alert.status), closedReason: alert.dismissedReason ?? null, invoiceNumber: declinedFor?.invoiceNumber ?? null }
+        : null,
     };
+  }
+
+  /** Pass 51b (6d): the declined automatic charges whose follow-up is open - the sidebar adds them to the returned payments. */
+  async countOpenAutoChargeAlerts(): Promise<number> {
+    const [row] = await db
+      .select({ value: count() })
+      .from(opportunities)
+      .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.source, AUTO_CHARGE_DECLINED_SOURCE), inArray(opportunities.status, OPPORTUNITY_STATUSES.filter(isOpportunityOpen))));
+    return Number(row?.value ?? 0);
   }
 
   // sum of unreleased applications per source, for "how much is left".
@@ -16301,9 +16337,23 @@ export class DatabaseStorage implements IStorage {
           savedCard = known.accountId === location.accountId && known.status === "active" ? known : null;
         } else {
           const active = await this.listActivePaymentMethodsTx(tx, location.accountId);
+          // Pass 51b (the owner's review, B14): behind the org's setting, the
+          // person who took the card is recorded as having the cardholder's
+          // authorization for automatic charges (by phone). Only a card
+          // saved from now on, and only when a person is behind the save.
+          const authorizes = !!extras.actor?.userId && (await this.readAutoChargeSettingsTx(tx)).processCardAuthorizes;
           const [inserted] = await tx
             .insert(paymentMethods)
             .values({
+              ...(authorizes
+                ? {
+                    autoChargeAuthorizedAt: new Date(),
+                    autoChargeAuthorizedByUserId: extras.actor?.userId ?? null,
+                    autoChargeAuthorizedByLabel: extras.actor?.actorLabel ?? null,
+                    autoChargeAuthorizationMethod: "PHONE",
+                    autoChargeAuthorizationNote: PROCESS_CARD_AUTHORIZATION_NOTE,
+                  }
+                : {}),
               orgId: this.orgId,
               accountId: location.accountId,
               locationId: location.id,
@@ -17195,8 +17245,9 @@ export class DatabaseStorage implements IStorage {
   //   job      runChargeInvoiceJob, signed "System (auto-charge)"; the attempt
   //            is marked with its run on payment_provider_charges, which is
   //            what the retry schedule counts.
-  //   decline  the office's alert (an opportunity, one per invoice) and the
-  //            customer's notice (its own switch) - afterAutoChargeDecline.
+  //   decline  the customer's notice (its own switch) at every decline, and
+  //            the office's alert (an opportunity) once the automatic tries
+  //            are over (Pass 51b) - afterAutoChargeDecline.
   //
   // A held invoice writes no audit row; the run log is its record.
   // =========================================================================
@@ -17206,6 +17257,7 @@ export class DatabaseStorage implements IStorage {
       enabled: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.enabled),
       startDate: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.startDate),
       maxChargeCents: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.maxChargeCents),
+      processCardAuthorizes: await this.readSettingValueTx(reader, AUTO_CHARGE_SETTING_KEYS.processCardAuthorizes),
     });
   }
 
@@ -17241,6 +17293,9 @@ export class DatabaseStorage implements IStorage {
         else await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.maxChargeCents, String(patch.maxChargeCents), actor);
       }
       if (patch.enabled !== undefined) await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.enabled, patch.enabled ? "on" : "off", actor);
+      if (patch.processCardAuthorizes !== undefined && patch.processCardAuthorizes !== before.processCardAuthorizes) {
+        await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.processCardAuthorizes, patch.processCardAuthorizes ? "on" : "off", actor);
+      }
       return this.readAutoChargeSettingsTx(tx);
     });
   }
@@ -17550,10 +17605,16 @@ export class DatabaseStorage implements IStorage {
   }
 
   // After the nightly job's charge FAILED (decision 6). Safe to run twice for
-  // one payment: the alert is one per invoice (an invoice that already has
-  // one, open or closed, gets no second), the notice one per payment (its
-  // request key). The alert's failure is the job's (it is retried); the
-  // notice's never is - email trouble does not undo anything.
+  // one payment: the alert is one per declined payment and never a second
+  // OPEN one for the invoice, the notice one per payment (its request key).
+  // The alert's failure is the job's (it is retried); the notice's never is -
+  // email trouble does not undo anything.
+  //
+  // Pass 51b (the owner's review of 2026-12-20, B5 / B6): the alert opens
+  // when the automatic tries are over - the last scheduled try declined, or a
+  // decline that is never retried - not at the first decline; while a retry
+  // is still to come the office is not asked to do anything. A closed alert
+  // does not stop a later failure from opening a new one.
   private async afterAutoChargeDecline(paymentId: string): Promise<void> {
     await db.transaction(async (tx) => {
       const [found] = await tx
@@ -17570,9 +17631,15 @@ export class DatabaseStorage implements IStorage {
         .select({ id: opportunities.id })
         .from(opportunities)
         .innerJoin(paymentProviderCharges, eq(paymentProviderCharges.paymentId, opportunities.paymentId))
-        .where(and(eq(opportunities.orgId, this.orgId), eq(opportunities.source, AUTO_CHARGE_DECLINED_SOURCE), eq(paymentProviderCharges.invoiceId, invoice.id)))
+        .where(and(
+          eq(opportunities.orgId, this.orgId),
+          eq(opportunities.source, AUTO_CHARGE_DECLINED_SOURCE),
+          or(eq(opportunities.paymentId, payment.id), and(eq(paymentProviderCharges.invoiceId, invoice.id), inArray(opportunities.status, OPPORTUNITY_STATUSES.filter(isOpportunityOpen)))),
+        ))
         .limit(1);
-      if (!existing) {
+      const attempts = (await this.readCardAttemptsTx(tx, [invoice.id])).get(invoice.id) ?? [];
+      const tries = attempts.filter((attempt) => attempt.automatic && attempt.status === "FAILED").length;
+      if (!existing && autoChargeTriesAreOver(attempts)) {
         await this.insertOpportunityTx(tx, {
           locationId: payment.locationId,
           source: AUTO_CHARGE_DECLINED_SOURCE,
@@ -17582,7 +17649,7 @@ export class DatabaseStorage implements IStorage {
           status: "OPEN",
           priority: "HIGH",
           paymentId: payment.id,
-          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through on ${utcDayKey(payment.createdAt)}${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
+          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through (${tries} automatic ${tries === 1 ? "try" : "tries"}, the last on ${utcDayKey(payment.createdAt)}) and will not be tried again automatically${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
         });
       }
 
@@ -17637,7 +17704,8 @@ export class DatabaseStorage implements IStorage {
   // Decision 6a: a decline alert closes by itself once its invoice is PAID or
   // VOID - called wherever an invoice's rollup is recomputed or it is voided
   // (through syncReturnedPaymentAlertsTx). It writes an activity and no audit
-  // row, and is not reopened if the invoice is owed again later.
+  // row, and is not reopened if the invoice is owed again later. By hand it
+  // is closed with "Mark resolved" (resolveReturnedPayment), not a disposition.
   private async syncAutoChargeAlertsTx(tx: DbTransaction, invoiceId: string): Promise<void> {
     const [invoice] = await tx.select({ status: invoices.status }).from(invoices).where(and(eq(invoices.orgId, this.orgId), eq(invoices.id, invoiceId)));
     if (!invoice || (invoice.status !== "PAID" && invoice.status !== "VOID")) return;

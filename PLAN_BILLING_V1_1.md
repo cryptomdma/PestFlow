@@ -287,9 +287,11 @@ the day the ledger last moved on that invoice; a copy is stored only for what go
 never changed (this supersedes V1 §1.7's one stored PDF per invoice). **Landed in Pass 51 (C6.6, 2026-12-19):** the nightly
 auto-charge - behind an organization switch that is off by default, the job that follows the billing run charges every due
 invoice carrying the standing instruction to its card with nobody confirming, provided the cardholder's authorization is on
-record on that card; a decline is tried again 3 and 7 days later, alerts the office by a high-priority opportunity and,
-behind a second switch, writes to the customer with a pay link; a run log on the Invoices screen shows each night. The batch
-the office confirms is unchanged. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
+record on that card; a decline is tried again 3 and 7 days later and, behind a second switch, writes to the customer with a
+pay link; once the tries are over the office is alerted by a high-priority opportunity that is worked like a returned
+payment's (follow-ups keep it open; payment or "Mark resolved" closes it - Pass 51b, the owner's review of 2026-12-20); a run
+log on the Invoices screen shows each night. A setting, off by default, lets a card saved through Process card carry the
+authorization. The batch the office confirms is unchanged. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
 the technician's hands (C6.3f), emailing the nightly run's invoices (C6.3d), statements in a batch or on a schedule (C6.3e),
 ACH as a designed instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.

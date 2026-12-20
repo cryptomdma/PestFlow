@@ -160,9 +160,12 @@ export const RETURNED_PAYMENT_SOURCE = "PAYMENT_RETURNED" satisfies OpportunityS
 
 // Pass 51 (PLAN_ROADMAP_V2.md C6.6, decision 6a): the nightly job's charge
 // for an invoice was declined - the same kind of alert (BILLING, HIGH, tied
-// to a payment: the first declined attempt), one per invoice. It closes by
-// itself when the invoice is paid or void; unlike a returned payment it may
-// also be closed with any disposition, and it converts to nothing.
+// to a payment: the declined attempt that ended the automatic tries). Since
+// Pass 51b (the owner's review of 2026-12-20) it opens when the tries are
+// over, not at the first decline, and is worked exactly like a returned
+// payment's: a follow-up disposition keeps it open, it closes when the
+// invoice is paid or void or with "Mark resolved", never with a closing
+// disposition; an invoice has at most one OPEN, and it converts to nothing.
 export const AUTO_CHARGE_DECLINED_SOURCE = "AUTO_CHARGE_DECLINED" satisfies OpportunitySource;
 
 /** opportunities.dismissedReason of a decline alert the ledger closed. */

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { AutoChargeOverview } from "@shared/auto-charge";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -167,6 +169,9 @@ function ProcessCardForm({
   const { user } = useAuth();
   // "Also save this card on file" needs Manage cards on file as well (the owner's decision 5d); without it the box is not offered.
   const canSaveCard = can(user?.role ?? "", PERMISSIONS.MANAGE_PAYMENT_METHODS);
+  // Pass 51b (B14): when the org's setting is on, saving the card records the authorization under this user's name - say so.
+  const canReadAutoCharge = can(user?.role ?? "", PERMISSIONS.CHARGE_CARD) || can(user?.role ?? "", PERMISSIONS.MANAGE_SETTINGS);
+  const { data: autoCharge } = useQuery<AutoChargeOverview>({ queryKey: ["/api/auto-charge"], enabled: canSaveCard && saveCard && canReadAutoCharge });
 
   const [cardholderName, setCardholderName] = useState("");
   const [nickname, setNickname] = useState("");
@@ -348,6 +353,11 @@ function ProcessCardForm({
                 data-testid="input-process-card-nickname"
               />
               <p className="text-xs text-muted-foreground">Saved only if the charge goes through. It becomes the default card only when the account has no other card on file.</p>
+              {autoCharge?.settings.processCardAuthorizes ? (
+                <p className="text-xs text-muted-foreground" data-testid="text-process-card-authorizes">
+                  Saving it also records, under your name, that the cardholder authorized automatic charges to this card by phone. Do not save it without that.
+                </p>
+              ) : null}
             </div>
           ) : null}
         </div>

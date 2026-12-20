@@ -180,6 +180,8 @@ export interface PaymentDetails {
     alertOpen: boolean;
     closedReason: string | null;
   } | null;
+  /** Pass 51b: set on the declined automatic charge an office follow-up is tied to. Resolved through the same route as a returned payment's. */
+  declineFollowUp: { open: boolean; closedReason: string | null; invoiceNumber: string | null } | null;
 }
 
 /** One returned payment still needing follow-up - GET /api/payments/returned[?customerId=]. */

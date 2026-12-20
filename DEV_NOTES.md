@@ -388,10 +388,18 @@ restart: the switch is off, and no card has an authorization on record.
 - **Invoices**: a line "Auto-charge is on - no run yet · View" opens the log. **Run automatic charges now** there does
   tonight's run at once (an invoice already tried today is not tried again). Each run lists what it charged, what was
   declined and what it held.
-- A declined charge: Stripe's test card `4000 0000 0000 0341` saves and then declines. The invoice stays open, an
-  **Auto-charge declined** opportunity appears (High priority, "Open payment"), "Charge cards on file" lists the invoice
-  "Declined <date>" with "Next automatic try <date>", and - if **Settings → Email → "Email a notice when an automatic
-  charge is declined"** is on - the customer's notice is in the recent messages (your test redirect still applies).
+- A declined charge: Stripe's test card `4000 0000 0000 0341` saves and then declines. The invoice stays open, "Charge
+  cards on file" lists the invoice "Declined <date>" with "Next automatic try <date>", and - if **Settings → Email →
+  "Email a notice when an automatic charge is declined"** is on - the customer's notice is in the recent messages (your
+  test redirect still applies). **No opportunity yet** (Pass 51b): the **Auto-charge declined** opportunity (High
+  priority, "Open payment") appears when the tries are over - after the third decline, 7 days after the first, or at
+  once for a decline that is never retried (a 3-D Secure card such as `4000 0027 6000 3184`).
+- On that opportunity: the Disposition menu offers follow-ups only (a call, a callback date - it stays open); **Open
+  payment → Mark resolved** closes it by hand; paying or voiding the invoice closes it by itself. The sidebar's red
+  count on Opportunities now adds these to the returned payments.
+- **Settings → Payments → "A card saved through Process card is authorized for automatic charges"** (off). Turn it on,
+  process a card with "Also save this card on file": the dialog says the authorization is recorded under your name,
+  and the card's row in Cards on file then reads "by phone" with the note "Recorded with Process card".
 - The payment's Details and History read "System (auto-charge)".
 
 `SELECT r.created_at, r.trigger, r.run_date, r.livemode, r.queued, jsonb_array_length(r.held) AS held, r.note FROM
@@ -400,6 +408,12 @@ FROM payment_provider_charges c JOIN payments p ON p.id = c.payment_id WHERE c.a
 p.created_at` every automatic try; `SELECT brand, last4, auto_charge_authorized_at, auto_charge_authorized_by_label,
 auto_charge_authorization_method FROM payment_methods WHERE status = 'active'` the authorizations. The job runs at 02:00
 server time and "today", the due date and the retry days are UTC days until the org timezone exists (C5.5).
+
+**Routing failed payments to the AR person** (the owner's review of Pass 51, B7 - no code, a rule you add): Settings →
+Opportunities → Assignment rules → add a rule with category **Billing**, any work type, any zone, any source, and the
+user who works failed payments; put it above any broader rule. Every returned payment and every declined automatic
+charge raised from then on is assigned to that person at creation (the two can go to different people with two rules,
+one per source: "Returned payment", "Auto-charge declined"). A rule names one user; a group is roadmap row C4.8.
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

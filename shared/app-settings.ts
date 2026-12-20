@@ -32,6 +32,7 @@ export const APP_SETTING_KEY_LABELS: Record<string, string> = {
   auto_charge_nightly: "Payments: charge cards on file automatically each night",
   auto_charge_start_date: "Payments: automatic charges start with invoices issued on",
   auto_charge_max_cents: "Payments: largest automatic charge (cents)",
+  auto_charge_process_card_authorizes: "Payments: a card saved through Process card is authorized for automatic charges",
 };
 
 /** "Invoicing on finalization" for a known key; "Some new key" for one this list does not know. */

@@ -4100,6 +4100,7 @@ export async function registerRoutes(
       enabled: z.boolean().optional(),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
       maxChargeCents: z.number().int().positive().max(AUTO_CHARGE_CAP_MAX_CENTS).nullable().optional(),
+      processCardAuthorizes: z.boolean().optional(),
     })
     .strict();
 
@@ -4585,6 +4586,11 @@ export async function registerRoutes(
   app.get("/api/payments/returned", async (req, res) => {
     const customerId = typeof req.query.customerId === "string" && req.query.customerId ? req.query.customerId : undefined;
     res.json(await req.storage.getReturnedPaymentAlerts(customerId));
+  });
+
+  // Pass 51b (6d): how many declined automatic charges still need follow-up - the sidebar's count. Open like the list above.
+  app.get("/api/payments/declined-alerts", async (req, res) => {
+    res.json({ count: await req.storage.countOpenAutoChargeAlerts() });
   });
 
   app.get("/api/payments/:id/details", async (req, res) => {

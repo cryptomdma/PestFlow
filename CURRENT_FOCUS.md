@@ -2385,8 +2385,8 @@ instruction and is due, for what it can still take, to the card that resolves th
 the cardholder's authorization** (new: recorded on the card, `MANAGE_PAYMENT_METHODS`, audited; none exists yet, so
 nothing is charged until the office records one). Everything else is held with a reason and shown in the **run log**
 (a line on the Invoices screen, `CHARGE_CARD`; "Run automatic charges now" there, `MANAGE_SETTINGS`). A decline is tried
-again 3 and 7 days after the first try; a final decline and a 3-D Secure demand are not. The first decline of an invoice
-opens a High-priority **Auto-charge declined** opportunity that closes when the invoice is paid or void; a second
+again 3 and 7 days after the first try; a final decline and a 3-D Secure demand are not. When the tries are over (Pass
+51b, below) a High-priority **Auto-charge declined** opportunity opens; it closes when the invoice is paid or void; a second
 switch on Settings → Email (off) sends the customer a **decline notice** with a pay link and no PDF. Payments and
 History are signed "System (auto-charge)". The office's batch charge is unchanged. **Migration:** five columns on
 `payment_methods`, the table `auto_charge_runs` (64), one column and one index on `payment_provider_charges`. No new
@@ -2399,7 +2399,22 @@ from the owner's database. The owner's test is `DEV_NOTES.md` "The nightly auto-
 numbered decisions are listed as B1-B21 under "Shipped in Pass 51" at the end of `PLAN_ROADMAP_V2.md` Part D, with
 findings F7-F9. `OWNER_FEEDBACK.md` had no open item for this row and no new note; it is unchanged.
 
-Next up: **the owner picks** - no row is scheduled. Open rows: C6.3d (the email leftovers - above all "Email unsent
+Pass 51b (the same branch and PR #123, 2026-12-20) pushed, awaiting merge. **The owner's review of Pass 51's B1-B21.** He
+accepted seventeen and asked to change four (B5, B6, B7, B14); eight numbered decisions were put to him and all answered
+as recommended (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of 2026-12-20 for Pass 51b"). **What changed:** the
+office's alert for a declined automatic charge now opens when the automatic tries are over (the third decline, or at once
+for one never retried), not at the first decline; it is worked like a returned payment's - only follow-up dispositions,
+closed by payment or by "Mark resolved" on its payment, never two open for one invoice, a later failure opens a new one;
+the sidebar's red count adds these to the returned payments; and a setting on Settings → Payments, off by default, makes
+Process card's "Also save this card on file" record the cardholder's authorization by phone under the user's name. The
+customer's decline notice is unchanged. Routing these alerts to the AR person is an assignment rule the owner adds
+(`DEV_NOTES.md`, "Routing failed payments"); a group as an assignee is the new unscheduled row **C4.8**. **No migration.**
+**Verified** on PORT=5001 against a copy (dropped): `npm run check` clean; the double boot unchanged; Pass 51's smoke test
+rewritten and extended to 126 assertions, 0 failed; Pass 49's 86 and Pass 50's 59 unchanged; a Vite 200 on every touched
+module. **Not rendered in a browser.** Nine things beyond his answers are listed as b1-b9 under "Shipped in Pass 51b".
+
+Next up: **the owner picks** - no row is scheduled. Open rows (C4.8, a group as an opportunity's assignee, was added by
+Pass 51b): C6.3d (the email leftovers - above all "Email unsent
 invoices" for the billing run's invoices: since Pass 51 a customer can be charged for an invoice nobody sent), C6.4 (ACH -
 the status and release step for returned money exist since Pass 49), C6.3g (which payments send an automatic receipt, and
 who a refund notice goes to - FB-029 and FB-030), C6.3f (the receipt, or the ticket showing the amount paid, before the
@@ -2680,19 +2695,20 @@ session then asks for that row's decisions the same way.
 
 ```
 Start Pass 52 — the email leftovers: the nightly run's invoices get emailed (C6.3d)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.3d - grep `| C6.3d |`, :458; C6.3 :455 is the row it stands on, Pass 46). I
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.3d - grep `| C6.3d |`, :459; C6.3 :456 is the row it stands on, Pass 46). I
 have NOT scheduled this row - it is your recommendation from the end of Pass 51: since the nightly auto-charge, a customer
-can be charged for an invoice nobody sent. If I changed the line above to another row (C6.4 ACH :465, C6.3g which payments
-send a receipt and who a refund notice goes to - FB-029 / FB-030 - :461, C6.3f a receipt before the technician leaves
-:460, C6.3e statements in a batch :459, C5.5 the org timezone :438, C5.9 the password / invite flow, the client Technician
-sweep and FB022's home address :440, C5.10 the workflow gates :441, or FB-012 from OWNER_FEEDBACK.md, which has no row),
-build THAT one and ask me its decisions the same way; decision 0 confirms the row either way. Read the CLAUDE.md docs in
-order first, then OWNER_FEEDBACK.md (its review process applies at the start and end of the session). CURRENT_FOCUS.md's
-Pass 51 entry and "Next up", "Shipped in Pass 46" (roadmap, :5545 - the email port, Send, "Email all"), "Shipped in Pass
-47" (:5698), "Shipped in Pass 51" (:6086 - the nightly auto-charge, the run log and the list B1-B21 I have not answered
-yet) and Part E's "Owner's decisions of 2026-12-11 for Pass 46" (:6440 - 3d the BCC, 4c the editable wording, 6c the
-door for the run's invoices) and "of 2026-12-15 for Pass 47" (:6483 - 9, the report at finalization) are the ones that
-matter.
+can be charged for an invoice nobody sent. If I changed the line above to another row (C6.4 ACH :466, C6.3g which payments
+send a receipt and who a refund notice goes to - FB-029 / FB-030 - :462, C6.3f a receipt before the technician leaves
+:461, C6.3e statements in a batch :460, C5.5 the org timezone :439, C5.9 the password / invite flow, the client Technician
+sweep and FB022's home address :441, C5.10 the workflow gates :442, C4.8 a group as an opportunity's assignee :423, or
+FB-012 from OWNER_FEEDBACK.md, which has no row), build THAT one and ask me its decisions the same way; decision 0
+confirms the row either way. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies
+at the start and end of the session). CURRENT_FOCUS.md's Pass 51 and 51b entries and "Next up", "Shipped in Pass 46"
+(roadmap, :5546 - the email port, Send, "Email all"), "Shipped in Pass 47" (:5699), "Shipped in Pass 51" (:6087 - the
+nightly auto-charge, the run log, B1-B21 and my review of them), "Shipped in Pass 51b" (:6212 - what my review changed and
+the list b1-b9 I have not answered yet) and Part E's "Owner's decisions of 2026-12-11 for Pass 46" (:6510 - 3d the BCC,
+4c the editable wording, 6c the door for the run's invoices) and "of 2026-12-15 for Pass 47" (:6553 - 9, the report at
+finalization) are the ones that matter.
 
 Branch feature/phase-6-email-leftovers from origin/main (name it after the row if I picked another). Confirm main
 contains the Pass 51 merge (feature/phase-6-nightly-auto-charge) before branching.
@@ -2712,13 +2728,18 @@ Rules that matter most to me (unchanged):
   the receipt settings (C6.3g) and the technician's receipt (C6.3f) are their own passes.
 
 Answered from Pass 51 (2026-12-20; "Shipped in Pass 51", "Owner's review"): B1 to B4, B8 to B13 and B15 to B21 are
-accepted - do not ask again. Four I asked to change: B5 - a failed payment's alert takes follow-up calls and stays open
-through them, never two open for one failed payment, and a later failure can open a new one; B6 - every failed payment
-gets an alert, a bounced check and a failed card kept apart, the card's only once its retries are spent; B7 - these
-alerts go to the AR manager or department, configurable in Settings; B14 - a card saved through Process card keeps an
-authorization, perhaps behind a setting. If the roadmap has a "Shipped in Pass 51b" record they are built - read it; if
-it has none they are still open: ask me, as decision 0b, whether they come before this row. Findings F7 (the Bill To
-rule resolves to the primary contact first), F8 (a tenant's card still writes to the Bill To), F9 (this row).
+accepted - do not ask again. B5, B6, B7 and B14 I asked to change and they were built as Pass 51b on the same PR
+("Shipped in Pass 51b"): the declined-charge alert opens when the automatic tries are over, takes follow-ups only, is
+closed by payment or "Mark resolved", never two open for one invoice; the sidebar counts it; routing to the AR person
+is an assignment rule I add in Settings (a group as an assignee is row C4.8, unscheduled); a setting (off) lets a card
+saved through Process card carry the authorization. Open from Pass 51b, answer or leave: b1 - "Mark resolved" is on
+the declined payment's modal, APPLY_PAYMENT, with its own audit row; b2 - the alert names the last declined try; b3 -
+a provider that could not be reached waits for the end of the tries like any decline; b4 - an alert the ledger closed
+is not reopened; b5 - a second alert for one invoice cannot happen under today's retry rules; b6 - one number on the
+sidebar, and the Payments list / customer chip / tab flag still show returned payments only; b7 - the Process card
+setting works with the nightly switch off, needs a user behind the save, and the dialog says so; b8 - the count is
+readable by every role; b9 - C4.8. Findings F7 (the Bill To rule resolves to the primary contact first), F8 (a
+tenant's card still writes to the Bill To), F9 (this row).
 Still open from Pass 50: B1 to B9; from Pass 49: B1 to B7, B9 to B12; from Pass 48: B2, B3, B5, B6, B8; from Pass 47:
 B1, B2, B3, B6, B10, B12; from Pass 46: B1, B2, B3, B4, B7, B9, B12. If my hands-on test of Passes 44 to 51 found
 defects they are in OWNER_FEEDBACK.md - review them first.
@@ -2756,19 +2777,19 @@ Decisions to put to me, with recommendations (C6.3d):
 (8) If (c): one address or several, which kinds of message it covers, BCC or CC, and how it shows in History.
 (9) If (d): a setting, the rule for a location with no address, and what happens after a ticket is reopened.
 
-Ground truth (Pass 51's tree; grep the names):
-- server/storage.ts: generateScheduleDrivenInvoice :13511 (the run's invoice - it sets no Sent stamp and queues no
-  message), batchSendInvoices :12220 (the stamp without an email), resolveInvoiceEmailRecipientTx :17842,
-  getInvoiceEmailOptions :17939, enqueueInvoiceEmailTx :17984, sendInvoiceEmail :18025, enqueueBatchEmail :18066 and
-  getBatchEmailProgress :18116 ("Email all"), getPaymentEmailSettings :18502, queueAutomaticPaymentEmailTx :18541 (the
-  model for an automatic message), prepareDocumentEmail :19042, runSendEmailJob :19138, keepInvoiceDocumentCopy :20189;
-  planAutoChargeTx :17287, runAutoCharge :17450, afterAutoChargeDecline :17557, prepareDeclineNoticeEmail :18844.
+Ground truth (Pass 51b's tree; grep the names):
+- server/storage.ts: generateScheduleDrivenInvoice :13521 (the run's invoice - it sets no Sent stamp and queues no
+  message), batchSendInvoices :12230 (the stamp without an email), resolveInvoiceEmailRecipientTx :17910,
+  getInvoiceEmailOptions :18007, enqueueInvoiceEmailTx :18052, sendInvoiceEmail :18093, enqueueBatchEmail :18134 and
+  getBatchEmailProgress :18184 ("Email all"), getPaymentEmailSettings :18570, queueAutomaticPaymentEmailTx :18609 (the
+  model for an automatic message), prepareDocumentEmail :19110, runSendEmailJob :19206, keepInvoiceDocumentCopy :20257;
+  planAutoChargeTx :17342, runAutoCharge :17505, afterAutoChargeDecline :17618, prepareDeclineNoticeEmail :18912.
 - server/jobs/billing-run.ts: runBillingCycle :28, runAutoChargeCycle :112, runNightlyJob :143 (the lock),
   scheduleBillingRun :155 (cron "0 2 * * *"); server/index.ts :161 and :165 start it and the outbox worker.
   server/jobs/outbox-worker.ts: handlers keyed `port:event_type`, five attempts.
 - server/routes.ts: /api/email-provider :1664, /api/email-messages :1692, /api/settings/payment-emails :3489,
   /api/invoices/batch-send :3851, /api/invoices/batch-email :3885, /api/invoices/:id/email-options :3904 and /email
-  :3911, /api/auto-charge* (grep), /api/billing-run :4954 (MANAGE_SETTINGS, invoices only).
+  :3911, /api/auto-charge* (grep), /api/billing-run :4960 (MANAGE_SETTINGS, invoices only).
 - shared/email.ts: EMAIL_MESSAGE_KINDS :89, PAYMENT_EMAIL_SETTING_KEYS :93, buildInvoiceEmail :471 (the fixed
   template), buildChargeDeclineNoticeEmail :782. shared/auto-charge.ts (the nightly vocabulary, the run log's shapes).
 - shared/schema.ts: invoices :1155 (sentAt :1198), autoChargeRuns :1330, outboxEvents :1788, emailMessages :1856.
@@ -2804,7 +2825,8 @@ server's handles), stop.ps1 (-Name bootN is REQUIRED; it refuses the 5000 owner'
 same step as a stop), counts.ps1 (-Name; every public table's count by name - diff with Compare-Object), smoke51.ps1,
 smoke50.ps1 and smoke49.ps1 (helpers: Check, Login / Api per role, Pub, Sql, WaitMsg, VendorId / Outbox, NewInvoice,
 Pay, Confirmed, Ret; Live / Says read a PDF's text through pdftext.cjs; in smoke51: Night, RunNow / WaitRun, HeldCode,
-Age - which makes an invoice's attempts N days older and frees today's request key; never send a Connection header,
+Age - which makes an invoice's attempts N days older and frees today's request key - AlertCount, and FreeTry, which
+un-marks an invoice's oldest automatic attempt so the job tries it once more; never send a Connection header,
 PowerShell 5.1 refuses it), night.ps1 + night.mts (the nightly entry points no route exposes - runAutoChargeCycle, two
 runNightlyJob at once, a run through the schedule's door - run with tsx against the copy; the script refuses any other
 database), patch.cjs (a spec of === FILE / OLD / NEW / END, all or nothing, keeps CRLF), docsops.cjs (for the docs:
@@ -2830,7 +2852,7 @@ Verify as every pass: npm run check; double boot on the copy (boot 1 prints each
 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all four roles
 (what is sent, what is skipped and why, each refusal, a second press sending nothing twice, the Sent stamp, the kept
 copy, the vendor refusing and a retry; if the night sends: the order of the night, the switch off sending nothing, two
-nightly jobs at once; no vendor id or key in any answer, audit row or log; never commit a key); Pass 51's 108 checks,
+nightly jobs at once; no vendor id or key in any answer, audit row or log; never commit a key); Pass 51's 126 checks (with 51b's),
 Pass 50's 59 and Pass 49's 86 on fresh copies; a Vite 200 on every touched client module; state plainly what was not
 rendered. Docs to carry: the C6.3d row (as built, decision by decision; what is left of it as a new row if the pass
 builds only part), a "Shipped in Pass 52" record, Part E (my answers under their numbers), the canon sections the pass
