@@ -3529,6 +3529,38 @@ export async function registerRoutes(
     }
   });
 
+  // Pass 54 (C6.3i part 1; FB-031): the invoice email's wording - the
+  // subject, the greeting, the opening and a closing paragraph. Readable by
+  // anyone signed in (it is what a customer receives); the PATCH is
+  // MANAGE_SETTINGS. The body is partial and strict; null or a blank string
+  // puts a part back to the built-in wording, and all four null is the
+  // reset. A part the shared rules refuse (an unknown placeholder, too long,
+  // a second line in the subject or greeting) is 400 EMAIL_WORDING_INVALID
+  // with the reason, and nothing is written.
+  const invoiceEmailWordingSchema = z
+    .object({
+      subject: z.string().nullable().optional(),
+      greeting: z.string().nullable().optional(),
+      opening: z.string().nullable().optional(),
+      closing: z.string().nullable().optional(),
+    })
+    .strict();
+
+  app.get("/api/settings/invoice-email-wording", async (req, res) => {
+    res.json(await req.storage.getInvoiceEmailWording());
+  });
+
+  app.patch("/api/settings/invoice-email-wording", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const validated = invoiceEmailWordingSchema.parse(req.body ?? {});
+      res.json(await req.storage.setInvoiceEmailWording(validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
   // Pass 31 (C4.5): Settings -> Dispatch Board - the view interval, the snap
   // interval and the default visible hours (shared/dispatch-board.ts).
   // Readable by anyone (the board seeds its window from it); the PATCH is

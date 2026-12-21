@@ -71,7 +71,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   the hold reasons, the run log's shapes - and `payment-methods.ts` the card's authorization for automatic charges;
   since Pass 52 `email.ts` also holds the unsent-invoice list's shapes and the nightly send's two setting keys; since
   Pass 53 the kinds of payment a receipt tick exists for, their setting keys and defaults, and the refund notice's
-  recipient choice with its resolver)
+  recipient choice with its resolver; since Pass 54 the invoice email's four rewordable parts - their setting keys, limits
+  and built-in wording -, the six placeholders, and the validate / fill functions the server and the Settings preview share)
 - `script/` — build/util scripts
 
 ## Migration convention

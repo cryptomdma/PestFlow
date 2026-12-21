@@ -502,7 +502,15 @@ import {
   buildStatementEmail,
   describePaymentInstrument,
   emailMessageHasProblem,
-  invoiceEmailSubject,
+  buildInvoiceEmailSubject,
+  INVOICE_EMAIL_WORDING_PARTS,
+  INVOICE_EMAIL_WORDING_SETTINGS,
+  normalizeInvoiceEmailWordingPart,
+  validateInvoiceEmailWordingPart,
+  type InvoiceEmailWording,
+  type InvoiceEmailWordingPart,
+  type InvoiceEmailWordingPatch,
+  type InvoiceEmailWordingSettings,
   normalizeEmailAddress,
   normalizePaymentEmailSetting,
   paymentReceiptEmailSubject,
@@ -2462,6 +2470,8 @@ export interface IStorage {
   // Pass 48 (C6.3c): payment receipts and refund notices - two org switches for the automatic ones, and one by hand.
   getPaymentEmailSettings(): Promise<PaymentEmailSettings>;
   setPaymentEmailSettings(patch: PaymentEmailSettingsPatch, actor?: AuditActor | null): Promise<PaymentEmailSettings>;
+  getInvoiceEmailWording(): Promise<InvoiceEmailWordingSettings>;
+  setInvoiceEmailWording(patch: InvoiceEmailWordingPatch, actor?: AuditActor | null): Promise<InvoiceEmailWordingSettings>;
   /** Every receipt and refund notice about a location's payments, newest first. */
   getPaymentEmailMessagesByLocation(locationId: string): Promise<EmailMessageInfo[]>;
   getPaymentReceiptEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined>;
@@ -18075,6 +18085,7 @@ export class DatabaseStorage implements IStorage {
       invoiceId: invoice.id,
       invoiceNumber: invoice.invoiceNumber,
       sentAt: invoice.sentAt,
+      subject: await this.emailSubjectForInvoiceTx(db, invoice),
       blockedReason: this.describeInvoiceEmailBlock(invoice, account),
       providerConfigured: !!account,
       fromLabel: account ? formatEmailSender(account.fromName, account.fromAddress!) : null,
@@ -18086,9 +18097,85 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
-  private async emailSubjectForInvoiceTx(reader: DbReader, invoice: Pick<Invoice, "invoiceNumber">): Promise<string> {
-    const [org] = await reader.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, this.orgId));
-    return invoiceEmailSubject(org?.name ?? "PestFlow", invoice.invoiceNumber);
+  // The subject as the organization's wording reads for this invoice NOW -
+  // what a message is logged with while it is queued, and what the Send
+  // dialog shows. The message's own subject is written when it leaves
+  // (runSendEmailJob) and replaces this one on the row. The Bill To name is
+  // the one frozen on the invoice at issue; a row from before Pass 11c has
+  // none here and gets it when the message is built.
+  private async emailSubjectForInvoiceTx(reader: DbReader, invoice: Invoice): Promise<string> {
+    const snapshot = invoice.billingProfileSnapshot as { billingName?: string | null; billTo?: { name?: string | null } | null } | null;
+    return buildInvoiceEmailSubject(
+      {
+        orgName: await this.orgNameTx(reader),
+        billToName: snapshot?.billTo?.name ?? snapshot?.billingName ?? null,
+        invoiceNumber: invoice.invoiceNumber,
+        totalCents: invoice.totalAmountCents,
+        balanceDueCents: invoice.balanceDueCents,
+        dueDate: invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : null,
+      },
+      await this.readInvoiceEmailWordingTx(reader),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pass 54 (PLAN_ROADMAP_V2.md C6.3i part 1; FB-031): the invoice email's
+  // wording per organization - the subject, the greeting, the opening and a
+  // closing paragraph, one app_settings row each (shared/email.ts
+  // INVOICE_EMAIL_WORDING_SETTINGS). No row = the built-in wording. A part
+  // is written, with its audit row, only when its value really changes; a
+  // part put back to the built-in wording (null, blank, or the built-in text
+  // typed out) loses its row. An unknown placeholder, a part over its limit
+  // or a second line in the subject or the greeting refuses the whole save.
+  // The wording is read when a message LEAVES (runSendEmailJob), so one
+  // queued before a change is written with the wording as it then stands.
+  // ---------------------------------------------------------------------------
+
+  private async readInvoiceEmailWordingTx(reader: DbReader): Promise<InvoiceEmailWording> {
+    const keys = INVOICE_EMAIL_WORDING_PARTS.map((part) => INVOICE_EMAIL_WORDING_SETTINGS[part].key);
+    const stored = new Map(
+      (await reader.select({ key: appSettings.key, value: appSettings.value }).from(appSettings).where(and(eq(appSettings.orgId, this.orgId), inArray(appSettings.key, keys)))).map(
+        (row) => [row.key, row.value] as const,
+      ),
+    );
+    const wording = {} as InvoiceEmailWording;
+    for (const part of INVOICE_EMAIL_WORDING_PARTS) wording[part] = normalizeInvoiceEmailWordingPart(part, stored.get(INVOICE_EMAIL_WORDING_SETTINGS[part].key));
+    return wording;
+  }
+
+  async getInvoiceEmailWording(): Promise<InvoiceEmailWordingSettings> {
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, this.orgId));
+    const branding = this.documentBrandingOf(org);
+    const wording = await this.readInvoiceEmailWordingTx(db);
+    return {
+      wording,
+      customized: INVOICE_EMAIL_WORDING_PARTS.some((part) => wording[part] !== null),
+      companyName: branding.orgName,
+      remitToPhone: branding.remitToPhone,
+    };
+  }
+
+  async setInvoiceEmailWording(patch: InvoiceEmailWordingPatch, actor?: AuditActor | null): Promise<InvoiceEmailWordingSettings> {
+    const changes: Array<[InvoiceEmailWordingPart, string | null]> = [];
+    for (const part of INVOICE_EMAIL_WORDING_PARTS) {
+      if (patch[part] === undefined) continue;
+      const value = normalizeInvoiceEmailWordingPart(part, patch[part]);
+      const problem = value === null ? null : validateInvoiceEmailWordingPart(part, value);
+      if (problem) {
+        throw new EmailProviderError(400, EMAIL_ERROR_CODES.WORDING_INVALID, problem);
+      }
+      changes.push([part, value]);
+    }
+    await db.transaction(async (tx) => {
+      const before = await this.readInvoiceEmailWordingTx(tx);
+      for (const [part, value] of changes) {
+        if (value === before[part]) continue;
+        const key = INVOICE_EMAIL_WORDING_SETTINGS[part].key;
+        if (value === null) await this.clearSettingTx(tx, key, actor);
+        else await this.upsertSettingTx(tx, key, value, actor);
+      }
+    });
+    return this.getInvoiceEmailWording();
   }
 
   /** The message row and its outbox job, in the caller's transaction. */
@@ -19546,6 +19633,8 @@ export class DatabaseStorage implements IStorage {
     // An invoice message records the PDF it carried; a statement message was
     // written pointing at its document; a report message points at none.
     let documentId: string | null = message.documentId;
+    // Pass 54: an invoice message's subject is the wording as it stands when it leaves - the row is given it below.
+    let sentSubject: string | null = null;
     const redirectedTo = account.redirectTo ?? null;
     try {
       let built: BuiltEmail;
@@ -19612,7 +19701,9 @@ export class DatabaseStorage implements IStorage {
         remitToPhone: context.branding.remitToPhone,
         note: message.note,
         autoCharge,
+        wording: await this.readInvoiceEmailWordingTx(db),
       });
+      sentSubject = built.subject;
       payLinkIncluded = !!payLink;
       attachments = [{ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType }];
       remitToEmail = context.branding.remitToEmail;
@@ -19645,7 +19736,7 @@ export class DatabaseStorage implements IStorage {
       const now = new Date();
       const [sent] = await tx
         .update(emailMessages)
-        .set({ status: "SENT", sentAt: now, statusAt: now, payLinkIncluded, payLinkEncrypted: null, redirectedTo, documentId, failureMessage: null })
+        .set({ status: "SENT", sentAt: now, statusAt: now, payLinkIncluded, payLinkEncrypted: null, redirectedTo, documentId, failureMessage: null, ...(sentSubject ? { subject: sentSubject } : {}) })
         .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
         .returning();
       if (!sent) return;

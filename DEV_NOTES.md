@@ -470,6 +470,29 @@ the dev database, so nothing is automatic at all).
 A typed address exists only for a pay link payment made while an email provider was connected (the field is offered
 only then). Every other refund's notice goes to the Bill To address whatever the select says.
 
+### The invoice email's wording - Pass 54 (C6.3i part 1)
+
+**Restart `npm run dev:full` after the merge.** There is no migration: the restart prints nothing new and sends nothing.
+Until a part is reworded every invoice email is exactly what it was.
+
+**What to check by hand** (none of it has been rendered in a browser; keep the test redirect on):
+- **Settings → Email**, below "Automatic emails": a block **Invoice email wording** reading "Built-in wording..." with an
+  **Edit wording** button (Manage Settings only).
+- The dialog: Subject, Greeting, Opening paragraph, Closing paragraph (optional) on the left, each showing the built-in
+  wording to start with; a preview on the right with a select - a balance due with a pay link / paid in full / the card on
+  file charged automatically. The preview should change as you type.
+- Click a field, then a chip (Customer name, Invoice number, Invoice total, Balance due, Due date, Company name): the
+  placeholder lands at the cursor.
+- Type `{{invoice_no}}` in the subject: a red line under the field names it and Save wording is off.
+- Type a closing ("Thank you for your business."), save, then **Send** an invoice (the dialog now shows "Subject: ..."):
+  the message has your closing after the pay button and before "Questions?".
+- **Reset to the built-in wording** asks first, then the block reads "Built-in wording" again.
+- Settings → "Recent settings changes" lists each part you changed with its old and new wording.
+
+`SELECT key, value FROM app_settings WHERE key LIKE 'email_invoice_wording_%'` shows what is stored (no row = built-in).
+An invoice with no due date or no Bill To name prints nothing for that placeholder - check the wording around it reads
+well without it ("due {{due_date}}" prints "due").
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`
