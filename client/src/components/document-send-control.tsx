@@ -17,6 +17,7 @@ import {
   EMAIL_MAX_RECIPIENTS,
   EMAIL_NOTE_MAX,
   describeEmailMessageStatus,
+  describeEmailRecipients,
   emailMessageHasProblem,
   parseEmailAddressList,
   type DocumentEmailOptions,
@@ -128,7 +129,7 @@ export function describeLatestDocumentEmail(message: EmailMessageInfo | undefine
   if (!message) return null;
   // Pass 48: an automatic message with nobody to write to.
   if (!message.to.length) return "not emailed - no email address on file";
-  const to = message.to.join(", ");
+  const to = describeEmailRecipients(message);
   if (message.status === "QUEUED") return `sending to ${to}...`;
   if (emailMessageHasProblem(message.status)) return `email to ${to} ${describeEmailMessageStatus(message.status).toLowerCase()}`;
   return `emailed to ${to} on ${formatDay(message.sentAt ?? message.createdAt)}`;

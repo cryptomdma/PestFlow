@@ -3491,6 +3491,20 @@ export async function registerRoutes(
       receipts: z.boolean().optional(),
       refundNotices: z.boolean().optional(),
       declineNotices: z.boolean().optional(),
+      // Pass 53 (C6.3g): the receipt ticks, one per kind of payment, and who a refund's notice goes to.
+      receiptKinds: z
+        .object({
+          CARD_ON_FILE: z.boolean().optional(),
+          AUTO_CHARGE: z.boolean().optional(),
+          PAY_LINK: z.boolean().optional(),
+          PROCESS_CARD: z.boolean().optional(),
+          OFFICE_INVOICE: z.boolean().optional(),
+          VISIT: z.boolean().optional(),
+          ON_ACCOUNT: z.boolean().optional(),
+        })
+        .strict()
+        .optional(),
+      refundNoticeRecipient: z.enum(["bill_to", "typed", "both"]).optional(),
       nightlyInvoices: z.boolean().optional(),
       nightlyInvoicesStartDate: z
         .string()

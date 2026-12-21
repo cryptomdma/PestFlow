@@ -182,6 +182,8 @@ export interface PublicPayView {
   } | null;
   /** Pass 48: an email provider is connected, so the form may offer "Email me a receipt". */
   receiptEmailOffered: boolean;
+  /** Pass 53 (C6.3g): the organization may send a refund's notice to the address typed here, so the field says so. */
+  receiptEmailUsedForRefund: boolean;
   expiresAt: string | Date;
 }
 

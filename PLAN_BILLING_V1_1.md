@@ -297,7 +297,11 @@ the Invoices screen (every issued, still-owed invoice with no Sent stamp; emaile
 listed by name and never guessed) and, behind an organization switch that is off by default, the nightly job itself, which emails
 the invoices its billing run issued before it charges any card (bill, email, charge), once per invoice. Being emailed is not a
 condition for being charged. An invoice the nightly auto-charge will take says so in its email - the card and the day - and
-carries no pay link. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
+carries no pay link. **Landed in Pass 53 (C6.3g, 2026-12-20):** which payments send the automatic receipt is the
+organization's choice - a tick per kind of payment under the receipts switch (a card on file charged by the office, the nightly
+auto-charge, a pay link, Process card, cash / check / other against an invoice, at a visit, straight on the account), starting
+from Pass 48's rule - and so is who a refund's automatic notice goes to when the payer typed an address on the pay page: the
+Bill To address (the default), the typed address, or both in one message. Still to come: the receipt in
 the technician's hands (C6.3f), the invoice email's wording editable per organization, a copy to the office and the service
 report at finalization (C6.3i), statements in a batch or on a schedule (C6.3e),
 ACH as a designed instrument (C6.4). The Record Payment

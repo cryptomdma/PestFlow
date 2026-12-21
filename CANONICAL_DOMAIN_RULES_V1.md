@@ -1861,13 +1861,15 @@ application and a payment recorded in error do not appear. The arithmetic is one
 * **By hand, always**: Receipt on the Payment's row, Send notice on each refund's line (`SEND_INVOICE`). **By
   itself, only if the organization says so**: two switches (`MANAGE_SETTINGS`), both off until turned on. Turning
   one on says nothing about the past.
-* **An automatic receipt marks a payment being taken**: one recorded against an Invoice, collected at a visit, or
-  made by card or bank debit. Money put straight on the account, a credit, an application made later and the
+* **An automatic receipt marks a payment being taken**: unless the organization has chosen otherwise (since Pass 53,
+  the rule "which payments send a receipt" below), one recorded against an Invoice, collected at a visit, or
+  made by card or bank debit - and not money put straight on the account. A credit, an application made later and the
   office's confirmation send nothing - a statement already shows those. An automatic notice goes once per completed
   refund, also one made at the provider. Never more than one automatic message per Payment or refund.
 * **Who it goes to**: the Bill To rule, read from the Payment's Location. A customer paying through a pay link may
   type an address for that one receipt; it goes there instead, whatever the switch says, and only if the payment
   succeeds. The address is kept on the message and never written to the Customer, a Contact or a BillingProfile.
+  Since Pass 53 the organization may have a refund's automatic notice go to that address as well (the rule below).
 * **What it says**: words only, no document and no pay link, describing the Payment **as it stands when sent**. A
   receipt: the amount, date and method, each Invoice it is applied to and what that Invoice still owes, what stays
   on the account, what was refunded. An Invoice is called "paid in full" only when the Payment counts. A refund
@@ -1877,6 +1879,29 @@ application and a payment recorded in error do not appear. The arithmetic is one
   Payment. With nobody to write to, the message is kept as `FAILED` and says so.
 * Nothing is stamped on the Payment; its messages are the record. Voiding a Payment sends nothing; a receipt still
   queued then is not sent.
+
+### Canonical rule — which payments send a receipt, and who a refund notice goes to (PLAN_ROADMAP_V2.md C6.3g; owner 2026-12-20; Pass 53)
+
+* Every Payment is of **one kind**, by how the money came: a card on file the office charged; the nightly auto-charge;
+  a pay link; Process card; cash, a check or "other" recorded against an Invoice; collected at a visit; put straight on
+  the account. A bank debit is of the kind of the way it came. Money collected at a visit is "at a visit" whether or
+  not it is applied at once. The night's charge is the one its own run made - the office's batch is the office's.
+* **Each kind has a tick** under the receipts switch (`MANAGE_SETTINGS`). The switch decides whether anything is
+  automatic at all; the tick decides for its kind. Untouched, the ticks are the rule above: every kind but money put
+  straight on the account. A tick sends nothing by itself, needs no connected provider, and says nothing about the past.
+* A credit, an application made later and the office's confirmation are not kinds - none is a payment being taken.
+* **The receipt the payer asked for on the pay page is sent whatever the switch and the tick say.** A receipt by hand
+  is always possible.
+* **A refund's automatic notice goes to the Bill To address** unless the organization chooses otherwise for a Payment
+  whose payer typed an address on the pay page: that address instead, or both **in one message** (each recipient sees
+  the other). The same address is written to once; with nothing typed it is the Bill To address. While the choice is
+  not Bill To, the pay page says the address may be used for a refund notice.
+* The typed address still lives only on the message it was typed for. It is read from there, never written to the
+  Customer, a Contact or a BillingProfile, and never offered as a default when the office sends something by hand.
+  Where a refund notice lists its recipients, the one that was typed on the pay page is marked.
+* The choice covers the refund notice alone: the returned-payment notice is sent by hand, and a decline notice is only
+  ever about a card on file.
+* Each tick and the choice is an `app_setting` (§17); no row means the default.
 
 ### Canonical rule — the nightly auto-charge and its decline notice (PLAN_ROADMAP_V2.md C6.6; owner 2026-12-19; Pass 51)
 
@@ -2088,6 +2113,13 @@ and, for a notice, at its `payment_refunds` row (`paymentRefundId`); nothing abo
 automatic one is written in the same transaction as the money, behind a savepoint, under the Payment's or the
 refund's own request key - so a repeated request, a worker's retry or a second webhook delivery adds none. The rule
 is §13 "payment receipts and refund notices".
+
+**Which payments send the automatic receipt (Pass 53, C6.3g)** is decided where the Payment is written: the writer names
+the Payment's kind and `queueAutomaticPaymentEmailTx` reads the organization's tick for it. The kind is not stored on the
+Payment - a provider Payment's is read from its `payment_provider_charges` row (the run of an automatic charge, a
+pay-link or Process card request key), a manual one's from what it was recorded with (a visit, an Invoice, neither). A
+refund notice's recipients are resolved in the refund's transaction; the address typed on the pay page is read from the
+Payment's own receipt message. The rule is §13 "which payments send a receipt, and who a refund notice goes to".
 
 **A returned payment (Pass 49, C6.5)** keeps its applications, released and flagged `releasedByReturn` - which is how
 the Invoices it reopened are known from then on. The notice is an `email_messages` row of kind `PAYMENT_RETURN_NOTICE`
@@ -2369,7 +2401,10 @@ closed by the ledger write no audit row (the run log and the Opportunity's activ
 Invoice the nightly job emailed writes the same `invoice_emailed` / `invoice_email_failed` rows, the first signed "System
 (nightly billing)" with no user; one emailed from "Email unsent invoices" is signed by the user who pressed, one stamped
 from that list writes `invoice_marked_sent`; an Invoice skipped for want of an address writes no row (the list is its
-record); the night's switch and its floor date are `app_setting` rows. The org's email provider account (`email_provider_account`: `created` /
+record); the night's switch and its floor date are `app_setting` rows. Since Pass 53 (C6.3g) each receipt tick and the
+refund notice's recipient is an `app_setting` row too, written only when its value changes (an untouched default has no
+row and no audit row), and a refund notice's `refund_notice_emailed` / `..._failed` row names the recipient that was typed
+on the pay page (`addressTypedOnPayPage`) when there is one. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the
