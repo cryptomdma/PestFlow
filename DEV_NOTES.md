@@ -415,6 +415,35 @@ user who works failed payments; put it above any broader rule. Every returned pa
 charge raised from then on is assigned to that person at creation (the two can go to different people with two rules,
 one per source: "Returned payment", "Auto-charge declined"). A rule names one user; a group is roadmap row C4.8.
 
+### Emailing the invoices nobody sent - Pass 52 (C6.3d)
+
+**Restart `npm run dev:full` after the merge.** There is no migration: the restart prints nothing new and sends nothing
+(the switch is off, and a boot never emails).
+
+**What to check by hand** (none of it has been rendered in a browser; keep the test redirect on):
+- **Invoices**: a new button, **Email unsent invoices (1)**, beside "Charge cards on file". The 1 is INV-000269, a
+  billing-run invoice that was never sent. The list shows each unsent invoice with where it came from (Billing run /
+  Visit / Other), its issue date, balance and Bill To address; the billing run's are checked. **Email N invoices**
+  queues them and shows each turn to Sent; **Mark N as sent without emailing** stamps the selected ones and emails
+  nothing. An invoice with no address says so and can only be opened or stamped.
+- Press it twice, or reopen the dialog while messages are still going: an invoice being sent reads "Sending..." and
+  cannot be picked.
+- **Settings → Email → Automatic emails → "Email the nightly billing run's invoices"** (off). Turning it on shows
+  "Only invoices issued on or after" with today's date; nothing is sent by turning it on. From then on the 02:00 job
+  emails the invoices its billing run issued, before it charges any card. To see it without waiting for 02:00 there is
+  no button - `POST /api/billing-run` still writes invoices only; use Email unsent invoices for those.
+- With the nightly auto-charge on and an authorized card: an invoice's email reads "Your card on file (Visa ending in
+  4242) will be charged automatically on <date>. There is nothing you need to do." and has no Pay online button. Send
+  on the invoice says the same. Without the authorization the Pay online button is back.
+- **Settings → Email → Recent messages**: the night's messages read "System (nightly billing)" as the sender.
+
+`SELECT i.invoice_number, i.issued_at::date, i.balance_due_cents FROM invoices i WHERE i.sent_at IS NULL AND
+i.balance_due_cents > 0 AND i.status NOT IN ('DRAFT','VOID') ORDER BY 1` lists what the button counts; `SELECT
+i.invoice_number, m.status, m.sent_at, m.failure_message FROM email_messages m JOIN invoices i ON i.id = m.invoice_id
+WHERE m.idempotency_key LIKE 'nightly-invoice:%' ORDER BY m.created_at DESC` every message the night queued; `SELECT key,
+value FROM app_settings WHERE key LIKE 'email_nightly%'` the switch and its floor date. Messages leave about 0.6 seconds
+apart, so a few hundred take a few minutes.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

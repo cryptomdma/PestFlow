@@ -521,6 +521,13 @@ import {
   type InvoiceEmailOptions,
   type InvoiceEmailRecipient,
   type PaymentEmailSettings,
+  type PaymentEmailSettingsPatch,
+  NIGHTLY_BILLING_ACTOR_LABEL,
+  NIGHTLY_INVOICE_EMAIL_SETTING_KEYS,
+  type UnsentInvoiceCount,
+  type UnsentInvoiceItem,
+  type UnsentInvoiceList,
+  type UnsentInvoiceSource,
   type SendEmailJobPayload,
   type SendEmailJobResult,
   type SendInvoiceEmailInput,
@@ -2432,8 +2439,13 @@ export interface IStorage {
   getLocationInvoiceEmailRecipient(locationId: string): Promise<InvoiceEmailRecipient | undefined>;
   getInvoiceEmailOptions(invoiceId: string): Promise<InvoiceEmailOptions | undefined>;
   sendInvoiceEmail(invoiceId: string, input: SendInvoiceEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
-  enqueueBatchEmail(input: BatchEmailInput, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult>;
+  enqueueBatchEmail(input: BatchEmailInput & { onlyUnsent?: boolean }, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult>;
   getBatchEmailProgress(batchKey: string): Promise<BatchEmailProgress | undefined>;
+  // Pass 52 (C6.3d): "Email unsent invoices" and the nightly send of the billing run's invoices.
+  countUnsentInvoices(): Promise<UnsentInvoiceCount>;
+  listUnsentInvoices(): Promise<UnsentInvoiceList>;
+  /** The night's send for this org: null when the switch is off or no provider is connected. The caller kicks the outbox worker. */
+  runNightlyInvoiceEmail(): Promise<{ queued: number; noAddress: number } | null>;
   listEmailMessages(options?: { problemsOnly?: boolean; limit?: number }): Promise<EmailMessageInfo[]>;
   // Pass 47 (C6.3b): a statement and a service report by email - the same row, job and port as an invoice's.
   getStatementEmailOptions(statementId: string): Promise<DocumentEmailOptions | undefined>;
@@ -2442,7 +2454,7 @@ export interface IStorage {
   sendServiceReportEmail(serviceRecordId: string, input: SendDocumentEmailInput, actor?: AuditActor | null): Promise<EmailMessageInfo>;
   // Pass 48 (C6.3c): payment receipts and refund notices - two org switches for the automatic ones, and one by hand.
   getPaymentEmailSettings(): Promise<PaymentEmailSettings>;
-  setPaymentEmailSettings(patch: Partial<PaymentEmailSettings>, actor?: AuditActor | null): Promise<PaymentEmailSettings>;
+  setPaymentEmailSettings(patch: PaymentEmailSettingsPatch, actor?: AuditActor | null): Promise<PaymentEmailSettings>;
   /** Every receipt and refund notice about a location's payments, newest first. */
   getPaymentEmailMessagesByLocation(locationId: string): Promise<EmailMessageInfo[]>;
   getPaymentReceiptEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined>;
@@ -17344,13 +17356,15 @@ export class DatabaseStorage implements IStorage {
     settings: Pick<AutoChargeSettings, "startDate" | "maxChargeCents">,
     connected: { provider: string; livemode: boolean },
     today: string,
+    /** Pass 52: plan this one invoice only (what an invoice's email says about its charge). */
+    onlyInvoiceId?: string,
   ): Promise<{ charge: AutoChargeCandidate[]; held: AutoChargeHeldItem[] }> {
     const charge: AutoChargeCandidate[] = [];
     const held: AutoChargeHeldItem[] = [];
     const rows = await reader
       .select()
       .from(invoices)
-      .where(and(eq(invoices.orgId, this.orgId), gt(invoices.balanceDueCents, 0), notInArray(invoices.status, ["DRAFT", "VOID"])))
+      .where(and(eq(invoices.orgId, this.orgId), gt(invoices.balanceDueCents, 0), notInArray(invoices.status, ["DRAFT", "VOID"]), onlyInvoiceId ? eq(invoices.id, onlyInvoiceId) : undefined))
       .orderBy(invoices.invoiceNumber);
     if (!rows.length) return { charge, held };
     const invoiceIds = rows.map((row) => row.id);
@@ -18131,7 +18145,13 @@ export class DatabaseStorage implements IStorage {
   // recipient, each message carries the pay link when the invoice can take
   // one. An invoice with no address is skipped and listed, never stamped.
   // The batch key makes a repeated confirmation enqueue nothing new.
-  async enqueueBatchEmail(input: BatchEmailInput, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult> {
+  //
+  // Pass 52 (C6.3d): `onlyUnsent` is "Email unsent invoices" - the same
+  // messages, for invoices picked from the unsent list. Each is locked and
+  // looked at again: one that was stamped Sent, paid or queued since the list
+  // was read is skipped by name, so two people pressing at once send one
+  // message per invoice.
+  async enqueueBatchEmail(input: BatchEmailInput & { onlyUnsent?: boolean }, actor?: AuditActor | null): Promise<BatchEmailEnqueueResult> {
     const invoiceIds = Array.from(new Set(input.invoiceIds));
     if (!(await this.readActiveEmailProviderAccountTx(db))) {
       throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one under Settings -> Email.");
@@ -18158,7 +18178,8 @@ export class DatabaseStorage implements IStorage {
       const skipped: BatchEmailSkipped[] = [];
       let queued = 0;
       for (const invoiceId of invoiceIds) {
-        const invoice = byId.get(invoiceId);
+        const read = byId.get(invoiceId);
+        const invoice = read && input.onlyUnsent ? await this.lockInvoiceTx(tx, invoiceId) : read;
         if (!invoice) {
           skipped.push({ invoiceId, invoiceNumber: null, customerName: null, reason: "Invoice not found" });
           continue;
@@ -18167,6 +18188,20 @@ export class DatabaseStorage implements IStorage {
         if (!isInvoiceIssued(invoice.status)) {
           skip(invoice.status === "DRAFT" ? "A draft - issue it first" : "Voided");
           continue;
+        }
+        if (input.onlyUnsent) {
+          if (invoice.sentAt) {
+            skip("Already sent");
+            continue;
+          }
+          if (invoice.balanceDueCents <= 0) {
+            skip("Nothing is owed on it - send it from the invoice if the customer should still have it");
+            continue;
+          }
+          if (await this.hasQueuedInvoiceEmailTx(tx, invoice.id)) {
+            skip("An email is already queued for it");
+            continue;
+          }
         }
         const recipient = await this.resolveInvoiceEmailRecipientTx(tx, invoice);
         if (!recipient.address) {
@@ -18208,6 +18243,167 @@ export class DatabaseStorage implements IStorage {
       finished: done === items.length,
       items,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pass 52 (PLAN_ROADMAP_V2.md C6.3d): the door for the invoices nobody
+  // sent. An invoice is UNSENT while it is issued, still owed and has no Sent
+  // stamp. The office's door is the list below ("Email unsent invoices" on
+  // the Invoices screen, SEND_INVOICE) - it emails through enqueueBatchEmail
+  // (`onlyUnsent`) and stamps by hand through batchSendInvoices. The night's
+  // door is runNightlyInvoiceEmail: the billing run's own invoices only, each
+  // at most once ever, behind the org's switch and its floor date. Neither
+  // guesses an address: an invoice with none stays on the list, by name.
+  // ---------------------------------------------------------------------------
+
+  private unsentInvoiceFilter(): SQL | undefined {
+    return and(eq(invoices.orgId, this.orgId), isNull(invoices.sentAt), gt(invoices.balanceDueCents, 0), notInArray(invoices.status, ["DRAFT", "VOID"]));
+  }
+
+  private async hasQueuedInvoiceEmailTx(reader: DbReader, invoiceId: string): Promise<boolean> {
+    const [row] = await reader
+      .select({ id: emailMessages.id })
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.invoiceId, invoiceId), eq(emailMessages.kind, "INVOICE"), eq(emailMessages.status, "QUEUED")))
+      .limit(1);
+    return !!row;
+  }
+
+  async countUnsentInvoices(): Promise<UnsentInvoiceCount> {
+    const [row] = await db.select({ value: count() }).from(invoices).where(this.unsentInvoiceFilter());
+    return { count: Number(row?.value ?? 0) };
+  }
+
+  async listUnsentInvoices(): Promise<UnsentInvoiceList> {
+    const account = await this.readActiveEmailProviderAccountTx(db);
+    const rows = await db.select().from(invoices).where(this.unsentInvoiceFilter()).orderBy(invoices.invoiceNumber);
+    const ids = rows.map((row) => row.id);
+    if (!ids.length) {
+      return { providerConfigured: !!account, redirectTo: account?.redirectTo ?? null, items: [] };
+    }
+    const customerRows = await db.select().from(customers).where(and(eq(customers.orgId, this.orgId), inArray(customers.id, Array.from(new Set(rows.map((row) => row.customerId))))));
+    const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
+    const locationIds = Array.from(new Set(rows.map((row) => row.locationId).filter((id): id is string => !!id)));
+    const locationRows = locationIds.length
+      ? await db.select({ id: locations.id, name: locations.name, address: locations.address }).from(locations).where(and(eq(locations.orgId, this.orgId), inArray(locations.id, locationIds)))
+      : [];
+    const locationById = new Map(locationRows.map((location) => [location.id, location]));
+    const runRows = await db
+      .select({ invoiceId: billingEvents.invoiceId })
+      .from(billingEvents)
+      .where(and(eq(billingEvents.orgId, this.orgId), eq(billingEvents.source, "SCHEDULE_DRIVEN"), inArray(billingEvents.invoiceId, ids)));
+    const fromRun = new Set(runRows.map((row) => row.invoiceId));
+    // Oldest first, so the last one read per invoice is its latest message.
+    const messageRows = await db
+      .select({ invoiceId: emailMessages.invoiceId, status: emailMessages.status, failureMessage: emailMessages.failureMessage })
+      .from(emailMessages)
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "INVOICE"), inArray(emailMessages.invoiceId, ids)))
+      .orderBy(asc(emailMessages.createdAt), asc(emailMessages.id));
+    const queued = new Set<string>();
+    const latest = new Map<string, { status: string; failureMessage: string | null }>();
+    for (const message of messageRows) {
+      if (!message.invoiceId) continue;
+      if (message.status === "QUEUED") queued.add(message.invoiceId);
+      latest.set(message.invoiceId, message);
+    }
+    const items: UnsentInvoiceItem[] = [];
+    for (const invoice of rows) {
+      const recipient = await this.resolveInvoiceEmailRecipientTx(db, invoice);
+      const location = invoice.locationId ? locationById.get(invoice.locationId) : undefined;
+      const source: UnsentInvoiceSource = fromRun.has(invoice.id) ? "BILLING_RUN" : invoice.appointmentId || invoice.serviceRecordId ? "VISIT" : "OTHER";
+      const last = latest.get(invoice.id);
+      items.push({
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerName: this.customerDisplayName(customerById.get(invoice.customerId)),
+        locationName: location?.name?.trim() || location?.address?.trim() || null,
+        issuedOn: utcDayKey(invoice.issuedAt ?? invoice.createdAt),
+        balanceDueCents: invoice.balanceDueCents,
+        source,
+        to: recipient.address,
+        state: queued.has(invoice.id) ? "sending" : recipient.address ? "ready" : "no_address",
+        lastFailure: last?.status === "FAILED" ? last.failureMessage ?? "The email failed" : null,
+      });
+    }
+    return { providerConfigured: !!account, redirectTo: account?.redirectTo ?? null, items };
+  }
+
+  // The night's send (decisions 2a-2e, 3c, 3e, 3f): the invoices the billing
+  // run issued, to their Bill To address with the pay link, signed "System
+  // (nightly billing)". One transaction per invoice, the invoice locked, so
+  // one invoice's trouble does not stop the rest and a second job (or a
+  // person pressing the button at the same moment) finds the message already
+  // there. The request key is the invoice's alone - the night emails an
+  // invoice once, ever; a message that failed is the office's to send again.
+  async runNightlyInvoiceEmail(): Promise<{ queued: number; noAddress: number } | null> {
+    const settings = await this.readPaymentEmailSettingsTx(db);
+    if (!settings.nightlyInvoices) return null;
+    if (!(await this.readActiveEmailProviderAccountTx(db))) return null;
+    const today = utcDayKey(new Date());
+    const floor = settings.nightlyInvoicesStartDate ?? today;
+    const actor: AuditActor = { userId: null, actorLabel: NIGHTLY_BILLING_ACTOR_LABEL };
+    const candidates = await db
+      .selectDistinct({ id: invoices.id, invoiceNumber: invoices.invoiceNumber })
+      .from(invoices)
+      .innerJoin(billingEvents, and(eq(billingEvents.invoiceId, invoices.id), eq(billingEvents.source, "SCHEDULE_DRIVEN")))
+      .where(this.unsentInvoiceFilter())
+      .orderBy(invoices.invoiceNumber);
+    const result = { queued: 0, noAddress: 0 };
+    for (const candidate of candidates) {
+      try {
+        const outcome = await db.transaction(async (tx) => {
+          const invoice = await this.lockInvoiceTx(tx, candidate.id);
+          if (!invoice || !isInvoiceIssued(invoice.status) || invoice.sentAt || invoice.balanceDueCents <= 0) return "skip";
+          if (utcDayKey(invoice.issuedAt ?? invoice.createdAt) < floor) return "skip";
+          const idempotencyKey = `nightly-invoice:${invoice.id}`;
+          const [earlier] = await tx
+            .select({ id: emailMessages.id })
+            .from(emailMessages)
+            .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, idempotencyKey)));
+          if (earlier || (await this.hasQueuedInvoiceEmailTx(tx, invoice.id))) return "skip";
+          const recipient = await this.resolveInvoiceEmailRecipientTx(tx, invoice);
+          if (!recipient.address) return "noAddress";
+          await this.enqueueInvoiceEmailTx(tx, invoice, { to: [recipient.address], cc: [], note: null, includePayLink: true, idempotencyKey, batchKey: `nightly-email:${today}` }, actor);
+          return "queued";
+        });
+        if (outcome === "queued") result.queued += 1;
+        if (outcome === "noAddress") result.noAddress += 1;
+      } catch (error) {
+        console.error(`[nightly-email] invoice ${candidate.invoiceNumber} was not queued: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return result;
+  }
+
+  // Decision 5b: what an invoice's email says when the nightly auto-charge
+  // will take the invoice - the card and the night - or null when it will not
+  // (the switch is off, no instruction, no authorization on the card, over
+  // the limit, reopened, the tries are over ...) and the message keeps its
+  // pay link. It asks the night's own plan, for this one invoice, so the
+  // email and the job cannot disagree about which invoices are charged.
+  private async describeUpcomingAutoCharge(invoice: Invoice): Promise<{ cardLabel: string; on: string | null } | null> {
+    if (invoice.balanceDueCents <= 0) return null;
+    const providerRow = await this.readActivePaymentProviderAccountTx(db);
+    if (!providerRow?.secretKeyEncrypted) return null;
+    return db.transaction(async (tx) => {
+      const settings = await this.readAutoChargeSettingsTx(tx);
+      if (!settings.enabled) return null;
+      const today = utcDayKey(new Date());
+      const plan = await this.planAutoChargeTx(tx, settings, { provider: providerRow.provider, livemode: providerRow.mode === "live" }, today, invoice.id);
+      const held = plan.held.find((item) => item.invoiceId === invoice.id);
+      const tonight = plan.charge.some((item) => item.invoiceId === invoice.id);
+      if (!tonight && (!held || (held.code !== "NOT_DUE" && held.code !== "RETRY_LATER" && held.code !== "IN_FLIGHT"))) return null;
+      // The plan holds "not due yet" before it looks at the authorization and
+      // the limit; a promise to charge needs both.
+      const context = await this.readInvoiceChargeContextTx(tx, invoice);
+      const card = context.resolved;
+      if (!card?.autoChargeAuthorizedAt) return null;
+      if (held && settings.maxChargeCents && held.amountCents > settings.maxChargeCents) return null;
+      return {
+        cardLabel: `${describeCardBrand(card.brand, card.type === "ach" ? "ach" : "card")} ending in ${card.last4}`,
+        on: tonight ? today : held?.code === "IN_FLIGHT" ? null : held?.nextOn ?? null,
+      };
+    });
   }
 
   /** The org's recent messages, newest first (decision 8c) - the Settings card's log. */
@@ -18576,19 +18772,36 @@ export class DatabaseStorage implements IStorage {
       receipts: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.receipts)),
       refundNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.refundNotices)),
       declineNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.declineNotices)),
+      nightlyInvoices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.enabled)),
+      nightlyInvoicesStartDate: await this.readSettingValueTx(reader, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.startDate),
     };
   }
 
   // Turning one ON needs a connected provider (decision 11c); turning one off
   // never does. Nothing is sent for payments already taken.
-  async setPaymentEmailSettings(patch: Partial<PaymentEmailSettings>, actor?: AuditActor | null): Promise<PaymentEmailSettings> {
+  //
+  // Pass 52 (C6.3d): the nightly send of the billing run's invoices is a
+  // fourth switch with a floor date. Turning it on (from off) without naming
+  // a date sets today's UTC day, so a switch that was on last spring does not
+  // mail the invoices issued since; the date can be changed while it is on.
+  // The switch itself sends nothing - the 02:00 job does.
+  async setPaymentEmailSettings(patch: PaymentEmailSettingsPatch, actor?: AuditActor | null): Promise<PaymentEmailSettings> {
     return db.transaction(async (tx) => {
-      if ((patch.receipts || patch.refundNotices || patch.declineNotices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
+      if ((patch.receipts || patch.refundNotices || patch.declineNotices || patch.nightlyInvoices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
         throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one before turning this on.");
       }
       for (const field of ["receipts", "refundNotices", "declineNotices"] as const) {
         const value = patch[field];
         if (value !== undefined) await this.upsertSettingTx(tx, PAYMENT_EMAIL_SETTING_KEYS[field], value ? "on" : "off", actor);
+      }
+      const before = await this.readPaymentEmailSettingsTx(tx);
+      if (patch.nightlyInvoices !== undefined) {
+        await this.upsertSettingTx(tx, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.enabled, patch.nightlyInvoices ? "on" : "off", actor);
+      }
+      const turnedOn = patch.nightlyInvoices === true && !before.nightlyInvoices;
+      const startDate = patch.nightlyInvoicesStartDate ?? (turnedOn ? utcDayKey(new Date()) : undefined);
+      if (startDate !== undefined && startDate !== before.nightlyInvoicesStartDate) {
+        await this.upsertSettingTx(tx, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.startDate, startDate, actor);
       }
       return this.readPaymentEmailSettingsTx(tx);
     });
@@ -19263,7 +19476,10 @@ export class DatabaseStorage implements IStorage {
         return this.failEmailMessage(message, "The invoice's PDF could not be produced.");
       }
       documentId = document.id;
-      if (message.includePayLink) {
+      // Pass 52 (decision 5b): an invoice the nightly auto-charge will take
+      // says so and carries no pay link - nothing is minted for it.
+      const autoCharge = await this.describeUpcomingAutoCharge(invoice);
+      if (message.includePayLink && !autoCharge) {
         if (message.payLinkEncrypted) {
           payLink = JSON.parse(decryptCredential(message.payLinkEncrypted));
         } else {
@@ -19293,6 +19509,7 @@ export class DatabaseStorage implements IStorage {
         payLinkExpiresAt: payLink?.expiresAt ?? null,
         remitToPhone: context.branding.remitToPhone,
         note: message.note,
+        autoCharge,
       });
       payLinkIncluded = !!payLink;
       attachments = [{ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType }];

@@ -92,12 +92,74 @@ export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
 /** app_settings keys of the automatic messages (Pass 48, decisions 2a / 5b; Pass 51, decision 6c - the decline notice of an AUTOMATIC charge). "on" | "off"; no row = off. */
 export const PAYMENT_EMAIL_SETTING_KEYS = { receipts: "email_payment_receipts", refundNotices: "email_refund_notices", declineNotices: "email_charge_decline_notices" } as const;
 
+/** Pass 52 (C6.3d): the nightly send of the billing run's invoices - the switch ("on" | "off"; no row = off) and its floor date (YYYY-MM-DD). */
+export const NIGHTLY_INVOICE_EMAIL_SETTING_KEYS = { enabled: "email_nightly_invoices", startDate: "email_nightly_invoices_start_date" } as const;
+
+/** Who signs a message the nightly job queued - on the message, and on the invoice's History. */
+export const NIGHTLY_BILLING_ACTOR_LABEL = "System (nightly billing)";
+
 /** GET / PATCH /api/settings/payment-emails. */
 export interface PaymentEmailSettings {
   receipts: boolean;
   refundNotices: boolean;
   /** Pass 51 (C6.6): a notice to the customer when the nightly job's charge is declined. Never sent for a charge the office made. */
   declineNotices: boolean;
+  /** Pass 52 (C6.3d): the nightly job emails the invoices its billing run issued, before it charges anything. */
+  nightlyInvoices: boolean;
+  /** Only invoices issued on or after this UTC day are emailed by the night (YYYY-MM-DD); set to today when the switch is turned on. Null until then. */
+  nightlyInvoicesStartDate: string | null;
+}
+
+/** PATCH /api/settings/payment-emails - any of the switches, and the floor date of the nightly send. */
+export type PaymentEmailSettingsPatch = Partial<Omit<PaymentEmailSettings, "nightlyInvoicesStartDate">> & { nightlyInvoicesStartDate?: string };
+
+// ---------------------------------------------------------------------------
+// Pass 52 (C6.3d): "Email unsent invoices" - every issued invoice that still
+// has a balance and no Sent stamp. The billing run's own invoices (issued
+// with nobody at the keyboard) are the ones the list checks by default and
+// the only ones the night sends; a visit's and a fee's are listed unchecked,
+// because their door ("Generate & Send", "Email all", Send) was there and not
+// using it was someone's choice.
+// ---------------------------------------------------------------------------
+
+export type UnsentInvoiceSource = "BILLING_RUN" | "VISIT" | "OTHER";
+
+export const UNSENT_INVOICE_SOURCE_LABELS: Record<UnsentInvoiceSource, string> = {
+  BILLING_RUN: "Billing run",
+  VISIT: "Visit",
+  OTHER: "Other",
+};
+
+/** ready = it has an address; no_address = nobody to write to (never guessed); sending = a message is queued for it. */
+export type UnsentInvoiceState = "ready" | "no_address" | "sending";
+
+export interface UnsentInvoiceItem {
+  invoiceId: string;
+  invoiceNumber: string;
+  customerName: string;
+  locationName: string | null;
+  /** The UTC day it was issued (YYYY-MM-DD). */
+  issuedOn: string;
+  balanceDueCents: number;
+  source: UnsentInvoiceSource;
+  /** The default (Bill To) address; null = none on file. */
+  to: string | null;
+  state: UnsentInvoiceState;
+  /** Why its last message never left, when the last one failed; null otherwise. */
+  lastFailure: string | null;
+}
+
+/** GET /api/invoices/unsent. */
+export interface UnsentInvoiceList {
+  providerConfigured: boolean;
+  /** The test redirect, when it is on. */
+  redirectTo: string | null;
+  items: UnsentInvoiceItem[];
+}
+
+/** GET /api/invoices/unsent/count - the number on the button. */
+export interface UnsentInvoiceCount {
+  count: number;
 }
 
 export function normalizePaymentEmailSetting(value: string | null | undefined): boolean {
@@ -435,6 +497,8 @@ export interface InvoiceEmailTemplateInput {
   payLinkExpiresAt: string | Date | null;
   remitToPhone: string | null;
   note: string | null;
+  /** Pass 52 (decision 5b): the nightly auto-charge will take this invoice - the message says so and carries no pay link. `on` is the UTC day (YYYY-MM-DD), null when a charge is already under way. */
+  autoCharge?: { cardLabel: string; on: string | null } | null;
 }
 
 export interface BuiltEmail {
@@ -482,6 +546,10 @@ export function buildInvoiceEmail(input: InvoiceEmailTemplateInput): BuiltEmail 
     paragraphs.push("It is paid in full, thank you.");
   } else {
     paragraphs.push(`Balance due: ${money(input.balanceDueCents)}${due ? `, due ${due}` : ""}.`);
+    if (input.autoCharge) {
+      const chargeDay = day(input.autoCharge.on);
+      paragraphs.push(`Your card on file (${input.autoCharge.cardLabel}) will be charged automatically${chargeDay ? ` on ${chargeDay}` : ""}. There is nothing you need to do.`);
+    }
   }
   const expires = day(input.payLinkExpiresAt);
   const questions = `Questions? Reply to this email${input.remitToPhone?.trim() ? ` or call ${input.remitToPhone.trim()}` : ""}.`;

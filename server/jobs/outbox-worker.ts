@@ -79,6 +79,21 @@ async function claim(): Promise<ClaimedEvent[]> {
   return result.rows as unknown as ClaimedEvent[];
 }
 
+// Pass 52 (PLAN_ROADMAP_V2.md C6.3d, decision 5c): email jobs are spaced, so
+// a night or a button that queues several hundred messages stays under the
+// vendor's requests-per-second limit instead of spending retries on its
+// refusals - 300 messages take about three minutes. A constant, not a
+// setting; a card charge is never slowed. A rate-limit answer that still
+// comes is a retry like any other fault.
+const EMAIL_MIN_GAP_MS = 600;
+let lastEmailStartedAt = 0;
+
+async function paceEmail(): Promise<void> {
+  const wait = lastEmailStartedAt + EMAIL_MIN_GAP_MS - Date.now();
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  lastEmailStartedAt = Date.now();
+}
+
 async function processOne(event: ClaimedEvent): Promise<void> {
   const handler = handlers.get(`${event.port}:${event.event_type}`);
   if (!handler) {
@@ -90,6 +105,7 @@ async function processOne(event: ClaimedEvent): Promise<void> {
     return;
   }
   try {
+    if (event.port === EMAIL_OUTBOX_PORT) await paceEmail();
     const answer = await handler(event);
     await db.execute(sql`
       UPDATE outbox_events

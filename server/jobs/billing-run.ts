@@ -3,6 +3,7 @@ import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "../db";
 import { agreements, appSettings, billingPlans } from "@shared/schema";
 import { AUTO_CHARGE_SETTING_KEYS } from "@shared/auto-charge";
+import { NIGHTLY_INVOICE_EMAIL_SETTING_KEYS } from "@shared/email";
 import { kickOutboxWorker } from "./outbox-worker";
 import { isScheduleBilledPlan, resolveBillingPlanCharge } from "@shared/billing-plan";
 import { advanceAgreementDate, createOrgScopedStorage } from "../storage";
@@ -131,24 +132,63 @@ export async function runAutoChargeCycle(): Promise<AutoChargeNightResult> {
   return result;
 }
 
+export interface InvoiceEmailNightResult {
+  orgs: number;
+  queued: number;
+  noAddress: number;
+  errors: number;
+}
+
+// Pass 52 (PLAN_ROADMAP_V2.md C6.3d): the billing run's invoices are emailed
+// by the night - one send per organization whose switch is on
+// (storage.runNightlyInvoiceEmail writes the messages and their outbox jobs;
+// the worker sends them). It runs BEFORE the charges are queued and the
+// worker takes jobs oldest first, so an invoice's email leaves before its
+// card is tried. An invoice with no address is counted, not guessed - it
+// stays on "Email unsent invoices" - and it is still charged (decision 2c).
+export async function runInvoiceEmailCycle(): Promise<InvoiceEmailNightResult> {
+  const enabled = await db
+    .select({ orgId: appSettings.orgId })
+    .from(appSettings)
+    .where(and(eq(appSettings.key, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.enabled), eq(appSettings.value, "on")));
+  const result: InvoiceEmailNightResult = { orgs: enabled.length, queued: 0, noAddress: 0, errors: 0 };
+  for (const { orgId } of enabled) {
+    try {
+      const sent = await createOrgScopedStorage(orgId).runNightlyInvoiceEmail();
+      if (sent) {
+        result.queued += sent.queued;
+        result.noAddress += sent.noAddress;
+      }
+    } catch (err) {
+      result.errors += 1;
+      console.error(`Nightly invoice email error for organization ${orgId}:`, err);
+    }
+  }
+  return result;
+}
+
 /** The advisory-lock key of the nightly job ("PestFlow nightly"), one per database. */
 const NIGHTLY_JOB_LOCK_KEY = 5106602;
 
 // The whole night's work under ONE database lock (decision 8a; Pass 42's 4c
 // left the run unguarded because it charged nothing): the billing run writes
-// its invoices, then the auto-charge takes what is due. A second server, or a
+// its invoices, their emails are queued (Pass 52), then the auto-charge takes
+// what is due - bill, email, charge. A second server, or a
 // run still going when the next one fires, finds the lock held and does
 // nothing. The lock is a transaction-level advisory lock on a connection that
 // does no other work, so it is released when the job ends or the process dies.
-export async function runNightlyJob(): Promise<{ billing: BillingRunResult; autoCharge: AutoChargeNightResult } | null> {
+export async function runNightlyJob(): Promise<{ billing: BillingRunResult; invoiceEmail: InvoiceEmailNightResult; autoCharge: AutoChargeNightResult } | null> {
   return db.transaction(async (tx) => {
     const locked = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(${NIGHTLY_JOB_LOCK_KEY}) AS locked`);
     if (!(locked.rows[0] as { locked?: boolean } | undefined)?.locked) {
       return null;
     }
     const billing = await runBillingCycle();
+    const invoiceEmail = await runInvoiceEmailCycle();
     const autoCharge = await runAutoChargeCycle();
-    return { billing, autoCharge };
+    // The charges' own kick is skipped when nothing was charged.
+    if (invoiceEmail.queued > 0 && autoCharge.queued === 0) kickOutboxWorker();
+    return { billing, invoiceEmail, autoCharge };
   });
 }
 
@@ -161,6 +201,7 @@ export function scheduleBillingRun(): void {
           return;
         }
         console.log(`Billing run complete: ${JSON.stringify(result.billing)}`);
+        if (result.invoiceEmail.orgs > 0) console.log(`Nightly invoice email complete: ${JSON.stringify(result.invoiceEmail)}`);
         if (result.autoCharge.orgs > 0) console.log(`Auto-charge run complete: ${JSON.stringify(result.autoCharge)}`);
       })
       .catch((err) => console.error("Nightly job failed:", err));

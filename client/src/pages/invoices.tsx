@@ -24,6 +24,7 @@ import { InvoiceStatusBadge, InvoiceStatusIcon, isInvoiceOverdue } from "@/compo
 import { BatchInvoiceDialog } from "@/components/batch-invoice-dialog";
 import { BatchChargeDialog } from "@/components/batch-charge-dialog";
 import { AutoChargeStatusLine } from "@/components/auto-charge-run-log";
+import { UnsentInvoicesDialog, useUnsentInvoiceCount } from "@/components/unsent-invoices-dialog";
 import { DraftInvoiceForVisitDialog } from "@/components/draft-invoice-for-visit-dialog";
 import {
   Search,
@@ -35,6 +36,7 @@ import {
   AlertCircle,
   ReceiptText,
   CreditCard,
+  Send,
 } from "lucide-react";
 import type { Customer, Invoice, Location, ServiceRecord, ServiceType } from "@shared/schema";
 
@@ -126,6 +128,12 @@ export default function Invoices() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [chargeOpen, setChargeOpen] = useState(false);
   const [draftOpen, setDraftOpen] = useState(false);
+  // Pass 52 (C6.3d): "Email unsent invoices" - the door for the invoices
+  // nobody sent, the nightly billing run's above all. The button carries the
+  // count of issued, still-owed invoices with no Sent stamp.
+  const canSendInvoice = can(user?.role ?? "", PERMISSIONS.SEND_INVOICE);
+  const [unsentOpen, setUnsentOpen] = useState(false);
+  const { data: unsentCount } = useUnsentInvoiceCount(canSendInvoice);
   const searchString = useSearch();
   const [, navigate] = useLocation();
   const openInvoiceId = useMemo(() => new URLSearchParams(searchString).get("invoiceId"), [searchString]);
@@ -163,8 +171,13 @@ export default function Invoices() {
   // Pass 42 (C6.2b; B19): "Charge cards on file" - the confirmation prompt for
   // every open invoice with auto-charge on, which is how the nightly billing
   // run's invoices (issued with no confirmation moment) get charged.
-  const actions = canInvoice || canChargeCard ? (
+  const actions = canInvoice || canChargeCard || canSendInvoice ? (
     <div className="flex items-center gap-2 flex-wrap">
+      {canSendInvoice ? (
+        <Button variant="outline" onClick={() => setUnsentOpen(true)} data-testid="button-email-unsent-invoices">
+          <Send className="h-4 w-4 mr-2" /> Email unsent invoices{unsentCount?.count ? ` (${unsentCount.count})` : ""}
+        </Button>
+      ) : null}
       {canChargeCard ? (
         <Button variant="outline" onClick={() => setChargeOpen(true)} data-testid="button-charge-cards-on-file">
           <CreditCard className="h-4 w-4 mr-2" /> Charge cards on file
@@ -343,6 +356,7 @@ export default function Invoices() {
           draft opens the modal on top, and the batch's result list survives. */}
       <BatchInvoiceDialog open={batchOpen} onOpenChange={setBatchOpen} onOpenInvoice={openInvoice} />
       {canChargeCard ? <BatchChargeDialog open={chargeOpen} onOpenChange={setChargeOpen} onOpenInvoice={openInvoice} /> : null}
+      {canSendInvoice ? <UnsentInvoicesDialog open={unsentOpen} onOpenChange={setUnsentOpen} onOpenInvoice={openInvoice} /> : null}
       <DraftInvoiceForVisitDialog open={draftOpen} onOpenChange={setDraftOpen} onCreated={(invoice) => openInvoice(invoice.id)} />
     </div>
   );

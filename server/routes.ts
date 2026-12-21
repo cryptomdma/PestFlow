@@ -3484,7 +3484,21 @@ export async function registerRoutes(
   // taken, a notice when a refund is made. Readable by anyone; the PATCH is
   // MANAGE_SETTINGS, takes either switch or both, and refuses to turn one on
   // while no email provider is connected (409).
-  const paymentEmailSettingsSchema = z.object({ receipts: z.boolean().optional(), refundNotices: z.boolean().optional(), declineNotices: z.boolean().optional() }).strict();
+  // Pass 52 (C6.3d): a fourth switch, `nightlyInvoices` - the 02:00 job emails
+  // the billing run's invoices - with its floor date (a real YYYY-MM-DD day).
+  const paymentEmailSettingsSchema = z
+    .object({
+      receipts: z.boolean().optional(),
+      refundNotices: z.boolean().optional(),
+      declineNotices: z.boolean().optional(),
+      nightlyInvoices: z.boolean().optional(),
+      nightlyInvoicesStartDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Enter the date as YYYY-MM-DD")
+        .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value, "Enter a real date")
+        .optional(),
+    })
+    .strict();
 
   app.get("/api/settings/payment-emails", async (req, res) => {
     res.json(await req.storage.getPaymentEmailSettings());
@@ -3899,6 +3913,35 @@ export async function registerRoutes(
     const data = await req.storage.getBatchEmailProgress(req.params.batchKey);
     if (!data) return res.status(404).json({ message: "Batch email not found" });
     res.json(data);
+  });
+
+  // Pass 52 (PLAN_ROADMAP_V2.md C6.3d): "Email unsent invoices" on the
+  // Invoices screen, all SEND_INVOICE. The list is every issued invoice that
+  // is still owed and has no Sent stamp, with its address or the lack of one;
+  // the count is the number on the button. The POST emails the ones named -
+  // the batch above with each invoice looked at again under a lock, so one
+  // that was sent, paid or queued in the meantime is skipped by name; its
+  // progress is GET /api/invoices/batch-email/:batchKey. Stamping without an
+  // email is /api/invoices/batch-send. Registered before /api/invoices/:id.
+  app.get("/api/invoices/unsent/count", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    res.json(await req.storage.countUnsentInvoices());
+  });
+
+  app.get("/api/invoices/unsent", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    res.json(await req.storage.listUnsentInvoices());
+  });
+
+  app.post("/api/invoices/unsent/email", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
+    try {
+      const validated = batchEmailSchema.parse(req.body ?? {});
+      const data = await req.storage.enqueueBatchEmail({ ...validated, onlyUnsent: true }, getAuditActor(req));
+      if (data.queued > 0) kickOutboxWorker();
+      res.json(data);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
   });
 
   app.get("/api/invoices/:id/email-options", requirePermission(PERMISSIONS.SEND_INVOICE), async (req, res) => {
