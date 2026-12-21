@@ -69,7 +69,9 @@ Mechanical reference only — stack, entry points, directories, environment. For
   sent back: the reasons, who may be returned and why not, the two settings, the shapes of the payment modal and of the
   alert, Pass 49; since Pass 51 `auto-charge.ts` also holds the nightly auto-charge - its settings, the retry schedule,
   the hold reasons, the run log's shapes - and `payment-methods.ts` the card's authorization for automatic charges;
-  since Pass 52 `email.ts` also holds the unsent-invoice list's shapes and the nightly send's two setting keys)
+  since Pass 52 `email.ts` also holds the unsent-invoice list's shapes and the nightly send's two setting keys; since
+  Pass 53 the kinds of payment a receipt tick exists for, their setting keys and defaults, and the refund notice's
+  recipient choice with its resolver)
 - `script/` — build/util scripts
 
 ## Migration convention

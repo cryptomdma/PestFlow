@@ -444,6 +444,32 @@ WHERE m.idempotency_key LIKE 'nightly-invoice:%' ORDER BY m.created_at DESC` eve
 value FROM app_settings WHERE key LIKE 'email_nightly%'` the switch and its floor date. Messages leave about 0.6 seconds
 apart, so a few hundred take a few minutes.
 
+### Which payments send a receipt, and who a refund notice goes to - Pass 53 (C6.3g)
+
+**Restart `npm run dev:full` after the merge.** There is no migration: the restart prints nothing new and sends nothing.
+Until something is changed in Settings, receipts and refund notices behave exactly as before (both switches are off on
+the dev database, so nothing is automatic at all).
+
+**What to check by hand** (none of it has been rendered in a browser; keep the test redirect on):
+- **Settings → Email → Automatic emails.** Turn on "Email a receipt when a payment is taken": seven ticks appear under
+  it - a card on file charged by the office, the nightly auto-charge, a pay link payment, Process card, cash / check /
+  other recorded against an invoice, collected at a visit, put straight on the account. All are ticked but the last.
+  Each tick saves at once and shows under "Recent settings changes" (Settings) with its before and after.
+- Untick "collected at a visit", record a cash payment from a ticket's collect dialog: no receipt line on the ledger;
+  **Receipt** on that payment's row still sends one. Tick it again.
+- Tick "put straight on the account" and record a payment with no invoice from the location's Invoices tab: a receipt
+  goes to the Bill To address.
+- Turn on "Email a notice when a refund is made": a select appears - "For a pay link payment whose payer typed an
+  address, send it to": the Bill To address / the address the payer typed on the pay page / both, in one message.
+- Choose "the address the payer typed", open a pay link (Send on an invoice, or Pay link): under "Email me a receipt
+  (optional)" the page now says "If this payment is refunded, the refund notice may also be sent to this address." Pay
+  with an address typed, refund part of it from the payment modal: the notice's line on the ledger reads
+  "... emailed to <that address> (address typed on the pay page)". With "both" the line lists two addresses.
+- **Send notice** on a refund's line still opens with the Bill To address.
+
+A typed address exists only for a pay link payment made while an email provider was connected (the field is offered
+only then). Every other refund's notice goes to the Bill To address whatever the select says.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

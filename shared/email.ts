@@ -108,10 +108,86 @@ export interface PaymentEmailSettings {
   nightlyInvoices: boolean;
   /** Only invoices issued on or after this UTC day are emailed by the night (YYYY-MM-DD); set to today when the switch is turned on. Null until then. */
   nightlyInvoicesStartDate: string | null;
+  /** Pass 53 (C6.3g): which kinds of payment send the automatic receipt while `receipts` is on. */
+  receiptKinds: Record<ReceiptPaymentKind, boolean>;
+  /** Pass 53 (C6.3g): who a refund's automatic notice goes to when the payer typed an address on the pay page. */
+  refundNoticeRecipient: RefundNoticeRecipient;
 }
 
-/** PATCH /api/settings/payment-emails - any of the switches, and the floor date of the nightly send. */
-export type PaymentEmailSettingsPatch = Partial<Omit<PaymentEmailSettings, "nightlyInvoicesStartDate">> & { nightlyInvoicesStartDate?: string };
+/** PATCH /api/settings/payment-emails - any of the switches, the floor date of the nightly send and, since Pass 53, any of the receipt ticks and the refund notice's recipient. */
+export type PaymentEmailSettingsPatch = Partial<Omit<PaymentEmailSettings, "nightlyInvoicesStartDate" | "receiptKinds">> & {
+  nightlyInvoicesStartDate?: string;
+  receiptKinds?: Partial<Record<ReceiptPaymentKind, boolean>>;
+};
+
+// ---------------------------------------------------------------------------
+// Pass 53 (PLAN_ROADMAP_V2.md C6.3g; FB-029, FB-030): which payments send the
+// automatic receipt, and who a refund's automatic notice goes to.
+//
+// A payment is of ONE kind, by how the money came; each kind has a tick under
+// the receipts switch. The defaults are Pass 48's fixed rule, so an
+// organization that never opens the list behaves as before: no row = the
+// default. The switch still decides whether anything is automatic at all, and
+// a receipt the payer asked for on the pay page is sent whatever either says.
+// ---------------------------------------------------------------------------
+
+export const RECEIPT_PAYMENT_KINDS = ["CARD_ON_FILE", "AUTO_CHARGE", "PAY_LINK", "PROCESS_CARD", "OFFICE_INVOICE", "VISIT", "ON_ACCOUNT"] as const;
+export type ReceiptPaymentKind = (typeof RECEIPT_PAYMENT_KINDS)[number];
+
+/** Each kind's app_settings key ("on" | "off"; no row = `defaultOn`) and how Settings -> Email names it. A bank debit follows the kind of the way it came (decision 1i). */
+export const RECEIPT_KIND_SETTINGS: Record<ReceiptPaymentKind, { key: string; defaultOn: boolean; label: string }> = {
+  CARD_ON_FILE: { key: "email_receipt_card_on_file", defaultOn: true, label: "A card on file charged by the office" },
+  AUTO_CHARGE: { key: "email_receipt_auto_charge", defaultOn: true, label: "The nightly auto-charge" },
+  PAY_LINK: { key: "email_receipt_pay_link", defaultOn: true, label: "A pay link payment" },
+  PROCESS_CARD: { key: "email_receipt_process_card", defaultOn: true, label: "Process card (keyed in at the office)" },
+  OFFICE_INVOICE: { key: "email_receipt_office_invoice", defaultOn: true, label: "Cash, check or other recorded against an invoice" },
+  VISIT: { key: "email_receipt_visit", defaultOn: true, label: "Cash, check or other collected at a visit" },
+  ON_ACCOUNT: { key: "email_receipt_on_account", defaultOn: false, label: "Cash, check or other put straight on the account" },
+};
+
+export function normalizeReceiptKindSetting(kind: ReceiptPaymentKind, value: string | null | undefined): boolean {
+  return value === "on" ? true : value === "off" ? false : RECEIPT_KIND_SETTINGS[kind].defaultOn;
+}
+
+/** Who a refund's automatic notice goes to when the payer typed an address on the pay page (app_settings `email_refund_notice_recipient`; no row = bill_to). */
+export const REFUND_NOTICE_RECIPIENTS = ["bill_to", "typed", "both"] as const;
+export type RefundNoticeRecipient = (typeof REFUND_NOTICE_RECIPIENTS)[number];
+export const REFUND_NOTICE_RECIPIENT_SETTING_KEY = "email_refund_notice_recipient";
+
+export const REFUND_NOTICE_RECIPIENT_LABELS: Record<RefundNoticeRecipient, string> = {
+  bill_to: "The Bill To address",
+  typed: "The address the payer typed on the pay page",
+  both: "Both, in one message",
+};
+
+export function normalizeRefundNoticeRecipient(value: string | null | undefined): RefundNoticeRecipient {
+  return (REFUND_NOTICE_RECIPIENTS as readonly string[]).includes(value ?? "") ? (value as RefundNoticeRecipient) : "bill_to";
+}
+
+/**
+ * The addresses of a refund's automatic notice - one message, whatever the
+ * choice. `typed` falls back to the Bill To address when nothing was typed;
+ * `both` lists the Bill To address first and never the same address twice
+ * (compared without case). Empty = nobody to write to.
+ */
+export function resolveRefundNoticeAddresses(mode: RefundNoticeRecipient, billTo: string | null, typed: string | null): string[] {
+  const out: string[] = [];
+  const add = (address: string | null) => {
+    if (address && !out.some((have) => have.toLowerCase() === address.toLowerCase())) out.push(address);
+  };
+  if (mode === "typed") {
+    add(typed ?? billTo);
+  } else {
+    add(billTo);
+    if (mode === "both") add(typed);
+  }
+  return out;
+}
+
+/** "a@x.com, b@y.com (address typed on the pay page)" - a message's recipients as a list prints them (decision 5a). */
+export function describeEmailRecipients(message: { to: string[]; payPageAddress?: string | null }): string {
+  return message.to.map((address) => (message.payPageAddress && address === message.payPageAddress ? `${address} (address typed on the pay page)` : address)).join(", ");
+}
 
 // ---------------------------------------------------------------------------
 // Pass 52 (C6.3d): "Email unsent invoices" - every issued invoice that still
@@ -344,6 +420,8 @@ export interface EmailMessageInfo {
   /** Set when the test redirect was on: where the message really went. */
   redirectedTo: string | null;
   sentByLabel: string | null;
+  /** Pass 53 (C6.3g): on a REFUND_NOTICE, the recipient that is the address the payer typed on the pay page for this payment's receipt; null otherwise. */
+  payPageAddress: string | null;
   createdAt: string | Date;
   sentAt: string | Date | null;
   statusAt: string | Date | null;

@@ -48,6 +48,12 @@ import {
   type EmailProviderAccountSummary,
   type PaymentEmailSettings,
   type PaymentEmailSettingsPatch,
+  type ReceiptPaymentKind,
+  type RefundNoticeRecipient,
+  RECEIPT_KIND_SETTINGS,
+  RECEIPT_PAYMENT_KINDS,
+  REFUND_NOTICE_RECIPIENTS,
+  REFUND_NOTICE_RECIPIENT_LABELS,
 } from "@shared/email";
 import { Mail } from "lucide-react";
 
@@ -262,7 +268,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
         <div className="space-y-2" data-testid="block-automatic-emails">
           <p className="text-sm font-medium">Automatic emails</p>
           {([
-            { field: "receipts", label: "Email a receipt when a payment is taken", help: "For a payment recorded against an invoice, collected at a visit, or made by card. Money put straight on the account does not send one - use Receipt on the payment's row." },
+            { field: "receipts", label: "Email a receipt when a payment is taken", help: "For the kinds of payment ticked below. Receipt on a payment's row sends one by hand at any time." },
             { field: "refundNotices", label: "Email a notice when a refund is made", help: "For a refund made here, recorded here, or made in the payment provider's dashboard." },
             { field: "declineNotices", label: "Email a notice when an automatic charge is declined", help: "Only for the nightly auto-charge (Settings -> Payments), never for a charge the office makes. It names the invoice, the amount and the card, says whether the card will be tried again and when, and carries a pay link. The bank's reason is left out." },
           ] as const).map(({ field, label, help }) => {
@@ -280,6 +286,49 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
                   <Label htmlFor={`automatic-email-${field}`} className="font-normal">{label}</Label>
                 </div>
                 <p className="text-xs text-muted-foreground">{help}</p>
+                {/* Pass 53 (C6.3g, FB-029): which payments send the receipt - shown only while the switch is on; each tick saves at once. */}
+                {field === "receipts" && on && automatic ? (
+                  <div className="grid gap-x-4 gap-y-1 pt-1 sm:grid-cols-2" data-testid="block-receipt-kinds">
+                    {RECEIPT_PAYMENT_KINDS.map((kind) => (
+                      <div key={kind} className="flex items-center gap-2">
+                        <Checkbox
+                          id={`receipt-kind-${kind}`}
+                          checked={automatic.receiptKinds?.[kind] ?? RECEIPT_KIND_SETTINGS[kind].defaultOn}
+                          onCheckedChange={(checked) => saveAutomatic.mutate({ receiptKinds: { [kind]: checked === true } as Partial<Record<ReceiptPaymentKind, boolean>> })}
+                          disabled={!canManageSettings || saveAutomatic.isPending}
+                          data-testid={`checkbox-receipt-kind-${kind}`}
+                        />
+                        <Label htmlFor={`receipt-kind-${kind}`} className="text-xs font-normal">{RECEIPT_KIND_SETTINGS[kind].label}</Label>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {/* Pass 53 (C6.3g, FB-030): who the notice goes to when the payer typed an address on the pay page. */}
+                {field === "refundNotices" && on && automatic ? (
+                  <div className="space-y-1 pt-1" data-testid="block-refund-notice-recipient">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Label htmlFor="refund-notice-recipient" className="text-xs font-normal text-muted-foreground">For a pay link payment whose payer typed an address, send it to</Label>
+                      <Select
+                        value={automatic.refundNoticeRecipient ?? "bill_to"}
+                        onValueChange={(value) => saveAutomatic.mutate({ refundNoticeRecipient: value as RefundNoticeRecipient })}
+                        disabled={!canManageSettings || saveAutomatic.isPending}
+                      >
+                        <SelectTrigger id="refund-notice-recipient" className="h-8 w-80" data-testid="select-refund-notice-recipient"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {REFUND_NOTICE_RECIPIENTS.map((value) => (
+                            <SelectItem key={value} value={value}>{REFUND_NOTICE_RECIPIENT_LABELS[value]}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {automatic.refundNoticeRecipient && automatic.refundNoticeRecipient !== "bill_to" ? (
+                      <p className="text-xs text-muted-foreground" data-testid="text-refund-notice-recipient-help">
+                        The pay page then says the address may be used for a refund notice. When nothing was typed the notice goes to the Bill To address.
+                        {automatic.refundNoticeRecipient === "both" ? " With both, each recipient sees the other's address." : ""}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -315,7 +364,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
           </div>
           <p className="text-xs text-muted-foreground">
             {configured
-              ? "Each goes once, to the Bill To address, and nothing is sent for payments already taken. If your payment provider also emails customers about payments and refunds, turn that off in its dashboard or a card customer gets two."
+              ? "Each goes once, to the Bill To address unless set otherwise above, and nothing is sent for payments already taken. If your payment provider also emails customers about payments and refunds, turn that off in its dashboard or a card customer gets two."
               : "Connect an email provider to turn these on."}
           </p>
         </div>

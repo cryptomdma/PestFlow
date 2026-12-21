@@ -467,6 +467,10 @@ function PayForm({
             className="bg-white text-slate-900"
             data-testid="input-pay-receipt-email"
           />
+          {/* Pass 53 (C6.3g, decision 3d): only while the organization may send a refund's notice here. */}
+          {view.receiptEmailUsedForRefund ? (
+            <p className="text-xs text-slate-600" data-testid="text-pay-receipt-email-refund">If this payment is refunded, the refund notice may also be sent to this address.</p>
+          ) : null}
         </div>
       ) : null}
       <Button

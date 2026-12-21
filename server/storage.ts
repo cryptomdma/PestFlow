@@ -484,6 +484,13 @@ import {
   EMAIL_SEND_EVENT_TYPE,
   FAKE_EMAIL_PROVIDER,
   PAYMENT_EMAIL_SETTING_KEYS,
+  RECEIPT_PAYMENT_KINDS,
+  RECEIPT_KIND_SETTINGS,
+  REFUND_NOTICE_RECIPIENT_SETTING_KEY,
+  normalizeReceiptKindSetting,
+  normalizeRefundNoticeRecipient,
+  resolveRefundNoticeAddresses,
+  type ReceiptPaymentKind,
   batchEmailItemState,
   buildChargeDeclineNoticeEmail,
   chargeDeclineNoticeSubject,
@@ -14608,13 +14615,13 @@ export class DatabaseStorage implements IStorage {
         after: payment,
       });
 
+      // Pass 53 (C6.3g): the kind decides whether a receipt goes out by
+      // itself. Money collected at a visit is VISIT whether or not it is
+      // applied here; money put straight on the account is ON_ACCOUNT, whose
+      // tick is off unless the organization turns it on (Pass 48's 1d).
+      const receiptKind: ReceiptPaymentKind = payment.appointmentId ? "VISIT" : input.applyToInvoiceId ? "OFFICE_INVOICE" : "ON_ACCOUNT";
       if (!input.applyToInvoiceId) {
-        // Pass 48: money taken at a visit is a payment for service, so its
-        // receipt may go out by itself; money put straight on the account
-        // never sends one (decision 1d) - the office sends it when asked.
-        if (payment.appointmentId) {
-          await this.queueAutomaticPaymentEmailTx(tx, { payment });
-        }
+        await this.queueAutomaticPaymentEmailTx(tx, { payment, kind: receiptKind });
         return { payment, application: null, invoice: null };
       }
 
@@ -14623,7 +14630,7 @@ export class DatabaseStorage implements IStorage {
         throw new Error("Invoice not found");
       }
       const applied = await this.applyPaymentTx(tx, payment, invoice, null, input.actor ?? null);
-      await this.queueAutomaticPaymentEmailTx(tx, { payment });
+      await this.queueAutomaticPaymentEmailTx(tx, { payment, kind: receiptKind });
       return { payment, application: applied.application, invoice: applied.invoice };
     });
   }
@@ -15724,7 +15731,17 @@ export class DatabaseStorage implements IStorage {
         }
       }
     }
-    await this.queueAutomaticPaymentEmailTx(tx, { payment: captured, receiptTo });
+    // Pass 53 (C6.3g): every provider payment that settles comes through here
+    // - the office's charge of a card on file, the night's, and a pay-link or
+    // Process card bank debit settling later. The charge row says which.
+    const receiptKind: ReceiptPaymentKind = charge?.autoChargeRunId
+      ? "AUTO_CHARGE"
+      : charge?.idempotencyKey.startsWith("paylink:")
+        ? "PAY_LINK"
+        : charge?.idempotencyKey.startsWith("process:")
+          ? "PROCESS_CARD"
+          : "CARD_ON_FILE";
+    await this.queueAutomaticPaymentEmailTx(tx, { payment: captured, kind: receiptKind, receiptTo });
     return true;
   }
 
@@ -16431,7 +16448,7 @@ export class DatabaseStorage implements IStorage {
       after: payment,
     });
     if (ledger.status === "CAPTURED") {
-      await this.queueAutomaticPaymentEmailTx(tx, { payment });
+      await this.queueAutomaticPaymentEmailTx(tx, { payment, kind: "PROCESS_CARD" });
     }
     return { paymentId: payment.id, repeated: false };
   }
@@ -16700,6 +16717,7 @@ export class DatabaseStorage implements IStorage {
             }
           : null,
       receiptEmailOffered: state === "payable" && !!(await this.readActiveEmailProviderAccountTx(db)),
+      receiptEmailUsedForRefund: normalizeRefundNoticeRecipient(await this.readSettingValueTx(db, REFUND_NOTICE_RECIPIENT_SETTING_KEY)) !== "bill_to",
       expiresAt: link.expiresAt,
     };
   }
@@ -16862,7 +16880,7 @@ export class DatabaseStorage implements IStorage {
       }
     }
     if (ledger.status === "CAPTURED") {
-      await this.queueAutomaticPaymentEmailTx(tx, { payment, receiptTo: intent.metadata[PAY_LINK_RECEIPT_EMAIL_KEY] ?? null });
+      await this.queueAutomaticPaymentEmailTx(tx, { payment, kind: "PAY_LINK", receiptTo: intent.metadata[PAY_LINK_RECEIPT_EMAIL_KEY] ?? null });
     }
     return { paymentId: payment.id, repeated: false };
   }
@@ -17977,6 +17995,7 @@ export class DatabaseStorage implements IStorage {
       payLinkIncluded: row.payLinkIncluded,
       redirectedTo: row.redirectedTo,
       sentByLabel: row.sentByLabel,
+      payPageAddress: null,
       createdAt: row.createdAt,
       sentAt: row.sentAt,
       statusAt: row.statusAt,
@@ -17992,6 +18011,16 @@ export class DatabaseStorage implements IStorage {
 
   /** Pass 50: the kept invoice copies a returned payment's notice carried, for the ones that left. */
   private async fillEmailMessageCopies(infos: EmailMessageInfo[]): Promise<EmailMessageInfo[]> {
+    // Pass 53 (C6.3g, decision 5a): both lists come through here, so this is
+    // also where a refund notice's typed address is marked.
+    const refundNotices = infos.filter((info) => info.kind === "REFUND_NOTICE" && info.paymentId && info.to.length);
+    if (refundNotices.length) {
+      const typed = await this.payPageReceiptAddressesTx(db, Array.from(new Set(refundNotices.map((info) => info.paymentId!))));
+      for (const info of refundNotices) {
+        const address = typed.get(info.paymentId!);
+        info.payPageAddress = address ? info.to.find((to) => to.toLowerCase() === address.toLowerCase()) ?? null : null;
+      }
+    }
     const ids = infos.filter((info) => info.kind === "PAYMENT_RETURN_NOTICE" && emailMessageLeft(info.status)).map((info) => info.id);
     if (!ids.length) return infos;
     const rows = await db
@@ -18758,9 +18787,10 @@ export class DatabaseStorage implements IStorage {
   // The same row, job and port again; words only (decision 4a). One is sent
   // by hand from the payment's row (SEND_INVOICE), or by itself when the
   // org's switch is on - queueAutomaticPaymentEmailTx, called where money is
-  // TAKEN (recordPayment against an invoice or at a visit, and the three
-  // card writers) and where a refund completes. An office confirmation sends
-  // nothing: the receipt belongs to the moment of payment (owner, 2026-12-16).
+  // TAKEN (recordPayment and the three card writers; since Pass 53 each names
+  // the payment's kind and the org's tick for that kind decides) and where a
+  // refund completes. An office confirmation sends nothing: the receipt
+  // belongs to the moment of payment (owner, 2026-12-16).
   // ---------------------------------------------------------------------------
 
   async getPaymentEmailSettings(): Promise<PaymentEmailSettings> {
@@ -18768,7 +18798,18 @@ export class DatabaseStorage implements IStorage {
   }
 
   private async readPaymentEmailSettingsTx(reader: DbReader): Promise<PaymentEmailSettings> {
+    // Pass 53 (C6.3g): the receipt ticks and the refund notice's recipient, in one read. No row = the default.
+    const pass53Keys = [...RECEIPT_PAYMENT_KINDS.map((kind) => RECEIPT_KIND_SETTINGS[kind].key), REFUND_NOTICE_RECIPIENT_SETTING_KEY];
+    const stored = new Map(
+      (await reader.select({ key: appSettings.key, value: appSettings.value }).from(appSettings).where(and(eq(appSettings.orgId, this.orgId), inArray(appSettings.key, pass53Keys)))).map(
+        (row) => [row.key, row.value] as const,
+      ),
+    );
+    const receiptKinds = {} as Record<ReceiptPaymentKind, boolean>;
+    for (const kind of RECEIPT_PAYMENT_KINDS) receiptKinds[kind] = normalizeReceiptKindSetting(kind, stored.get(RECEIPT_KIND_SETTINGS[kind].key));
     return {
+      receiptKinds,
+      refundNoticeRecipient: normalizeRefundNoticeRecipient(stored.get(REFUND_NOTICE_RECIPIENT_SETTING_KEY)),
       receipts: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.receipts)),
       refundNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.refundNotices)),
       declineNotices: normalizePaymentEmailSetting(await this.readSettingValueTx(reader, PAYMENT_EMAIL_SETTING_KEYS.declineNotices)),
@@ -18798,6 +18839,19 @@ export class DatabaseStorage implements IStorage {
       if (patch.nightlyInvoices !== undefined) {
         await this.upsertSettingTx(tx, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.enabled, patch.nightlyInvoices ? "on" : "off", actor);
       }
+      // Pass 53 (C6.3g): a tick and the refund notice's recipient need no
+      // provider (they send nothing by themselves) and write a row - and its
+      // audit row - only when the value really changes, so a default that was
+      // never touched stays "no row".
+      for (const kind of RECEIPT_PAYMENT_KINDS) {
+        const value = patch.receiptKinds?.[kind];
+        if (value !== undefined && value !== before.receiptKinds[kind]) {
+          await this.upsertSettingTx(tx, RECEIPT_KIND_SETTINGS[kind].key, value ? "on" : "off", actor);
+        }
+      }
+      if (patch.refundNoticeRecipient !== undefined && patch.refundNoticeRecipient !== before.refundNoticeRecipient) {
+        await this.upsertSettingTx(tx, REFUND_NOTICE_RECIPIENT_SETTING_KEY, patch.refundNoticeRecipient, actor);
+      }
       const turnedOn = patch.nightlyInvoices === true && !before.nightlyInvoices;
       const startDate = patch.nightlyInvoicesStartDate ?? (turnedOn ? utcDayKey(new Date()) : undefined);
       if (startDate !== undefined && startDate !== before.nightlyInvoicesStartDate) {
@@ -18819,18 +18873,39 @@ export class DatabaseStorage implements IStorage {
   // the payer asked for on the pay page (`receiptTo`), which is sent either
   // way, to that address only. With nobody to write to, the row is FAILED
   // from the start so the office sees it (decision 11b).
-  private async queueAutomaticPaymentEmailTx(tx: DbTransaction, source: { payment: Payment; refund?: PaymentRefund | null; receiptTo?: string | null }): Promise<void> {
+  //
+  // Pass 53 (C6.3g): a receipt's caller names the payment's KIND and the
+  // organization's tick for it decides (the defaults are Pass 48's rule); a
+  // refund's notice goes to the Bill To address, to the address the payer
+  // typed on the pay page, or to both in ONE message - the organization's
+  // choice, Bill To unless changed.
+  private async queueAutomaticPaymentEmailTx(
+    tx: DbTransaction,
+    source: { payment: Payment; kind: ReceiptPaymentKind; receiptTo?: string | null; refund?: undefined } | { payment: Payment; refund: PaymentRefund },
+  ): Promise<void> {
     const { payment } = source;
     const refund = source.refund ?? null;
     try {
       await tx.transaction(async (savepoint) => {
         if (!(await this.readActiveEmailProviderAccountTx(savepoint))) return;
-        const receiptTo = normalizeEmailAddress(source.receiptTo);
-        if (!receiptTo) {
+        const receiptTo = source.refund ? null : normalizeEmailAddress(source.receiptTo);
+        let addresses: string[];
+        if (receiptTo) {
+          addresses = [receiptTo];
+        } else {
           const settings = await this.readPaymentEmailSettingsTx(savepoint);
-          if (!(refund ? settings.refundNotices : settings.receipts)) return;
+          const billTo = async () => (await this.resolveInvoiceEmailRecipientTx(savepoint, payment)).address;
+          if (source.refund) {
+            if (!settings.refundNotices) return;
+            const typed = settings.refundNoticeRecipient === "bill_to" ? null : (await this.payPageReceiptAddressesTx(savepoint, [payment.id])).get(payment.id) ?? null;
+            addresses = resolveRefundNoticeAddresses(settings.refundNoticeRecipient, await billTo(), typed);
+          } else {
+            if (!settings.receipts || !settings.receiptKinds[source.kind]) return;
+            const address = await billTo();
+            addresses = address ? [address] : [];
+          }
         }
-        const address = receiptTo ?? (await this.resolveInvoiceEmailRecipientTx(savepoint, payment)).address;
+        const address = addresses[0] ?? null;
         const orgName = await this.orgNameTx(savepoint);
         const signer = receiptTo ? PAY_LINK_AUDIT_ACTOR : SYSTEM_AUDIT_ACTOR;
         const [row] = await savepoint
@@ -18842,7 +18917,7 @@ export class DatabaseStorage implements IStorage {
             paymentRefundId: refund?.id ?? null,
             customerId: payment.customerId,
             locationId: payment.locationId,
-            toAddresses: address ? [address] : [],
+            toAddresses: addresses,
             subject: refund ? refundNoticeEmailSubject(orgName, refund.amountCents) : paymentReceiptEmailSubject(orgName, payment.amountCents),
             includePayLink: false,
             status: address ? "QUEUED" : "FAILED",
@@ -18873,6 +18948,30 @@ export class DatabaseStorage implements IStorage {
     } catch (error) {
       console.error(`[payment-email] the ${refund ? "refund notice" : "receipt"} for payment ${payment.id} was not queued: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * Pass 53 (C6.3g, decision 3f): the address each payment's payer typed on
+   * the pay page - read from the receipt it was typed for (the payment's own
+   * automatic receipt, signed by the pay link), never stored anywhere else.
+   */
+  private async payPageReceiptAddressesTx(reader: DbReader, paymentIds: string[]): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    if (!paymentIds.length) return found;
+    const rows = await reader
+      .select({ paymentId: emailMessages.paymentId, to: emailMessages.toAddresses })
+      .from(emailMessages)
+      .where(and(
+        eq(emailMessages.orgId, this.orgId),
+        eq(emailMessages.kind, "PAYMENT_RECEIPT"),
+        eq(emailMessages.sentByLabel, PAY_LINK_COLLECTOR_LABEL),
+        inArray(emailMessages.idempotencyKey, paymentIds.map((id) => this.automaticPaymentEmailKey(id, null))),
+      ));
+    for (const row of rows) {
+      const address = normalizeEmailAddress(row.to?.[0]);
+      if (row.paymentId && address) found.set(row.paymentId, address);
+    }
+    return found;
   }
 
   async getPaymentEmailMessagesByLocation(locationId: string): Promise<EmailMessageInfo[]> {
@@ -19279,11 +19378,14 @@ export class DatabaseStorage implements IStorage {
       };
     }
     if (row.kind === "REFUND_NOTICE" && row.paymentId) {
+      // Pass 53 (C6.3g, decision 5a): History says which recipient is the address typed on the pay page.
+      const typed = (row.toAddresses ?? []).length ? (await this.payPageReceiptAddressesTx(reader, [row.paymentId])).get(row.paymentId) : undefined;
+      const typedRecipient = typed ? (row.toAddresses ?? []).find((to) => to.toLowerCase() === typed.toLowerCase()) : undefined;
       return {
         entityType: "payment",
         entityId: row.paymentId,
         actions: { emailed: "refund_notice_emailed", failed: "refund_notice_email_failed", bounced: "refund_notice_email_bounced", complained: "refund_notice_email_complained" },
-        about: {},
+        about: typedRecipient ? { addressTypedOnPayPage: typedRecipient } : {},
       };
     }
     if (row.kind === "PAYMENT_RETURN_NOTICE" && row.paymentId) {

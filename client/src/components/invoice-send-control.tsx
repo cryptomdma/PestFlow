@@ -13,6 +13,7 @@ import {
   EMAIL_MAX_RECIPIENTS,
   EMAIL_NOTE_MAX,
   describeEmailMessageStatus,
+  describeEmailRecipients,
   emailMessageHasProblem,
   parseEmailAddressList,
   type EmailMessageCopy,
@@ -53,7 +54,7 @@ export function EmailMessageLine({ message, showInvoice = false }: { message: Em
         <span className="min-w-0 break-all">
           {/* Pass 47: the org-wide list names what each message carried - an invoice's number, a statement, a service report. */}
           {showInvoice && (message.aboutLabel ?? message.invoiceNumber) ? <span className="font-medium">{message.aboutLabel ?? message.invoiceNumber} · </span> : null}
-          To {message.to.join(", ") || "nobody"}
+          To {describeEmailRecipients(message) || "nobody"}
           {message.cc.length ? <span className="text-muted-foreground"> · CC {message.cc.join(", ")}</span> : null}
         </span>
         <span className={problem ? "shrink-0 font-medium text-destructive" : "shrink-0 font-medium"} data-testid={`text-email-message-status-${message.id}`}>
