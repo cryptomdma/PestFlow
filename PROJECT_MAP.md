@@ -33,9 +33,11 @@ Mechanical reference only — stack, entry points, directories, environment. For
   `storage.ts` (the single `IStorage`/`DatabaseStorage` repository — all org-scoped queries live here),
   `db.ts` (connection pool), `*-bootstrap.ts` (idempotent schema/seed scripts, one per feature area,
   run on every boot), `jobs/` (background work started in `server/index.ts`: `billing-run.ts`, the nightly
-  billing run and, since Pass 51, the nightly auto-charge after it under one database lock (`runNightlyJob`), and since
+  billing run and, since Pass 51, the nightly auto-charge after it under one database lock (`runNightlyJob`) - since Pass 52
+  with the run's invoices queued for email in between (`runInvoiceEmailCycle`: bill, email, charge) -, and since
   Pass 42 `outbox-worker.ts`, the in-process poller that drains `outbox_events` - today
-  the batch card charge's `charge_invoice` jobs and, since Pass 46, each email message's `send_message` job), `documents/`
+  the batch card charge's `charge_invoice` jobs and, since Pass 46, each email message's `send_message` job, which since
+  Pass 52 leave 0.6 seconds apart), `documents/`
   (PDF/HTML rendering), `integrations/` (the vendor ports - PLAN_BILLING_V1.md §0.4: `payments/types.ts` the
   port the domain imports, `payments/index.ts` the factory, `payments/providers/stripe.ts` the ONLY file that
   imports the `stripe` SDK, `payments/providers/fake.ts` the smoke test's double, `payments/credentials.ts` the
@@ -66,7 +68,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   and the invoice email's fixed template (`buildInvoiceEmail`), Pass 46 -, `returned-payments.ts` - a check the bank
   sent back: the reasons, who may be returned and why not, the two settings, the shapes of the payment modal and of the
   alert, Pass 49; since Pass 51 `auto-charge.ts` also holds the nightly auto-charge - its settings, the retry schedule,
-  the hold reasons, the run log's shapes - and `payment-methods.ts` the card's authorization for automatic charges)
+  the hold reasons, the run log's shapes - and `payment-methods.ts` the card's authorization for automatic charges;
+  since Pass 52 `email.ts` also holds the unsent-invoice list's shapes and the nightly send's two setting keys)
 - `script/` — build/util scripts
 
 ## Migration convention

@@ -29,6 +29,8 @@ export const APP_SETTING_KEY_LABELS: Record<string, string> = {
   email_payment_receipts: "Email: automatic payment receipts",
   email_refund_notices: "Email: automatic refund notices",
   email_charge_decline_notices: "Email: decline notices for automatic charges",
+  email_nightly_invoices: "Email: the nightly billing run's invoices",
+  email_nightly_invoices_start_date: "Email: the nightly send starts with invoices issued on",
   auto_charge_nightly: "Payments: charge cards on file automatically each night",
   auto_charge_start_date: "Payments: automatic charges start with invoices issued on",
   auto_charge_max_cents: "Payments: largest automatic charge (cents)",

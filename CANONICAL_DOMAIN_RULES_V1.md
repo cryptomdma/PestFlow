@@ -1771,8 +1771,9 @@ application and a payment recorded in error do not appear. The arithmetic is one
 ### Canonical rule — emailing an invoice (PLAN_ROADMAP_V2.md C6.3; Pass 46)
 
 * An **issued** Invoice can be emailed to the customer (`SEND_INVOICE`): **Send** in the invoice modal's
-  header, "Email all" after a batch, "Generate & Send" at finalization. A DRAFT or a VOID Invoice is never
-  emailed. A statement and a service report are emailed by the rule after this one (Pass 47), a payment's
+  header, "Email all" after a batch, "Generate & Send" at finalization, and - since Pass 52 - "Email unsent
+  invoices" and the nightly send of the billing run's Invoices (the rule after this one). A DRAFT or a VOID Invoice is never
+  emailed. A statement and a service report are emailed by the rule two below (Pass 47), a payment's
   receipt and a refund's notice by the one after that (Pass 48).
 * **Who it goes to** follows the Bill To rule: the resolved BillingProfile's `billingEmail`; else the primary
   Contact of the Location that profile bills - the Invoice's own Location when it has an override profile,
@@ -1780,7 +1781,8 @@ application and a payment recorded in error do not appear. The arithmetic is one
   Location's Contact when the Account pays. One send may be addressed by hand (several addresses, a CC) for that
   message only; the batch uses the default and **skips and lists** an Invoice with no address.
 * **What it carries**: the Invoice's PDF as it stands when the message is sent - a copy of it kept once by checksum (the rule above) - and,
-  when the Invoice can take one, a NEW pay link in the body. The words are a fixed template with an optional
+  when the Invoice can take one, a NEW pay link in the body - unless the nightly auto-charge will take the
+  Invoice, in which case the message says so instead (the rule after this one). The words are a fixed template with an optional
   note from the office above them.
 * **A message is a record** (`email_messages`): what it was about, to whom, by whom, when, and its state -
   `QUEUED`, `SENT` (the vendor accepted it), `DELIVERED`, `BOUNCED`, `COMPLAINED` (marked as spam), `FAILED`
@@ -1798,6 +1800,36 @@ application and a payment recorded in error do not appear. The arithmetic is one
   overridden), on the org's email provider account (Settings → Email). The vendor's key is stored encrypted and
   shown as a fingerprint only. While the account's **test redirect** is set, every message goes to that one
   address instead of its recipients and says so.
+
+### Canonical rule — the invoices nobody sent (PLAN_ROADMAP_V2.md C6.3d; owner 2026-12-20; Pass 52)
+
+* An Invoice is **unsent** while it is issued, still owed and has no Sent stamp. A DRAFT, a VOID Invoice, a no-charge
+  Invoice and a paid one are never "unsent" - a paid one can still be sent from the Invoice itself.
+* **The office's door** is the list of every unsent Invoice ("Email unsent invoices" on the Invoices screen,
+  `SEND_INVOICE`), each marked by where it came from - the billing run, a visit, other. From it the office emails the
+  ones it picks, to each one's Bill To address by the rule above, or stamps them sent without emailing. The billing
+  run's Invoices are offered first (checked); the others had their own door when they were made.
+* **The night's door** is an organization switch (`MANAGE_SETTINGS`), off until turned on, with a **floor date** - only
+  Invoices issued on or after it, the day it is turned on by default. While it is on, the nightly job emails the
+  Invoices **its billing run issued** - never a visit's or a fee's - after the run and before any card is charged:
+  **bill, email, charge**. The switch itself sends nothing, a boot sends nothing, and a missed night is not caught up
+  beyond what is still unsent.
+* **Once.** The night emails an Invoice at most once, ever. A message that never left puts the Invoice back on the
+  office's list, marked with the reason; the night does not try it again. A press never sends twice either: an Invoice
+  with a message queued cannot be picked, and one sent, paid or queued in the meantime is skipped by name.
+* **Nobody is guessed.** An Invoice with no address is not emailed by either door; it stays on the list, by name, until
+  an address is added, it is sent from the Invoice, or it is stamped by hand.
+* **Being emailed is not a condition for being charged.** The nightly auto-charge (below) takes a due Invoice whether
+  or not its email left - the cardholder authorized the charge - and the email is sent first only because it is queued
+  first.
+* **The message says what will happen.** When the nightly auto-charge will take the Invoice - its switch is on, the
+  card that resolves carries the cardholder's authorization, the amount is within the limit and nothing holds it but
+  its due date or a scheduled retry - an Invoice's email (from any door, Send included) says the card will be charged
+  automatically and on which day, and carries **no pay link**. In every other case it carries the pay link as before.
+* The night's messages are signed "System (nightly billing)"; they are ordinary messages (the rule above): the same
+  record, job, Sent stamp, kept copy, retry and test redirect.
+* Email jobs are sent with a short fixed gap between them, so a night or a press of several hundred stays within the
+  vendor's rate limit. A card charge is never slowed by it.
 
 ### Canonical rule — emailing a statement or a service report (PLAN_ROADMAP_V2.md C6.3b; Pass 47)
 
@@ -1818,7 +1850,7 @@ application and a payment recorded in error do not appear. The arithmetic is one
 * **Sending stamps nothing.** Neither document has a sent date; its messages are the record of what was sent,
   to whom and when. A statement message points at its document; a service report message points at the
   **ticket**, because the stored report is retired when the ticket is rewritten (§12).
-* Neither document is sent without a click: no batch, no schedule (C6.3e), nothing at finalization (C6.3d).
+* Neither document is sent without a click: no batch, no schedule (C6.3e), nothing at finalization (C6.3i).
 
 ### Canonical rule — payment receipts and refund notices (PLAN_ROADMAP_V2.md C6.3c; owner 2026-12-16; Pass 48)
 
@@ -1851,7 +1883,8 @@ application and a payment recorded in error do not appear. The arithmetic is one
 * **Off until the organization turns it on** (`MANAGE_SETTINGS`; it needs a connected provider). Turning it on shows
   first what tonight's run would charge and what it would hold, and charges nothing itself. It carries a **floor
   date** - only Invoices issued on or after it, today by default - and an optional **largest automatic charge**.
-* **Each night, after the billing run**, every issued Invoice with something left to pay that carries the standing
+* **Each night, after the billing run** (and, since Pass 52, after that run's Invoices are queued for email when the
+  organization sends them at night - bill, email, charge), every issued Invoice with something left to pay that carries the standing
   instruction is either charged or **held with a reason**. It is charged when: it is due (the first night on or after
   its due date, its issue date when it has none); its card - the agreement's, the profile's, the account default,
   resolved that night - belongs to the connected provider and mode and carries the **cardholder's authorization** (§4);
@@ -2332,7 +2365,11 @@ the switch, the floor date, the largest charge and the notice's switch are `app_
 recorded, replaced or withdrawn is an `update` on the `payment_method` signed by the user (one recorded by Process card
 is in the card's `created` row; its setting is an `app_setting` row); a declined charge's follow-up closed by hand writes
 `auto_charge_alert_resolved` on the payment (Pass 51b); a held invoice and an alert
-closed by the ledger write no audit row (the run log and the Opportunity's activity list have them). The org's email provider account (`email_provider_account`: `created` /
+closed by the ledger write no audit row (the run log and the Opportunity's activity list have them). Since Pass 52 (C6.3d) an
+Invoice the nightly job emailed writes the same `invoice_emailed` / `invoice_email_failed` rows, the first signed "System
+(nightly billing)" with no user; one emailed from "Email unsent invoices" is signed by the user who pressed, one stamped
+from that list writes `invoice_marked_sent`; an Invoice skipped for want of an address writes no row (the list is its
+record); the night's switch and its floor date are `app_setting` rows. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the

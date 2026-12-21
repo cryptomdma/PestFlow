@@ -291,8 +291,15 @@ record on that card; a decline is tried again 3 and 7 days later and, behind a s
 pay link; once the tries are over the office is alerted by a high-priority opportunity that is worked like a returned
 payment's (follow-ups keep it open; payment or "Mark resolved" closes it - Pass 51b, the owner's review of 2026-12-20); a run
 log on the Invoices screen shows each night. A setting, off by default, lets a card saved through Process card carry the
-authorization. The batch the office confirms is unchanged. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
-the technician's hands (C6.3f), emailing the nightly run's invoices (C6.3d), statements in a batch or on a schedule (C6.3e),
+authorization. The batch the office confirms is unchanged. **Landed in Pass 52 (C6.3d, 2026-12-20):** the invoices nobody
+sent - above all the nightly billing run's, issued with nobody at the keyboard - have two doors: **Email unsent invoices** on
+the Invoices screen (every issued, still-owed invoice with no Sent stamp; emailed or stamped from the list, one with no address
+listed by name and never guessed) and, behind an organization switch that is off by default, the nightly job itself, which emails
+the invoices its billing run issued before it charges any card (bill, email, charge), once per invoice. Being emailed is not a
+condition for being charged. An invoice the nightly auto-charge will take says so in its email - the card and the day - and
+carries no pay link. Still to come: which payments send a receipt and who a refund notice goes to (C6.3g), the receipt in
+the technician's hands (C6.3f), the invoice email's wording editable per organization, a copy to the office and the service
+report at finalization (C6.3i), statements in a batch or on a schedule (C6.3e),
 ACH as a designed instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:

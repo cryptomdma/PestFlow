@@ -47,6 +47,7 @@ import {
   type EmailProviderAccountInput,
   type EmailProviderAccountSummary,
   type PaymentEmailSettings,
+  type PaymentEmailSettingsPatch,
 } from "@shared/email";
 import { Mail } from "lucide-react";
 
@@ -121,7 +122,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
   // Pass 48 (C6.3c): the two messages nobody clicks - each switch saves at once, off until turned on.
   const { data: automatic } = useQuery<PaymentEmailSettings>({ queryKey: ["/api/settings/payment-emails"] });
   const saveAutomatic = useMutation({
-    mutationFn: async (patch: Partial<PaymentEmailSettings>) => (await apiRequest("PATCH", "/api/settings/payment-emails", patch)).json() as Promise<PaymentEmailSettings>,
+    mutationFn: async (patch: PaymentEmailSettingsPatch) => (await apiRequest("PATCH", "/api/settings/payment-emails", patch)).json() as Promise<PaymentEmailSettings>,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/settings/payment-emails"] });
       invalidateAuditViews();
@@ -159,7 +160,7 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
             </div>
             <p className="text-xs text-muted-foreground">
               {configured
-                ? "Invoices are emailed from the invoice's Send button, from Batch Invoice's Email all and from Generate & Send; a statement and a service report from the Send button beside each; a payment's receipt and a refund's notice from the payment's row on the location's Invoices tab, or automatically below."
+                ? "Invoices are emailed from the invoice's Send button, from Batch Invoice's Email all, from Generate & Send and from Email unsent invoices on the Invoices screen; a statement and a service report from the Send button beside each; a payment's receipt and a refund's notice from the payment's row on the location's Invoices tab, or automatically below."
                 : "Connect Resend to email invoices to customers. Until then an invoice can only be marked sent by hand."}
             </p>
             {configured && (
@@ -282,6 +283,36 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
               </div>
             );
           })}
+          {/* Pass 52 (C6.3d): the nightly job emails the billing run's invoices - bill, email, charge. */}
+          <div className="space-y-0.5" data-testid="block-automatic-email-nightly-invoices">
+            <div className="flex items-center gap-3">
+              <Switch
+                id="automatic-email-nightlyInvoices"
+                checked={automatic?.nightlyInvoices ?? false}
+                onCheckedChange={(value) => saveAutomatic.mutate({ nightlyInvoices: value })}
+                disabled={!canManageSettings || !automatic || saveAutomatic.isPending || (!configured && !automatic?.nightlyInvoices)}
+                data-testid="switch-automatic-email-nightlyInvoices"
+              />
+              <Label htmlFor="automatic-email-nightlyInvoices" className="font-normal">Email the nightly billing run's invoices</Label>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Each night, after the billing run and before any card is charged, every invoice the run issued is emailed to its Bill To address with its PDF and a pay link - once per invoice. One with no address is not emailed; it stays under Email unsent invoices on the Invoices screen, where a failed one also returns. Invoices from visits and fees are never sent by the night. Turning this on sends nothing by itself.
+            </p>
+            {automatic?.nightlyInvoices ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Label htmlFor="automatic-email-nightly-start" className="text-xs font-normal text-muted-foreground">Only invoices issued on or after</Label>
+                <Input
+                  id="automatic-email-nightly-start"
+                  type="date"
+                  className="h-8 w-40"
+                  value={automatic.nightlyInvoicesStartDate ?? ""}
+                  onChange={(e) => { if (e.target.value) saveAutomatic.mutate({ nightlyInvoicesStartDate: e.target.value }); }}
+                  disabled={!canManageSettings || saveAutomatic.isPending}
+                  data-testid="input-automatic-email-nightly-start"
+                />
+              </div>
+            ) : null}
+          </div>
           <p className="text-xs text-muted-foreground">
             {configured
               ? "Each goes once, to the Bill To address, and nothing is sent for payments already taken. If your payment provider also emails customers about payments and refunds, turn that off in its dashboard or a card customer gets two."
