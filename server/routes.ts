@@ -3561,6 +3561,47 @@ export async function registerRoutes(
     }
   });
 
+  // Pass 55 (C6.3i part 2): a copy to the office on the emails that leave -
+  // up to three addresses and a tick per kind of message. Readable by anyone
+  // signed in; the PATCH is MANAGE_SETTINGS. The body is partial and strict:
+  // `addresses` is the whole list (empty removes it - nothing is copied and
+  // the ticks keep their values), `kinds` any of the ticks. Something that
+  // is not an address, or a fourth address, is 400 EMAIL_OFFICE_COPY_INVALID
+  // by name, and nothing is written. It needs no connected provider.
+  const officeCopySettingsSchema = z
+    .object({
+      addresses: z.array(z.string()).max(20).optional(),
+      kinds: z
+        .object({
+          invoice: z.boolean().optional(),
+          invoiceBulk: z.boolean().optional(),
+          statement: z.boolean().optional(),
+          serviceReport: z.boolean().optional(),
+          receipt: z.boolean().optional(),
+          refundNotice: z.boolean().optional(),
+          returnNotice: z.boolean().optional(),
+          declineNotice: z.boolean().optional(),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict();
+
+  app.get("/api/settings/email-office-copy", async (req, res) => {
+    res.json(await req.storage.getOfficeCopySettings());
+  });
+
+  app.patch("/api/settings/email-office-copy", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const validated = officeCopySettingsSchema.parse(req.body ?? {});
+      res.json(await req.storage.setOfficeCopySettings(validated, getAuditActor(req)));
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
   // Pass 31 (C4.5): Settings -> Dispatch Board - the view interval, the snap
   // interval and the default visible hours (shared/dispatch-board.ts).
   // Readable by anyone (the board seeds its window from it); the PATCH is

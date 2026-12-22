@@ -10,7 +10,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
-import { EmailMessageLine } from "@/components/invoice-send-control";
+import { EmailMessageLine, OfficeCopyLine, SendDetailsToggle } from "@/components/invoice-send-control";
 import { formatCents } from "@shared/money";
 import { can, PERMISSIONS } from "@shared/permissions";
 import {
@@ -41,6 +41,11 @@ import { Paperclip, Send } from "lucide-react";
 // (no attachment), to the Bill To address. A ledger can list many payments,
 // so those two read their options only while the dialog is open; what was
 // already sent comes from one read per location (usePaymentEmails).
+
+// Pass 55 (owner, 2026-12-22): like the invoice's, every one of these
+// dialogs opens MINIMIZED - the title, one "To" line, Cancel and Send - with
+// "Details" to expand it. It opens expanded only when there is no address on
+// file, and says who at the office is copied (C6.3i part 2).
 
 export type DocumentSendTarget =
   | { kind: "statement"; statementId: string }
@@ -182,6 +187,7 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
   const [ccPayer, setCcPayer] = useState(false);
   const [attachInvoices, setAttachInvoices] = useState(true);
   const [includePayLinks, setIncludePayLinks] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
   const { id: testId, optionsKey: queryKey, sendUrl, noun, lazy, buttonLabel, noAddress } = describeTarget(target);
   const { data: options, isFetching } = useDocumentEmailOptions(target, canSend && (!lazy || open));
@@ -191,6 +197,8 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
     if (!open || toFilled.current || !options || isFetching) return;
     toFilled.current = true;
     setTo((current) => current || (options.defaultTo.address ?? ""));
+    // Pass 55: nothing on file - To has to be typed, so the fields are shown.
+    if (!options.defaultTo.address) setExpanded(true);
   }, [open, options, isFetching]);
 
   const queuedCount = options?.messages.filter((message) => message.status === "QUEUED").length ?? 0;
@@ -213,6 +221,8 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
     setCcPayer(false);
     setAttachInvoices(true);
     setIncludePayLinks(true);
+    // Minimized, unless To has to be typed (a lazy dialog learns that when its options arrive).
+    setExpanded(!lazy && !!options && !options.defaultTo.address);
     setRequestKey(crypto.randomUUID());
     setOpen(true);
   };
@@ -276,10 +286,10 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
       ) : null}
 
       <Dialog open={open} onOpenChange={(next) => !send.isPending && setOpen(next)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg" data-testid="dialog-document-send">
+        <DialogContent className={`max-h-[90vh] overflow-y-auto ${expanded ? "sm:max-w-lg" : "sm:max-w-md"}`} data-testid="dialog-document-send">
           <DialogHeader>
             <DialogTitle>Send {options?.documentLabel ? options.documentLabel.charAt(0).toLowerCase() + options.documentLabel.slice(1) : `the ${noun}`} to the customer</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className={expanded ? undefined : "sr-only"}>
               {options?.fromLabel
                 ? `Emailed from ${options.fromLabel}${options.replyTo ? `; replies go to ${options.replyTo}` : ""}. Nothing is stamped on the ${noun}: the list below is the record of what was sent.`
                 : lazy ? `Emails the customer a ${noun}.` : `Emails the ${noun} PDF to the customer.`}
@@ -297,6 +307,21 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
             </p>
           ) : null}
 
+          {!expanded ? (
+            <div className="space-y-1" data-testid="block-document-send-summary">
+              <p className="break-all text-sm" data-testid="text-document-send-summary-to">
+                <span className="text-muted-foreground">To </span>
+                {!options ? "..." : parsedTo.addresses.length ? parsedTo.addresses.join(", ") : "nobody yet - open Details to type an address"}
+                {ccAddresses.length ? <span className="text-muted-foreground"> · CC {ccAddresses.join(", ")}</span> : null}
+              </p>
+              <OfficeCopyLine officeCopy={options?.officeCopy} typed={[...parsedTo.addresses, ...ccAddresses]} redirected={!!options?.redirectTo} testId="text-document-send-office-copy" />
+              {addressProblem ? <p className="text-xs text-destructive" data-testid="text-document-send-address-problem">{addressProblem}</p> : null}
+            </div>
+          ) : null}
+          <SendDetailsToggle expanded={expanded} onToggle={() => setExpanded((current) => !current)} testId="button-document-send-details" />
+
+          {expanded ? (
+          <>
           <div className="space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor="document-send-to">To</Label>
@@ -312,6 +337,7 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
             <div className="space-y-1.5">
               <Label htmlFor="document-send-cc">CC (optional)</Label>
               <Input id="document-send-cc" value={cc} onChange={(e) => setCc(e.target.value)} placeholder="Copies - separate several with commas" autoComplete="off" data-testid="input-document-send-cc" />
+              <OfficeCopyLine officeCopy={options?.officeCopy} typed={[...parsedTo.addresses, ...ccAddresses]} redirected={!!options?.redirectTo} testId="text-document-send-office-copy" />
             </div>
             {payerAddress ? (
               <div className="flex items-start gap-2">
@@ -378,16 +404,18 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
               </div>
             </div>
           ) : null}
+          </>
+          ) : null}
 
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" disabled={send.isPending} onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={send.isPending} onClick={() => setOpen(false)} data-testid="button-document-send-cancel">Cancel</Button>
             <Button
               type="button"
               disabled={send.isPending || !options || !!options.blockedReason || parsedTo.addresses.length === 0 || !!addressProblem}
               onClick={() => send.mutate()}
               data-testid="button-document-send-confirm"
             >
-              <Send className="mr-1 h-4 w-4" /> {send.isPending ? "Queuing..." : "Send email"}
+              <Send className="mr-1 h-4 w-4" /> {send.isPending ? "Queuing..." : "Send"}
             </Button>
           </div>
         </DialogContent>

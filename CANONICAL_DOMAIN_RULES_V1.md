@@ -1779,7 +1779,9 @@ application and a payment recorded in error do not appear. The arithmetic is one
   Contact of the Location that profile bills - the Invoice's own Location when it has an override profile,
   otherwise the Account's primary Location; else the Customer's email; else nobody. It is never the service
   Location's Contact when the Account pays. One send may be addressed by hand (several addresses, a CC) for that
-  message only; the batch uses the default and **skips and lists** an Invoice with no address.
+  message only; the batch uses the default and **skips and lists** an Invoice with no address. Since Pass 55 the
+  organization's office may be copied as a BCC ("a copy to the office", six rules below) - never a recipient the
+  customer sees.
 * **What it carries**: the Invoice's PDF as it stands when the message is sent - a copy of it kept once by checksum (the rule above) - and,
   when the Invoice can take one, a NEW pay link in the body - unless the nightly auto-charge will take the
   Invoice, in which case the message says so instead (the rule after this one). The words are the organization's own where it
@@ -1921,6 +1923,29 @@ application and a payment recorded in error do not appear. The arithmetic is one
   its record carries the subject that was sent.
 * **Only the invoice email.** A statement's, a service report's, a receipt's and every notice's words are the same for
   every organization.
+
+### Canonical rule — a copy to the office (PLAN_ROADMAP_V2.md C6.3i part 2; owner 2026-12-22; Pass 55)
+
+* **The organization may have its office copied on the emails customers receive** (`MANAGE_SETTINGS`, Settings → Email):
+  up to three addresses, and a tick per kind of message - an Invoice sent by itself, Invoices sent together, a statement,
+  a service report, a payment receipt, a refund notice, a returned-payment notice, a decline notice. Only the refund
+  notice and the returned-payment notice are ticked to start with. **No address = nothing is copied**, whatever is
+  ticked, and a message is then exactly what it was before this rule existed.
+* **The copy is a BCC on the customer's own message** - one message, one record, one job. The customer does not see the
+  office's address and cannot reply to it; the message's words do not mention it.
+* **An Invoice is "sent together"** when the night sent it, or when it left in a batch of two or more (Email all, Email
+  unsent invoices). One Invoice sent alone - Send, Generate & Send, a batch of one - is "sent by itself".
+* **Once.** An office address that is already a To or a CC of the message (compared without case) is not copied again.
+* **Decided when the message leaves, then kept.** The copy follows the setting as it stands the first time the message is
+  attempted - a message queued before a change is copied by the new setting - and is then a fact of the message
+  (`email_messages.bcc_addresses`): a retry sends the same message, and a later change of the setting rewrites nothing.
+* **The test redirect covers the copy**: while it is on the message goes to that one address and nowhere else; the record
+  keeps who would have been copied.
+* **The record says so**: a message that left shows "copied to the office" where messages are listed, and its History
+  row names the address (`copiedToTheOffice`). A message that never left shows no copy.
+* **The office's mailbox is not the customer's.** When the vendor reports a bounce, a spam complaint or a failure that
+  names only office addresses, the message's state does not move; History gets one row (`email_office_copy_problem`,
+  signed "System"). A report that names a customer's address, or names nobody, is the message's own, as before.
 
 ### Canonical rule — the nightly auto-charge and its decline notice (PLAN_ROADMAP_V2.md C6.6; owner 2026-12-19; Pass 51)
 
@@ -2425,7 +2450,11 @@ refund notice's recipient is an `app_setting` row too, written only when its val
 row and no audit row), and a refund notice's `refund_notice_emailed` / `..._failed` row names the recipient that was typed
 on the pay page (`addressTypedOnPayPage`) when there is one. Since Pass 54 (C6.3i part 1) each reworded part of the invoice
 email is an `app_setting` row as well - written, with the old and the new wording, only when it changes, and removed when the
-part returns to the built-in wording; an emailed Invoice's `invoice_emailed` row carries the subject that was sent. The org's email provider account (`email_provider_account`: `created` /
+part returns to the built-in wording; an emailed Invoice's `invoice_emailed` row carries the subject that was sent. Since Pass 55
+(C6.3i part 2) the office copy's addresses and each of its ticks are `app_setting` rows by the same rule; every `*_emailed`
+row of a message that was copied carries `copiedToTheOffice` (the addresses), and a bounce, complaint or failure that is
+about the office's copy alone writes `email_office_copy_problem` where the message's rows go, signed "System", without
+moving the message's state. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the
