@@ -98,6 +98,14 @@ export async function bootstrapEmail(): Promise<void> {
     await db.execute(sql`ALTER TABLE email_messages ADD COLUMN IF NOT EXISTS include_attachments boolean NOT NULL DEFAULT true`);
     console.log("[email-bootstrap] added column email_messages.include_attachments");
   }
+  // Pass 55 (C6.3i part 2): the office's copy a message carried. Nullable, no
+  // default and no backfill: null = "not decided yet" on a queued message and
+  // "none" on every earlier one.
+  const hasBccColumn = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_messages' AND column_name = 'bcc_addresses'`);
+  if (hasBccColumn.rows.length === 0) {
+    await db.execute(sql`ALTER TABLE email_messages ADD COLUMN IF NOT EXISTS bcc_addresses jsonb`);
+    console.log("[email-bootstrap] added column email_messages.bcc_addresses");
+  }
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_document_id_idx ON email_messages (document_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_service_record_id_idx ON email_messages (service_record_id)`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS email_messages_payment_id_idx ON email_messages (payment_id)`);

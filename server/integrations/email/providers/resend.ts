@@ -49,6 +49,12 @@ function readErrorBody(body: unknown): { name: string; message: string } {
   };
 }
 
+/** A webhook's `data.to` (a string or a list) as lower-cased addresses; anything else is "names nobody". */
+export function readWebhookRecipients(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+  return list.filter((entry): entry is string => typeof entry === "string" && !!entry.trim()).map((entry) => entry.trim().toLowerCase());
+}
+
 export function createResendProvider(credentials: EmailProviderCredentials): EmailProvider {
   return {
     name: "resend",
@@ -67,6 +73,8 @@ export function createResendProvider(credentials: EmailProviderCredentials): Ema
             from: message.from,
             to: message.to,
             ...(message.cc.length ? { cc: message.cc } : {}),
+            // Pass 55: the office's copy. Resend counts every recipient - To, CC or BCC - as one email.
+            ...(message.bcc.length ? { bcc: message.bcc } : {}),
             ...(message.replyTo ? { reply_to: message.replyTo } : {}),
             subject: message.subject,
             text: message.text,
@@ -162,6 +170,8 @@ export function createResendProvider(credentials: EmailProviderCredentials): Ema
         eventType: type,
         kind,
         externalMessageId: typeof data.email_id === "string" ? data.email_id : null,
+        // Pass 55: `data.to` - "the impacted recipient addresses" in Resend's words.
+        recipients: readWebhookRecipients(data.to),
         reason,
       };
     },
