@@ -247,6 +247,9 @@ export function InvoiceSendControl({ invoice }: { invoice: Pick<Invoice, "id" | 
                 </span>
               </Label>
             </div>
+            {options?.subject ? (
+              <p className="text-xs text-muted-foreground" data-testid="text-invoice-send-subject">Subject: {options.subject}</p>
+            ) : null}
             <p className="flex items-center gap-1 text-xs text-muted-foreground">
               <Paperclip className="h-3 w-3" /> invoice-{invoice.invoiceNumber}.pdf is attached.
             </p>

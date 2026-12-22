@@ -52,9 +52,10 @@ invoice, "Email all") is merged (PR #118); Pass 47 (statements and service repor
 returned payments, C6.5) is merged (PR #121); Pass 50 (the invoice PDF follows the ledger, C6.3h - the owner's decision
 of 2026-12-18 on finding F1) is merged (PR #122); Pass 51 (the nightly auto-charge and its decline notice, C6.6) and
 Pass 51b are merged (PR #123); Pass 52 (emailing the invoices nobody sent, C6.3d) is merged (PR #124); Pass 53 (which
-payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is pushed, awaiting merge; **the next
-pass is the owner's to pick** - the handoff prompt assumes C6.3i (the invoice email's wording editable per organization,
-FB-031, with the office copy and the report at finalization as its other parts); C6.3f, C6.3e, C6.4 (ACH),
+payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is merged (PR #125); Pass 54 (the invoice
+email's wording editable per organization, C6.3i part 1 - FB-031) is pushed, awaiting merge; **the next
+pass is the owner's to pick** - the handoff prompt assumes C6.3i part 2 (a copy to the office on invoices and statements);
+C6.3i part 3 (the service report at finalization), C6.3f, C6.3e, C6.4 (ACH),
 C4.8, C5.5, C5.9 and C5.10 are the other open rows. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
@@ -2438,7 +2439,7 @@ was sent or charged from the owner's database. The owner's test is `DEV_NOTES.md
 B1-B11 under "Shipped in Pass 52" at the end of `PLAN_ROADMAP_V2.md` Part D, with findings F10-F12. `OWNER_FEEDBACK.md`:
 FB-031 added and reviewed (ACCEPTED, on C6.3i); nothing archived.
 
-Pass 53 (`feature/phase-6-receipt-settings`, 2026-12-20, C6.3g) pushed, awaiting merge. **Which payments send a receipt,
+Pass 53 (`feature/phase-6-receipt-settings`, 2026-12-20, C6.3g) merged (PR #125). **Which payments send a receipt,
 and who a refund notice goes to** - FB-029 and FB-030, the owner's two open items, both done. The session found PR #124
 (Pass 52) still open, put that and the numbered decisions (0 to 7b) to him before any code, and he answered "Merged PR
 #124, all decisions as recommended" (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of 2026-12-20 for Pass 53"). **What
@@ -2462,22 +2463,45 @@ notice goes to - Pass 53 (C6.3g)". **Restart `npm run dev:full` after the merge*
 answers are listed as B1-B12 under "Shipped in Pass 53" at the end of `PLAN_ROADMAP_V2.md` Part D. `OWNER_FEEDBACK.md`:
 FB-029 and FB-030 reviewed DONE and archived.
 
-Next up: **the owner picks** - no row is scheduled. Open rows: C6.3i (the invoice email's wording editable per
-organization - FB-031, the owner's one open email item -, a copy to the office, the service report at finalization;
-each part can be its own pass), C6.4 (ACH - the status and release step for returned money exist since Pass 49; a bank
-debit has no receipt tick of its own until then, Pass 53's 1i), C6.3f (the receipt, or the ticket showing the amount
-paid, before the technician leaves), C6.3e (statements in a batch and the scheduled monthly statement), C5.5 (the org
-timezone - the nightly job's "today", the due date and the retry days are UTC days until then, as the "Balance as of"
-day is), C5.9 (the password / invite flow, the client Technician sweep, FB022's home address), C5.10 (the workflow
-gates) and C4.8 (a group as an opportunity's assignee). Also unplaced: FB-012 (collapse "Payments and credits" and
-"Balance by Days Invoiced" on the location's Invoices tab) and the Pass 41 leftovers on the C6.2e row (charging from
-other surfaces, disputes / chargebacks, tap to pay). Ten passes are still unrendered by any session (44 the pay page, 45
-the refund dialog, 46 to 48 email, 49 the payment modal and the alert, 50 the PDF's new lines and "Open copy", 51 the
-auto-charge section, the authorization and the run log, 52 the unsent list and its switch, 53 the receipt ticks and the
-refund recipient) - the owner's hands-on findings, when there are any, come first. The handoff prompt at the end of this
-file assumes **Pass 54 = C6.3i part (1), the invoice email's wording editable per organization** (FB-031), this
-session's recommendation, and says so in its first lines - the owner names another row to change it. That session writes
-the next one.
+Pass 54 (`feature/phase-6-invoice-email-wording`, 2026-12-21, C6.3i part 1) pushed, awaiting merge. **The invoice email's
+wording, editable per organization** - FB-031, the owner's one open email item, done. The session found PR #125 (Pass 53)
+still open, showed today's template part by part, put that and the numbered decisions (0 to 8) to him before any code,
+and he answered "Merged PR #125, all decisions as recommended" (`PLAN_ROADMAP_V2.md` Part E, "Owner's decisions of
+2026-12-21 for Pass 54"); in the same message he accepted Pass 53's B1 to B9. **What changed:** Settings → Email has a
+block "Invoice email wording" below "Automatic emails" - one line and an **Edit wording** button. The dialog holds the
+subject, the greeting, the opening paragraph and an optional closing paragraph (printed after the pay button, before
+"Questions?"), six placeholders clicked in from chips (customer name, invoice number, invoice total, balance due, due
+date, company name), a live preview of a sample invoice in three cases, and "Reset to the built-in wording". The balance
+line, the pay button, the auto-charge sentence, the "Questions?" line and the company name stay fixed. An unknown
+placeholder is refused at save by name; an empty value prints nothing. One wording for every door; a queued message is
+written with the wording as it stands when it leaves, and the log's subject becomes the subject that left. The Send
+dialog shows the subject. `MANAGE_SETTINGS`; four `app_settings` rows written only when a part changes; its own routes
+(`GET` / `PATCH /api/settings/invoice-email-wording`). **No migration**, no new permission (33), no new env. **Verified**
+on PORT=5001 against a copy (dropped) with the fake providers: `npm run check` clean; both boots printed only the serving
+line, all 64 table counts unchanged; the unedited template identical to Pass 53's over 209,952 inputs; 72 smoke
+assertions as all four roles, 0 failed; Pass 53's 58, Pass 52's 79, Pass 51's 126, Pass 50's 59 and Pass 49's 86 on fresh
+copies (all passed; Pass 52's and Pass 49's after the copy was adjusted for the dev database as it now stands - F13 to F15); a Vite 200 on every touched module. **Not rendered in a browser**; nothing was sent or charged
+from the owner's database. The owner's test is `DEV_NOTES.md` "The invoice email's wording - Pass 54 (C6.3i part 1)".
+**Restart `npm run dev:full` after the merge** (code only). Fifteen things beyond his answers are listed as B1-B15 under
+"Shipped in Pass 54" at the end of `PLAN_ROADMAP_V2.md` Part D, with what is still the same for every organization
+(decision 8). `OWNER_FEEDBACK.md`: FB-031 reviewed DONE and archived.
+
+Next up: **the owner picks** - no row is scheduled. Open rows: C6.3i part 2 (a copy to the office on invoices and
+statements) and part 3 (the service report emailed at finalization) - each its own pass -, C6.4 (ACH - the status and
+release step for returned money exist since Pass 49; a bank debit has no receipt tick of its own until then, Pass 53's
+1i), C6.3f (the receipt, or the ticket showing the amount paid, before the technician leaves), C6.3e (statements in a
+batch and the scheduled monthly statement), C5.5 (the org timezone - the nightly job's "today", the due date and the
+retry days are UTC days until then, as the "Balance as of" day is), C5.9 (the password / invite flow, the client
+Technician sweep, FB022's home address), C5.10 (the workflow gates) and C4.8 (a group as an opportunity's assignee).
+Also unplaced: FB-012 (collapse "Payments and credits" and "Balance by Days Invoiced" on the location's Invoices tab),
+the Pass 41 leftovers on the C6.2e row (charging from other surfaces, disputes / chargebacks, tap to pay), and the
+wording of the other templates (statements and service reports could get Pass 54's treatment as their own row - decision
+6). Eleven passes are still unrendered by any session (44 the pay page, 45 the refund dialog, 46 to 48 email, 49 the
+payment modal and the alert, 50 the PDF's new lines and "Open copy", 51 the auto-charge section, the authorization and
+the run log, 52 the unsent list and its switch, 53 the receipt ticks and the refund recipient, 54 the wording dialog) -
+the owner's hands-on findings, when there are any, come first. The handoff prompt at the end of this file assumes **Pass
+55 = C6.3i part (2), a copy to the office**, this session's recommendation, and says so in its first lines - the owner
+names another row to change it. That session writes the next one.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
 `PLAN_BILLING_V1_1_EXECUTION.md` — read it when a pass builds on a Phase 1 helper (its "Shipped in
@@ -2735,32 +2759,33 @@ pointer and that prompt.
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner
 pastes it verbatim to start the next session; it is also the last thing in the finishing session's
-final message. Written 2026-12-20, after Pass 53 was pushed as `feature/phase-6-receipt-settings`.
-Its file:line citations were grepped on the finished Pass 53 tree; they drift, the names do not - grep the
+final message. Written 2026-12-21, after Pass 54 was pushed as `feature/phase-6-invoice-email-wording`.
+Its file:line citations were grepped on the finished Pass 54 tree; they drift, the names do not - grep the
 names before trusting a line. Its data figures are the dev database's on 2026-12-21 UTC (the second dev machine);
 run the SQL.
-**No row is scheduled after Pass 53.** This prompt is that session's recommendation, C6.3i part 1 (the invoice
-email's wording editable per organization - FB-031); the owner changes its first line to start another row,
-and the session then asks for that row's decisions the same way.
+**No row is scheduled after Pass 54.** This prompt is that session's recommendation, C6.3i part 2 (a copy to the
+office on the emails that leave); the owner changes its first line to start another row, and the session then
+asks for that row's decisions the same way.
 
 ```
-Start Pass 54 — the invoice email's wording, editable per organization (C6.3i part 1; FB-031)
-(PLAN_ROADMAP_V2.md Phase 6 table, row C6.3i - grep `| C6.3i |`, :460; C6.3 :458 is the row it stands on, Pass 46). I
-have NOT scheduled this row - it is your recommendation from the end of Pass 53: FB-031 is my one open email item. If I
-changed the line above to another row (C6.3i's other parts - a copy to the office, the service report at finalization
--, C6.4 ACH :467, C6.3f a receipt before the technician leaves :462, C6.3e statements in a batch :461, C5.5 the org
-timezone :439, C5.9 the password / invite flow, the client Technician sweep and FB022's home address :441, C5.10 the
-workflow gates :442, C4.8 a group as an opportunity's assignee :423, or FB-012 from OWNER_FEEDBACK.md, which has no
-row), build THAT one and ask me its decisions the same way; decision 0 confirms the row either way. Read the CLAUDE.md
-docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and end of the session; FB-031
-:128, FB-012 :77). CURRENT_FOCUS.md's Pass 53 entry and "Next up", "Shipped in Pass 46" (roadmap, :5547 - the invoice
-email, its template, decision 4c that fixed the wording), "Shipped in Pass 52" (:6278 - the auto-charge sentence that
-replaces the pay link), "Shipped in Pass 53" (:6367) and Part E's "for Pass 46" (:6694), "of 2026-12-20 for Pass 52"
-(:6955 - decision 7 is this row's shape, not yet answered) and "for Pass 53" (:6993) are the ones that matter.
+Start Pass 55 — a copy to the office on the emails that leave (C6.3i part 2; Pass 46's 3d)
+(PLAN_ROADMAP_V2.md Phase 6 table, row C6.3i - grep `| C6.3i (`, :460; C6.3 :456 and C6.3b :457 are the rows it stands
+on, Passes 46 and 47). I have NOT scheduled this row - it is your recommendation from the end of Pass 54: it finishes the
+email row I opened with FB-031. If I changed the line above to another row (C6.3i part 3 - the service report emailed at
+finalization -, C6.4 ACH :467, C6.3f a receipt before the technician leaves :462, C6.3e statements in a batch
+:461, C5.5 the org timezone :439, C5.9 the password / invite flow, the client Technician sweep and FB022's home
+address :441, C5.10 the workflow gates :442, C4.8 a group as an opportunity's assignee :423, FB-012 from
+OWNER_FEEDBACK.md, which has no row, or the wording of statements and service reports - Pass 54's decision 6 left them
+fixed), build THAT one and ask me its decisions the same way; decision 0 confirms the row either way. Read the CLAUDE.md
+docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and end of the session; FB-012
+:77; FB-031 is archived). CURRENT_FOCUS.md's Pass 54 entry and "Next up", "Shipped in Pass 46" (roadmap, :5547 - the
+port, To / CC, decision 3d "no BCC and no copy-the-office setting"), "Shipped in Pass 47" (:5700 - statements and
+reports), "Shipped in Pass 54" (:6464) and Part E's "for Pass 46" (:6807), "for Pass 47" (:6850), "of 2026-12-20 for
+Pass 52" (:7068 - decision 8 is this row's shape, not yet answered) and "for Pass 54" (:7143) are the ones that matter.
 
-Branch feature/phase-6-invoice-email-wording from origin/main (name it after the row if I picked another). Confirm main
-contains the Pass 53 merge (feature/phase-6-receipt-settings) before branching - at Pass 53 the previous PR was still
-open when the session started; if this one is, say so first and ask.
+Branch feature/phase-6-email-office-copy from origin/main (name it after the row if I picked another). Confirm main
+contains the Pass 54 merge (feature/phase-6-invoice-email-wording) before branching - at Passes 53 and 54 the previous
+PR was still open when the session started; if this one is, say so first and ask.
 
 Rules that matter most to me (unchanged):
 - Build exactly what I ask. Put any extra product decision, hidden option or vendor-setting override to me as a
@@ -2772,155 +2797,177 @@ Rules that matter most to me (unchanged):
 - The invoice modal is crowded - Process card went to the location's Balance card, Pay link and Send to the
   modal's header, receipts to the ledger panel, Refund and Returned to the payment modal, "Open copy" to the Send
   dialog's list, the auto-charge's log to a line on the Invoices screen, "Email unsent invoices" to the Invoices
-  screen's header, the receipt ticks and the refund recipient under their switches on Settings -> Email (Pass 53).
-  Offer a placement off a crowded footer before adding a button to it.
-- Keep the pass to its row. The office copy and the report at finalization (C6.3i parts 2 and 3), ACH (C6.4) and the
-  technician's receipt (C6.3f) are their own passes.
+  screen's header, the receipt ticks and the refund recipient under their switches on Settings -> Email (Pass 53), the
+  invoice email's wording behind "Edit wording" in its own dialog (Pass 54). Offer a placement off a crowded footer
+  before adding a button to it - Settings -> Email itself is now a long card.
+- Keep the pass to its row. The report at finalization (C6.3i part 3), ACH (C6.4) and the technician's receipt (C6.3f)
+  are their own passes.
 
-Answered from Pass 53 (2026-12-20; "Shipped in Pass 53", Part E): PR #124 merged first; decisions 0 to 7b all as
-recommended - seven ticks under the receipts switch with Pass 48's rule as the defaults, the auto-charge's own tick, the
-refund notice to the Bill To address / the typed address / both in one message, the pay page's sentence, no "why no
-receipt" line on the ledger.
-Open from Pass 53, answer or leave: B1 - a payment collected at a visit and applied to an invoice at once counts as "at
-a visit"; B2 - only the night's own charge is "the nightly auto-charge", the office's batch is the office's; B3 - the
-wording of the ticks and of the three choices; B4 - the receipts switch's new help text; B5 - a tick saves at once, no
-Save button; B6 - a settings row only when a value changes, the raw value in "Recent settings changes"; B7 - with
-"both", both addresses in To, the Bill To first; B8 - the pay page's sentence also while the notices switch is off; B9 -
-the mark "(address typed on the pay page)" is worked out by comparing addresses; B10 - History's field is named
-addressTypedOnPayPage; B11 - a refused switch saves none of the ticks sent with it; B12 - every role can read the
-ticks. Findings F13 (Pass 52's "same night again" check needs agreement d86223f6 up to date on the copy) and F14 (my
-database now has a returned-check fee, so Pass 49's two "defaults" checks need that row removed on the copy).
-Still open from Pass 52: B1 to B11, F10 to F12; from Pass 51b: b1 to b9; from Pass 50: B1 to B9; from Pass 49: B1 to
-B7, B9 to B12; from Pass 48: B2, B3, B5, B6, B8; from Pass 47: B1, B2, B3, B6, B10, B12; from Pass 46: B1, B2, B3, B4,
-B7, B9, B12. If my hands-on test of Passes 44 to 53 found defects they are in OWNER_FEEDBACK.md - review them first.
+Answered from Pass 54 (2026-12-21; "Shipped in Pass 54", Part E): PR #125 merged first; decisions 0 to 8 all as
+recommended - the subject, the greeting, the opening and an optional closing paragraph editable, six placeholders, an
+unknown one refused at save, plain text, the block and its dialog on Settings -> Email with a preview and a reset, one
+wording for every door, the other templates fixed, four app_settings rows, a queued message written with the wording as
+it stands when it leaves. In the same message I accepted Pass 53's B1 to B9.
+Open from Pass 54, answer or leave: B1 - a placeholder may have spaces inside its braces and must be lower case; B2 - the
+built-in wording typed out counts as built-in; B3 - a subject that fills to nothing falls back to the built-in one, a
+greeting or opening that does is left out; B4 - only spaces are closed around an empty value ("Thank you,
+{{customer_name}}!" prints "Thank you,!"); B5 - the Send dialog's subject line and where its customer name comes from;
+B6 - the log's subject is replaced only for an invoice message that left; B7 - each field shows the built-in wording as
+text to edit; B8 - a chip inserts into the field last clicked; B9 - the preview is the plain-text form with a sample
+customer; B10 - the wording saves with no provider connected; B11 - no button for a role without Manage Settings; B12 -
+the labels, help text and toast; B13 - "Recent settings changes" shows the wording itself; B14 - {{balance_due}} prints
+$0.00 when paid; B15 - its own route and refusal code. Finding F15 (Pass 52's two nightly checks assume no unsent
+billing-run invoice was issued TODAY on the copy; my own nightly job issues some at 08:00 UTC).
+Still open from Pass 53: B10 to B12, F13, F14; from Pass 52: B1 to B11, F10 to F12; from Pass 51b: b1 to b9; from Pass
+50: B1 to B9; from Pass 49: B1 to B7, B9 to B12; from Pass 48: B2, B3, B5, B6, B8; from Pass 47: B1, B2, B3, B6, B10, B12;
+from Pass 46: B1, B2, B3, B4, B7, B9, B12. If my hands-on test of Passes 44 to 54 found defects they are in
+OWNER_FEEDBACK.md - review them first.
 
 Decisions already made (do not ask again):
 - Email goes through the port, one email_messages row and one outbox job per message; the Bill To rule
   (resolveInvoiceEmailRecipientTx); nobody is guessed; nothing about a vendor id on a screen or in History. The test
-  redirect covers every message.
-- A message is written when it is SENT, not when it is queued (it states the invoice as it stands then); the office's
-  optional note sits above the template (EMAIL_NOTE_MAX); the PDF is rendered live and its sent copy kept once by
-  checksum (Pass 50).
-- An invoice's email carries the auto-charge sentence instead of a pay link when the night will take it (Pass 52), from
-  every door - Send, Email all, Generate & Send, Email unsent invoices, the nightly send.
+  redirect covers every message: while it is on, the message goes to that ONE address instead of all its recipients.
+- A message is written when it is SENT, not when it is queued; the office's optional note sits after the greeting; the
+  PDF is rendered live and its sent copy kept once by checksum (Pass 50).
+- An invoice's email carries the auto-charge sentence instead of a pay link when the night will take it (Pass 52).
+- The invoice email's subject, greeting, opening and closing are the organization's (Pass 54); every other template is
+  fixed wording.
 - A payment or a refund has at most ONE automatic message; which payments send a receipt is a tick per kind, and a
-  refund notice's recipient is a choice of three (Pass 53). Receipts, notices and statements are fixed templates.
+  refund notice's recipient is a choice of three (Pass 53).
 - Settings writes are MANAGE_SETTINGS, each an app_settings row with its audit row and a label in
-  shared/app-settings.ts; a row is written only when the value changes (Pass 53's pattern in setPaymentEmailSettings).
+  shared/app-settings.ts; a row is written only when the value changes (setPaymentEmailSettings,
+  setInvoiceEmailWording).
 - Payments are append-only; invoice rollups are recomputed from the ledger under a lock; no status is hand-set.
 
-Decisions to put to me, with recommendations (C6.3i part 1):
-(1) Which parts of the invoice email I can edit: the subject, the opening paragraph, the closing (your Pass 52
-    recommendation) - and which stay fixed (the balance line, the pay button, the auto-charge sentence, the
-    "Questions?" line with the Remit To phone and email). Show me today's template in full first, part by part.
-(2) Placeholders: which (customer name, invoice number, total, balance, due date, company name), how they are written,
-    what an unknown or misspelled one does (refused at save, with the name), and what an empty value prints.
-(3) Plain text only, or simple formatting; the length limits; whether a blank field means "use the built-in wording".
-(4) Where it lives (Settings -> Email, its own block below "Automatic emails"?), a preview with a real or sample
-    invoice, "Reset to the built-in wording", and whether a test send to myself belongs in this pass.
-(5) Whether the same wording serves every door (Send, Email all, Generate & Send, Email unsent invoices, the night) -
-    I expect yes, one template - and how the office's per-message note sits with it.
-(6) Whether receipts, refund notices, the decline notice, the returned-payment notice, statements and service reports
-    get the same treatment now, later, or never (your recommendation at Pass 52: stay fixed).
-(7) How it is stored (app_settings rows, or a table when there are several templates), who changes it
-    (MANAGE_SETTINGS), how a change is audited, and that a message already queued is written with the wording as it
-    stands when it leaves.
-(8) What multi-tenancy needs beyond this (I said "long-term multi-tenancy"): nothing organization-specific hard-coded
-    in the template - list what is today (the company name, Remit To, any fixed sentence).
+Decisions to put to me, with recommendations (C6.3i part 2):
+(1) How the office is copied: a BCC on the customer's own message (your Pass 52 recommendation - the customer does not
+    see it), a CC (the customer sees it and can reply-all), or a second message. Say what each costs at the vendor and
+    in the log.
+(2) Which messages: invoices and statements (your recommendation), or also service reports, receipts, refund notices,
+    the decline notice and the returned-payment notice - a tick per kind like Pass 53's, or one fixed rule.
+(3) One address or several; where it is typed (Settings -> Email - offer a placement that does not lengthen the card
+    more than it must); whether it is validated like every other address; what a blank means.
+(4) Whether every door copies - Send, Email all, Generate & Send, Email unsent invoices, the nightly send (a night of
+    several hundred invoices is several hundred copies in the office's inbox) - or only some, or a per-message
+    "copy the office" box in the Send dialog.
+(5) How a message shows that the office was copied: the Send dialog's list, Settings -> Email's recent messages,
+    History ("copied to the office"), and whether the address is stored on the message (a column - a migration) or
+    only the fact.
+(6) The office address being also the To or a CC of a message: once, never twice.
+(7) The test redirect: while it is on the copy goes nowhere but the redirect address (I expect so).
+(8) A bounce or a complaint that is about the office's address and not the customer's: what the message's state says.
+(9) The vendor: the port's send(message) has to and cc today and no bcc (server/integrations/email/types.ts) - the
+    Resend adapter and the fake both need it; what the fake's outbox file shows.
+(10) Who changes it (MANAGE_SETTINGS), how it is audited, and that a message already queued is copied by the setting
+    as it stands when it leaves (Pass 54's rule) - or as it stood when it was queued.
 
-Ground truth (Pass 53's tree; grep the names):
-- shared/email.ts: buildInvoiceEmail :613 (invoiceEmailSubject :609, BuiltEmail :582 - text and html built side by
-  side), buildStatementEmail :705, buildServiceReportEmail :739, buildPaymentReceiptEmail :793, buildRefundNoticeEmail
-  :827, buildChargeDeclineNoticeEmail :928, EMAIL_NOTE_MAX :285, EMAIL_MESSAGE_KINDS :89, PAYMENT_EMAIL_SETTING_KEYS
-  :93, PaymentEmailSettings :102, and Pass 53's RECEIPT_PAYMENT_KINDS :134 / RECEIPT_KIND_SETTINGS /
-  REFUND_NOTICE_RECIPIENTS :153 / resolveRefundNoticeAddresses / describeEmailRecipients.
-- server/storage.ts: prepareDocumentEmail :19425 (what the worker sends, per kind), runSendEmailJob :19521,
-  getInvoiceEmailOptions :18050, sendInvoiceEmail :18136, enqueueBatchEmail :18183, runNightlyInvoiceEmail :18367,
-  describeUpcomingAutoCharge :18413, orgNameTx :18741, resolveInvoiceEmailRecipientTx :17942; the settings helpers
-  readSettingValueTx / upsertSettingTx :10984 / clearSettingTx :10998; getPaymentEmailSettings :18796,
-  readPaymentEmailSettingsTx :18800, setPaymentEmailSettings :18829 (the model for a settings write that audits only a
-  real change), queueAutomaticPaymentEmailTx :18882 (its callers name the payment's kind), payPageReceiptAddressesTx
-  :18958, emailAuditTargetTx :19345.
+Ground truth (Pass 54's tree; grep the names):
+- shared/email.ts: buildInvoiceEmail :762, buildStatementEmail :869, EMAIL_MESSAGE_KINDS :89,
+  PAYMENT_EMAIL_SETTING_KEYS :93, PaymentEmailSettings :102, EMAIL_MAX_RECIPIENTS :284, EmailMessageInfo :400,
+  InvoiceEmailOptions :434, describeEmailRecipients :188, and Pass 54's INVOICE_EMAIL_WORDING_PARTS :576 /
+  INVOICE_EMAIL_WORDING_SETTINGS :603 / validateInvoiceEmailWordingPart / fillInvoiceEmailWording.
+- server/integrations/email/types.ts: the port's message (to, cc :36 - no bcc), EmailProviderError :69; the Resend and
+  the fake adapters beside it.
+- server/storage.ts: runSendEmailJob :19608 (builds the vendor's message - to / cc / subject / text / html /
+  attachments; the test redirect replaces to and empties cc), prepareDocumentEmail :19512, enqueueInvoiceEmailTx :18182,
+  sendInvoiceEmail :18223, enqueueBatchEmail :18270, runNightlyInvoiceEmail :18454, enqueueDocumentEmail :18748,
+  sendStatementEmail :18833, normalizeEmailRecipients :18720, describeEmailMessage :17989, emailAuditTargetTx :19432,
+  resolveInvoiceEmailRecipientTx :17952; the settings helpers upsertSettingTx :10994 / clearSettingTx :11008;
+  getPaymentEmailSettings :18883, setPaymentEmailSettings :18916; Pass 54's readInvoiceEmailWordingTx :18134,
+  getInvoiceEmailWording :18146, setInvoiceEmailWording :18158 (the newest model of a settings write that validates
+  first and audits only a real change).
 - server/routes.ts: /api/email-provider :1664, /api/email-messages :1692, /api/settings/payment-emails :3517 (GET) and
-  :3521 (PATCH, strict - a new key is a 400 until the schema names it), /api/invoices/batch-email :3913,
-  /api/invoices/unsent/email :3948, /api/invoices/:id/email-options :3961 and /email :3968.
+  :3521 (PATCH, strict), /api/settings/invoice-email-wording :3549 (GET) and :3553 (PATCH), /api/invoices/batch-email
+  :3945, /api/invoices/unsent/email :3980, /api/invoices/:id/email-options :3993 and /email :4000.
 - shared/app-settings.ts :14 (every settings key needs its label there for "Recent settings changes").
-- shared/schema.ts: appSettings :758, invoices :1155, emailProviderAccounts :1824, emailMessages :1856.
-- Client: components/email-provider-settings-card.tsx (Settings -> Email: "Automatic emails" :268 with the receipt
-  ticks :291 and the refund select - the models for a field shown only while its switch is on -, the recent messages
-  :373), components/invoice-send-control.tsx (the Send dialog and EmailMessageLine), components/document-send-control.tsx.
-- Canon: CANONICAL_DOMAIN_RULES_V1.md §13 "emailing an invoice" :1771, "the invoices nobody sent", "payment receipts
-  and refund notices", "which payments send a receipt, and who a refund notice goes to" :1883 (Pass 53); §14; §17 :2297.
+- shared/schema.ts: appSettings :758, invoices :1155, emailProviderAccounts :1824, emailMessages :1856 (to_addresses
+  and cc_addresses are jsonb; there is no bcc column).
+- Client: components/email-provider-settings-card.tsx (Settings -> Email: "Automatic emails" :269, the wording block
+  :374, the recent messages :377), components/invoice-email-wording.tsx (Pass 54 - the model for a block that is one
+  line on the card and a dialog behind a button), components/invoice-send-control.tsx (the Send dialog, its "Subject:"
+  line :251, EmailMessageLine :49), components/document-send-control.tsx.
+- Canon: CANONICAL_DOMAIN_RULES_V1.md §13 "emailing an invoice" :1771, "the invoice email's wording" :1907
+  (Pass 54); §14; §17 :2316.
 - Permissions: shared/permissions.ts - SEND_INVOICE, MANAGE_SETTINGS; 33 permissions; a later-added one is granted to
   the seeded built-ins ONCE through SEEDED_PROFILE_GRANTS (server/role-profile-bootstrap.ts).
 - DB (run the SQL; 2026-12-21 UTC, read-only): 64 public tables; one app_settings row of the email / payment kind -
-  returned_check_fee_cents = 3500 (I set it on 2026-12-21); no email_* or auto_charge* row - every switch is off and has
-  never been turned on; INV-000269 is an OPEN billing-run invoice nobody sent ($29.52); agreement d86223f6 is on a daily
-  plan and was a period behind when Pass 53 ran. **The test redirect was ON**, with customer addresses that look real:
-  never send from my database, and make the Resend and Stripe rows inactive on the copy BEFORE booting on it. Never run
-  the billing run or the nightly job against my database.
+  returned_check_fee_cents = 3500; no email_* or auto_charge* row - every switch is off, no wording is stored;
+  INV-000269, INV-000271 and INV-000272 are OPEN billing-run invoices nobody sent (my nightly job issued the last two
+  at 08:00 UTC on 2026-12-21, and issues more each night it runs); agreements d314e8e7 and 6730fab6 are billing
+  periods behind. **The test redirect was ON**, with customer addresses that look real: never send from my database,
+  and make the Resend and Stripe rows inactive on the copy BEFORE booting on it. Never run the billing run or the
+  nightly job against my database.
 - An older finding, not fixed: an invoice that is PAID with no application behind it (INV-002 and INV-000015 at
   location 687b485c) is paid on the ledger and owed on a statement.
 - Docs versus code, left as found: server/seed.ts :67-70 (template descriptions); V1 §1.4 lists payments.accountId /
-  serviceRecordId / providerPaymentId. Fix what your pass touches; list the rest.
-- What no session has seen: Passes 44 to 53 were never rendered in a browser by a session.
+  serviceRecordId / providerPaymentId; shared/email.ts still exports invoiceEmailSubject, which nothing calls. Fix what
+  your pass touches; list the rest.
+- What no session has seen: Passes 44 to 54 were never rendered in a browser by a session.
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
-only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 53's kit is in its
-session's scratchpad on this machine - find it by searching for smoke53.ps1 under
+only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). Pass 54's kit is in its
+session's scratchpad on this machine - find it by searching for smoke54.ps1 under
 C:\Users\solar\AppData\Local\Temp\claude: copy.ps1 (drops and re-creates pestflow_verify from my database and makes both
 provider rows inactive - run it before every smoke run), boot.ps1 (-Name bootN, -BaseUrl http://localhost:5001 when a
 pay link is made; DATABASE_URL rewritten to pestflow_verify, PORT=5001, both fake providers allowed,
 EMAIL_FAKE_OUTBOX_DIR=<scratchpad>\outbox; run it with run_in_background - a foreground call hangs on the detached
 server's handles), stop.ps1 (-Name bootN is REQUIRED; it refuses the 5000 owner's tree; never start the next boot in the
-same step as a stop), counts.ps1 (-Name; every public table's count by name - diff with Compare-Object), smoke53.ps1
-(58 checks: the ticks' defaults and gates, three rounds of one payment of every kind - Round returns kind -> payment
-id -, the pay page's receipt, the three refund choices, the marks; helpers PayLink, Refund, Notice, Rc, Patch),
-smoke52.ps1 (79), smoke51.ps1 (126), smoke50.ps1 (59) and smoke49.ps1 (86) (helpers: Check, Login / Api per role, Pub,
-Sql, WaitMsg, VendorId / Outbox, NewInvoice, Pay, Confirmed, Ret; Live / Says read a PDF's text through pdftext.cjs;
-Night, RunNow / WaitRun, HeldCode, Age, AlertCount, FreeTry; never send a Connection header, PowerShell 5.1 refuses
-it), night.ps1 + night.mts (the nightly entry points no route exposes, run with tsx against the copy; the script
-refuses any other database), patch.cjs (a spec of === FILE / OLD / NEW / END, all or nothing, keeps CRLF), docsops.cjs
-(for the docs: @@LINE / @@BEFORE / @@RANGE / @@APPEND by a line's first words - the way to replace a one-line table
-row), lines54.cjs (prints the line of each name the handoff cites - edit its list and run it AFTER the docs are
-applied), splice-handoff.cjs (reads handoff54.md - rename and re-date its intro).
-Re-point the $S line of each .ps1 and the path inside night.ps1 at the new scratchpad, and create the `pdf` and `outbox`
+same step as a stop), counts.ps1 (-Name; every public table's count by name - diff with Compare-Object), smoke54.ps1
+(-Boot bootN names the log it reads; 72 checks: the wording's defaults, gates and refusals, the five doors with nothing
+edited and with every part edited - DoorSend / DoorBatch / DoorUnsent / DoorNight answer the message id, BuiltIn / Custom
+build what the vendor's copy must say exactly, Says compares subject, text and html -, a paid invoice, the auto-charge
+sentence, empty values, a queued message, the reset), compare54.mts + email-old.mts (the old and the new invoice
+template side by side over every input combination - copy origin/main's shared/email.ts over email-old.mts first if a
+pass touches a template again), smoke53.ps1 (58), smoke52.ps1 (79), smoke51.ps1 (126), smoke50.ps1 (59) and
+smoke49.ps1 (86) (helpers: Check, Login / Api per role, Pub, Sql, WaitMsg, VendorId / Outbox, NewInvoice, Pay,
+Confirmed, Ret; Live / Says read a PDF's text through pdftext.cjs; Night, RunNow / WaitRun, HeldCode, Age, AlertCount,
+FreeTry; never send a Connection header, PowerShell 5.1 refuses it), night.ps1 + night.mts (the nightly entry points
+no route exposes, run with tsx against the copy; the script refuses any other database), patch.cjs (a spec of
+=== FILE / OLD / NEW / END, all or nothing, keeps CRLF), crlf.cjs (--fix turns a file the Write tool made into CRLF),
+docsops.cjs (for the docs: @@LINE / @@BEFORE / @@RANGE / @@APPEND by a line's first words - the way to replace a
+one-line table row), lines55.cjs (prints the line of each name the handoff cites - edit its list and run it AFTER the
+docs are applied), splice-handoff.cjs (reads handoff55.md - rename and re-date its intro).
+Re-point the $S line of each .ps1 and the paths inside night.ps1, splice-handoff.cjs and compare54.mts at the new
+scratchpad (replace the session id in every .ps1 / .mts / .cjs byte for byte), and create the `pdf` and `outbox`
 folders there (smoke50 and smoke51 write PDFs into `pdf`). Drop pestflow_verify and /tmp/verify.sql in the container at
 the end. Traps met so far: PowerShell variables are case-insensitive ($s and $S are one variable, and so are two hash
-keys that differ only in case - a parse error); `(a; b) | ...` is a parse error, use @(a)+@(b); a function that returns
-one row returns a string, so index it as @(F x)[0], never (F x)[0]; $pid is PowerShell's own; do not put Remove-Item in
-a command with other work; audit_logs' columns are before_json / after_json / user_id / actor_label; a new column on a
+keys that differ only in case - a parse error); a helper function must not be named after a built-in alias (`H` is
+Get-History - it is never called and answers nothing); `(a; b) | ...` is a parse error, use @(a)+@(b); a function that
+returns one row returns a string, so index it as @(F x)[0], never (F x)[0]; $pid is PowerShell's own; do not put
+Remove-Item in a command with other work; a double quote inside a SQL string passed to docker exec is lost - write
+to_jsonb(''::text), not '""'; audit_logs' columns are before_json / after_json / user_id / actor_label; a new column on a
 table that an EARLIER bootstrap selects whole must be added by the bootstrap that owns the table; the fakes' state lives
 in one process (a tsx script that queues jobs must not kick the worker - let the server's five-second tick take them);
 a failed job waits 30 seconds - set outbox_events.available_at = now() instead of waiting; to hold a job back, give
 outbox_events.available_at a later DEFAULT for the moment it is queued and put the default back; a fake send's outcome
 is the first recipient's mailbox name (refuse / throw / flaky); a fake charge's is the amount's last two digits (05
 declined, 55 3-D Secure, 77 pending, 33 never attempted, 99 fails); the Bill To address on the dev data is the
-location's primary contact (contacts.email), not customers.email; invoices has no description column;
-email_messages.to_addresses is jsonb (two addresses print as ["a", "b"]); the request log prints the Process card
-intent's answer (a vendor id, by design of Pass 43) - leave that line out of a log check; every ticket on the dev
-database is FINALIZED; make fixtures before a "wrote nothing" count; a partly refunded payment cannot be voided; a
-PENDING cash / check payment cannot be refunded (confirm it first) and a refund of applied money must name the invoice;
-the UTC day rolls over in the evening here, so read "today" as a UTC day; the dev data's own unsent run invoice
-(INV-000269) is swept in by any check that moves the nightly floor date back or lists unsent invoices - count it first
-and expect it; before smoke52, on the COPY, bring any agreement that is a billing period behind up to date (UPDATE
-agreements SET next_billing_date = <the UTC day> WHERE next_billing_date < it - else "the same night again" bills the
-next period and fails); before smoke49, on the COPY, delete the returned_check_fee_cents row from app_settings and its
-audit_logs row; a settings-only pass prints nothing at either boot. My own `npm run dev:full` holds port 5000 when it is
-running - never stop it.
+location's primary contact (contacts.email), not customers.email; invoices has no description column; an invoice made
+through POST /api/invoices has no due date; email_messages.to_addresses is jsonb (two addresses print as ["a", "b"]);
+the request log prints the Process card intent's answer (a vendor id, by design of Pass 43) - leave that line out of a
+log check; every ticket on the dev database is FINALIZED; make fixtures before a "wrote nothing" count; a partly
+refunded payment cannot be voided; a PENDING cash / check payment cannot be refunded (confirm it first) and a refund of
+applied money must name the invoice; the UTC day rolls over in the evening here, so read "today" as a UTC day; the dev
+data's own unsent run invoices are swept in by any check that turns the nightly send on, moves its floor date back or
+lists unsent invoices - count them first and expect them; before smoke52, on the COPY, bring any agreement that is a
+billing period behind up to date (UPDATE agreements SET next_billing_date = <the UTC day> WHERE next_billing_date < it)
+AND move any unsent invoice issued today back a day (UPDATE invoices SET issued_at = issued_at - interval '1 day' WHERE
+sent_at IS NULL AND balance_due_cents > 0 AND status NOT IN ('DRAFT','VOID') AND issued_at >= <the UTC day>) - else two
+of its nightly checks fail (F13, F15); before smoke49, on the COPY, delete the returned_check_fee_cents row from
+app_settings and its audit_logs row (F14); a settings-only pass prints nothing at either boot. My own
+`npm run dev:full` holds port 5000 when it is running - never stop it.
 
 Verify as every pass: npm run check; double boot on the copy (boot 1 prints each new column / table / grant, boot 2
 only "serving on port 5001" with every table count unchanged by name); the pass's API smoke test as all four roles
-(with nothing edited, exactly today's subject, text and html for every door - compare against a message captured
-before the change; each edited part in the vendor's copy of the message; each placeholder filled, an unknown one
-refused; the reset; the auto-charge sentence and the pay link still where they belong; a queued message written with
-the wording as it stands when it leaves; the gates; the audit rows; html escaped - a `<script>` typed into a field
-reaches the vendor as text; no vendor id or key in any answer, audit row or log; never commit a key); Pass 53's 58
-checks, Pass 52's 79, Pass 51's 126, Pass 50's 59 and Pass 49's 86 on fresh copies; a Vite 200 on every touched client
-module; state plainly what was not rendered. Docs to carry: the C6.3i row (part 1 as built, decision by decision; parts
-2 and 3 left as the row or split into new ones), a "Shipped in Pass 54" record, Part E (my answers under their
-numbers), the canon sections the pass touches (§13 "emailing an invoice", §17), PLAN_BILLING_V1_1.md, PROJECT_MAP.md,
-DEV_NOTES.md, OWNER_FEEDBACK.md (FB-031 reviewed, and archived if DONE), CURRENT_FOCUS's Pass 54 entry and "Next up".
+(with the setting empty, exactly today's message at the vendor for every door and kind - no bcc field at all; with it
+set, the office's address on the vendor's copy of each kind I chose and on none of the others; the customer's To and CC
+unchanged; the same address never twice; the test redirect; a queued message; the mark in the lists and in History; the
+gates; the audit rows; no vendor id or key in any answer, audit row or log; never commit a key); Pass 54's 72 checks
+and compare54.mts (0 different), Pass 53's 58, Pass 52's 79, Pass 51's 126, Pass 50's 59 and Pass 49's 86 on fresh
+copies; a Vite 200 on every touched client module; state plainly what was not rendered. Docs to carry: the C6.3i row
+(part 2 as built, decision by decision; part 3 left open), a "Shipped in Pass 55" record, Part E (my answers under
+their numbers), the canon sections the pass touches (§13 "emailing an invoice", §17), PLAN_BILLING_V1_1.md,
+PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md, CURRENT_FOCUS's Pass 55 entry and "Next up".
 
 Working agreement as always: one pass, one branch, update CURRENT_FOCUS and the roadmap's pass table at the end,
 replace the handoff prompt at the end of CURRENT_FOCUS.md with the one for the next pass, push, open the PR and

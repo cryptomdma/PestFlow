@@ -37,6 +37,7 @@ import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { AuditLogEntryCard, type AuditLogEntry } from "@/components/audit-log-entry-card";
 import { EmailMessageLine } from "@/components/invoice-send-control";
+import { InvoiceEmailWordingBlock } from "@/components/invoice-email-wording";
 import { can, PERMISSIONS } from "@shared/permissions";
 import {
   EMAIL_LOG_DEFAULT_LIMIT,
@@ -368,6 +369,9 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
               : "Connect an email provider to turn these on."}
           </p>
         </div>
+
+        {/* Pass 54 (C6.3i part 1, FB-031): the invoice email's wording - one line here, the fields and the preview in a dialog. */}
+        <InvoiceEmailWordingBlock canManageSettings={canManageSettings} />
 
         {canSeeMessages && (
           <div className="space-y-2" data-testid="block-email-messages">

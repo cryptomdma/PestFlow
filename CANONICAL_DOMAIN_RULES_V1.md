@@ -1782,7 +1782,8 @@ application and a payment recorded in error do not appear. The arithmetic is one
   message only; the batch uses the default and **skips and lists** an Invoice with no address.
 * **What it carries**: the Invoice's PDF as it stands when the message is sent - a copy of it kept once by checksum (the rule above) - and,
   when the Invoice can take one, a NEW pay link in the body - unless the nightly auto-charge will take the
-  Invoice, in which case the message says so instead (the rule after this one). The words are a fixed template with an optional
+  Invoice, in which case the message says so instead (the rule after this one). The words are the organization's own where it
+  has reworded them (since Pass 54 - "the invoice email's wording", five rules below) and the built-in wording otherwise, with an optional
   note from the office above them.
 * **A message is a record** (`email_messages`): what it was about, to whom, by whom, when, and its state -
   `QUEUED`, `SENT` (the vendor accepted it), `DELIVERED`, `BOUNCED`, `COMPLAINED` (marked as spam), `FAILED`
@@ -1902,6 +1903,24 @@ application and a payment recorded in error do not appear. The arithmetic is one
 * The choice covers the refund notice alone: the returned-payment notice is sent by hand, and a decline notice is only
   ever about a card on file.
 * Each tick and the choice is an `app_setting` (§17); no row means the default.
+
+### Canonical rule — the invoice email's wording (PLAN_ROADMAP_V2.md C6.3i part 1; owner 2026-12-21; Pass 54)
+
+* **Four parts of the invoice email are the organization's to reword** (`MANAGE_SETTINGS`, Settings → Email): the subject,
+  the greeting, the opening paragraph, and a closing paragraph that exists only when typed. **The rest is fixed** and
+  states facts: the balance line, the sentence that the card on file will be charged (in place of the pay link), the pay
+  button, who to call, the company name. The office's note for one message stays after the greeting.
+* **No wording stored = the built-in wording**, and a message is then exactly what it was before this rule existed. A part
+  left blank, or typed as the built-in wording itself, is the built-in wording.
+* **Placeholders** stand for the Invoice's facts when the message is written - the Bill To name, the Invoice number, its
+  total, its balance, its due date, the company name. An unknown placeholder is **refused when the wording is saved**,
+  by name; a wording is never saved in part. A placeholder with nothing to print (no name, no due date) prints nothing.
+* **Plain text.** Whatever is typed is text: it is escaped in the formatted message and can carry no markup, link or script.
+* **One wording, every door** - Send, the batch, Generate & Send, the unsent list, the night. It is read **when the message
+  leaves**, like every other fact in it: a message queued before a change is sent with the wording as it then stands, and
+  its record carries the subject that was sent.
+* **Only the invoice email.** A statement's, a service report's, a receipt's and every notice's words are the same for
+  every organization.
 
 ### Canonical rule — the nightly auto-charge and its decline notice (PLAN_ROADMAP_V2.md C6.6; owner 2026-12-19; Pass 51)
 
@@ -2404,7 +2423,9 @@ from that list writes `invoice_marked_sent`; an Invoice skipped for want of an a
 record); the night's switch and its floor date are `app_setting` rows. Since Pass 53 (C6.3g) each receipt tick and the
 refund notice's recipient is an `app_setting` row too, written only when its value changes (an untouched default has no
 row and no audit row), and a refund notice's `refund_notice_emailed` / `..._failed` row names the recipient that was typed
-on the pay page (`addressTypedOnPayPage`) when there is one. The org's email provider account (`email_provider_account`: `created` /
+on the pay page (`addressTypedOnPayPage`) when there is one. Since Pass 54 (C6.3i part 1) each reworded part of the invoice
+email is an `app_setting` row as well - written, with the old and the new wording, only when it changes, and removed when the
+part returns to the built-in wording; an emailed Invoice's `invoice_emailed` row carries the subject that was sent. The org's email provider account (`email_provider_account`: `created` /
 `update` / `status_changed` - the provider, the sender fields, the test redirect, the status and a fingerprint
 per secret, never a key; org-wide, listed on the Settings Email card) is not revertable. There is no
 `account` entity: the account's facts are logged on the

@@ -301,9 +301,12 @@ carries no pay link. **Landed in Pass 53 (C6.3g, 2026-12-20):** which payments s
 organization's choice - a tick per kind of payment under the receipts switch (a card on file charged by the office, the nightly
 auto-charge, a pay link, Process card, cash / check / other against an invoice, at a visit, straight on the account), starting
 from Pass 48's rule - and so is who a refund's automatic notice goes to when the payer typed an address on the pay page: the
-Bill To address (the default), the typed address, or both in one message. Still to come: the receipt in
-the technician's hands (C6.3f), the invoice email's wording editable per organization, a copy to the office and the service
-report at finalization (C6.3i), statements in a batch or on a schedule (C6.3e),
+Bill To address (the default), the typed address, or both in one message. **Landed in Pass 54 (C6.3i part 1, 2026-12-21):** the
+invoice email's wording is the organization's own - the subject, the greeting, the opening and an optional closing paragraph, with
+placeholders for the invoice's facts; the balance line, the pay link or auto-charge sentence and the contact line stay fixed, and
+an organization that rewords nothing sends the message it sent before. Still to come: the receipt in
+the technician's hands (C6.3f), a copy to the office and the service
+report at finalization (C6.3i parts 2 and 3), statements in a batch or on a schedule (C6.3e),
 ACH as a designed instrument (C6.4). The Record Payment
 route below still takes the manual methods only - a card payment is never typed in as a record.
 Phase 1 builds the ledger with manual instruments:

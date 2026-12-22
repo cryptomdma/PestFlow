@@ -309,6 +309,7 @@ export const EMAIL_ERROR_CODES = {
   REQUEST_FAILED: "EMAIL_PROVIDER_REQUEST_FAILED",
   WEBHOOK_SECRET_MISSING: "EMAIL_WEBHOOK_SECRET_MISSING",
   WEBHOOK_SIGNATURE_INVALID: "EMAIL_WEBHOOK_SIGNATURE_INVALID",
+  WORDING_INVALID: "EMAIL_WORDING_INVALID",
 } as const;
 export type EmailErrorCode = (typeof EMAIL_ERROR_CODES)[keyof typeof EMAIL_ERROR_CODES];
 
@@ -434,6 +435,8 @@ export interface InvoiceEmailOptions {
   invoiceId: string;
   invoiceNumber: string;
   sentAt: string | Date | null;
+  /** Pass 54: the subject as the organization's wording reads for this invoice right now; the message's own is written when it leaves. */
+  subject: string;
   /** Why this invoice cannot be emailed at all right now (a draft, a void, no provider connected); null = it can. */
   blockedReason: string | null;
   providerConfigured: boolean;
@@ -558,9 +561,153 @@ export function batchEmailItemState(status: string): BatchEmailItemState {
 }
 
 // ---------------------------------------------------------------------------
-// The invoice email (decision 4c): a fixed template, plain text and a simple
-// HTML of the same words - no logo image, no tracking. The office's note,
-// when there is one, is the first paragraph.
+// Pass 54 (PLAN_ROADMAP_V2.md C6.3i part 1; FB-031): the invoice email's
+// wording, editable per organization. Four parts can be reworded - the
+// subject, the greeting, the opening paragraph and an optional closing
+// paragraph (none unless typed). The balance line, the auto-charge sentence,
+// the pay button, the "Questions?" line and the sign-off state facts or carry
+// the link and stay fixed. Each part is one app_settings row; no row = the
+// built-in wording, which is written here with the same placeholders, so a
+// message from an organization that changed nothing is the message of Pass
+// 46 to the character. Plain text only: whatever is typed is escaped in the
+// HTML like every other paragraph.
+// ---------------------------------------------------------------------------
+
+export const INVOICE_EMAIL_WORDING_PARTS = ["subject", "greeting", "opening", "closing"] as const;
+export type InvoiceEmailWordingPart = (typeof INVOICE_EMAIL_WORDING_PARTS)[number];
+
+/** Each part as stored; null = the built-in wording (for the closing: no closing). */
+export type InvoiceEmailWording = Record<InvoiceEmailWordingPart, string | null>;
+
+/** PATCH /api/settings/invoice-email-wording - any of the parts; null or blank puts a part back to the built-in wording. */
+export type InvoiceEmailWordingPatch = Partial<InvoiceEmailWording>;
+
+export const INVOICE_EMAIL_PLACEHOLDERS = ["customer_name", "invoice_number", "invoice_total", "balance_due", "due_date", "company_name"] as const;
+export type InvoiceEmailPlaceholder = (typeof INVOICE_EMAIL_PLACEHOLDERS)[number];
+
+export const INVOICE_EMAIL_PLACEHOLDER_LABELS: Record<InvoiceEmailPlaceholder, string> = {
+  customer_name: "Customer name",
+  invoice_number: "Invoice number",
+  invoice_total: "Invoice total",
+  balance_due: "Balance due",
+  due_date: "Due date",
+  company_name: "Company name",
+};
+
+/** "{{invoice_number}}" - how a placeholder is written in a part. */
+export function invoiceEmailPlaceholderToken(name: InvoiceEmailPlaceholder): string {
+  return `{{${name}}}`;
+}
+
+/** Each part's app_settings key, its name on Settings -> Email, its limit, and the built-in wording. */
+export const INVOICE_EMAIL_WORDING_SETTINGS: Record<InvoiceEmailWordingPart, { key: string; label: string; max: number; multiline: boolean; builtIn: string }> = {
+  subject: { key: "email_invoice_wording_subject", label: "Subject", max: 150, multiline: false, builtIn: "Invoice {{invoice_number}} from {{company_name}}" },
+  greeting: { key: "email_invoice_wording_greeting", label: "Greeting", max: 100, multiline: false, builtIn: "Hello {{customer_name}}," },
+  opening: { key: "email_invoice_wording_opening", label: "Opening paragraph", max: 1000, multiline: true, builtIn: "Your invoice {{invoice_number}} for {{invoice_total}} is attached." },
+  closing: { key: "email_invoice_wording_closing", label: "Closing paragraph", max: 1000, multiline: true, builtIn: "" },
+};
+
+/** GET /api/settings/invoice-email-wording. The company name and the phone are what the preview prints. */
+export interface InvoiceEmailWordingSettings {
+  wording: InvoiceEmailWording;
+  /** True when any part differs from the built-in wording. */
+  customized: boolean;
+  companyName: string;
+  remitToPhone: string | null;
+}
+
+const WORDING_PLACEHOLDER_PATTERN = /\{\{([^{}]*)\}\}/g;
+
+/** A part as it is stored: line ends as \n, trimmed; null when blank or when it is the built-in wording itself. */
+export function normalizeInvoiceEmailWordingPart(part: InvoiceEmailWordingPart, value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const text = value.replace(/\r\n?/g, "\n").trim();
+  return !text || text === INVOICE_EMAIL_WORDING_SETTINGS[part].builtIn ? null : text;
+}
+
+/** Why a part cannot be saved, or null. An unknown placeholder is refused by name; so is a brace pair left open. */
+export function validateInvoiceEmailWordingPart(part: InvoiceEmailWordingPart, value: string): string | null {
+  const { label, max, multiline } = INVOICE_EMAIL_WORDING_SETTINGS[part];
+  if (value.length > max) return `${label}: ${value.length} characters - ${max} at most.`;
+  if (!multiline && /[\r\n]/.test(value)) return `${label}: one line only.`;
+  const known = INVOICE_EMAIL_PLACEHOLDERS.map(invoiceEmailPlaceholderToken).join(", ");
+  const matches = Array.from(value.matchAll(WORDING_PLACEHOLDER_PATTERN));
+  for (const match of matches) {
+    const name = match[1].trim();
+    if (!(INVOICE_EMAIL_PLACEHOLDERS as readonly string[]).includes(name)) {
+      return `${label}: {{${name}}} is not a placeholder. The placeholders are ${known}.`;
+    }
+  }
+  const rest = value.replace(WORDING_PLACEHOLDER_PATTERN, "");
+  if (rest.includes("{{") || rest.includes("}}")) {
+    return `${label}: a "{{" or "}}" stands without its pair. A placeholder is written like {{invoice_number}}; the placeholders are ${known}.`;
+  }
+  return null;
+}
+
+const WORDING_EMPTY_MARK = "\u0000";
+
+/**
+ * A part with its placeholders filled, in one pass (a value that itself
+ * contains braces is never read again). An empty value prints nothing and
+ * the gap it leaves is closed: the space before a comma, a period or a line
+ * end goes, two spaces become one - "Hello {{customer_name}}," with no name
+ * is "Hello,".
+ */
+export function fillInvoiceEmailWording(template: string, values: Record<InvoiceEmailPlaceholder, string>): string {
+  const filled = template.replace(WORDING_PLACEHOLDER_PATTERN, (whole, raw: string) => {
+    const name = raw.trim();
+    if (!(INVOICE_EMAIL_PLACEHOLDERS as readonly string[]).includes(name)) return whole;
+    const value = values[name as InvoiceEmailPlaceholder].split(WORDING_EMPTY_MARK).join("");
+    return value.trim() ? value : WORDING_EMPTY_MARK;
+  });
+  if (!filled.includes(WORDING_EMPTY_MARK)) return filled;
+  return filled
+    .replace(/\u0000(?:[ \t]*\u0000)+/g, WORDING_EMPTY_MARK)
+    .replace(/([ \t]*)\u0000([ \t]*)/g, (whole: string, before: string, after: string, offset: number, full: string) => {
+      if (!before && !after) return "";
+      const previous = offset === 0 ? "\n" : full[offset - 1];
+      const next = offset + whole.length >= full.length ? "\n" : full[offset + whole.length];
+      return previous === "\n" || next === "\n" || ",.!?:;".includes(next) ? "" : " ";
+    });
+}
+
+/** The figures a part's placeholders stand for. */
+export interface InvoiceEmailPlaceholderInput {
+  orgName: string;
+  billToName: string | null;
+  invoiceNumber: string;
+  totalCents: number;
+  balanceDueCents: number;
+  /** YYYY-MM-DD or a Date; null = no due date. */
+  dueDate: string | Date | null;
+}
+
+export function invoiceEmailPlaceholderValues(input: InvoiceEmailPlaceholderInput): Record<InvoiceEmailPlaceholder, string> {
+  return {
+    customer_name: input.billToName?.trim() ?? "",
+    invoice_number: input.invoiceNumber,
+    invoice_total: money(input.totalCents),
+    balance_due: money(input.balanceDueCents),
+    due_date: day(input.dueDate) ?? "",
+    company_name: input.orgName,
+  };
+}
+
+/** The subject in the organization's wording. One that fills to nothing (only empty placeholders) falls back to the built-in subject - a message needs one. */
+export function buildInvoiceEmailSubject(input: InvoiceEmailPlaceholderInput, wording?: InvoiceEmailWording | null): string {
+  const values = invoiceEmailPlaceholderValues(input);
+  const builtIn = INVOICE_EMAIL_WORDING_SETTINGS.subject.builtIn;
+  const own = wording?.subject ? fillInvoiceEmailWording(wording.subject, values).replace(/\s*[\r\n]+\s*/g, " ").trim() : "";
+  return own || fillInvoiceEmailWording(builtIn, values);
+}
+
+// ---------------------------------------------------------------------------
+// The invoice email (decision 4c of Pass 46): plain text and a simple HTML of
+// the same words - no logo image, no tracking. The office's note, when there
+// is one, is the first paragraph after the greeting. Since Pass 54 the
+// subject, the greeting, the opening and a closing paragraph are the
+// organization's own when it has reworded them (above).
 // ---------------------------------------------------------------------------
 
 export interface InvoiceEmailTemplateInput {
@@ -577,6 +724,8 @@ export interface InvoiceEmailTemplateInput {
   note: string | null;
   /** Pass 52 (decision 5b): the nightly auto-charge will take this invoice - the message says so and carries no pay link. `on` is the UTC day (YYYY-MM-DD), null when a charge is already under way. */
   autoCharge?: { cardLabel: string; on: string | null } | null;
+  /** Pass 54: the organization's wording; absent or null = the built-in wording. */
+  wording?: InvoiceEmailWording | null;
 }
 
 export interface BuiltEmail {
@@ -611,15 +760,24 @@ export function invoiceEmailSubject(orgName: string, invoiceNumber: string): str
 }
 
 export function buildInvoiceEmail(input: InvoiceEmailTemplateInput): BuiltEmail {
-  const subject = invoiceEmailSubject(input.orgName, input.invoiceNumber);
-  const greeting = `Hello${input.billToName?.trim() ? ` ${input.billToName.trim()}` : ""},`;
+  const wording = input.wording ?? null;
+  const values = invoiceEmailPlaceholderValues(input);
+  const subject = buildInvoiceEmailSubject(input, wording);
+  const greeting = fillInvoiceEmailWording(wording?.greeting ?? INVOICE_EMAIL_WORDING_SETTINGS.greeting.builtIn, values).trim();
+  const opening = fillInvoiceEmailWording(wording?.opening ?? INVOICE_EMAIL_WORDING_SETTINGS.opening.builtIn, values).trim();
+  const closing = wording?.closing ? fillInvoiceEmailWording(wording.closing, values).trim() : "";
   const paid = input.balanceDueCents <= 0;
   const due = day(input.dueDate);
   const paragraphs: string[] = [];
+  if (greeting) {
+    paragraphs.push(greeting);
+  }
   if (input.note?.trim()) {
     paragraphs.push(input.note.trim());
   }
-  paragraphs.push(`Your invoice ${input.invoiceNumber} for ${money(input.totalCents)} is attached.`);
+  if (opening) {
+    paragraphs.push(opening);
+  }
   if (paid) {
     paragraphs.push("It is paid in full, thank you.");
   } else {
@@ -632,20 +790,26 @@ export function buildInvoiceEmail(input: InvoiceEmailTemplateInput): BuiltEmail 
   const expires = day(input.payLinkExpiresAt);
   const questions = `Questions? Reply to this email${input.remitToPhone?.trim() ? ` or call ${input.remitToPhone.trim()}` : ""}.`;
 
-  const textParts = [greeting, ...paragraphs];
+  const textParts = [...paragraphs];
   if (!paid && input.payLinkUrl) {
     textParts.push(`Pay online: ${input.payLinkUrl}${expires ? ` (good until ${expires})` : ""}`);
+  }
+  if (closing) {
+    textParts.push(closing);
   }
   textParts.push(questions, input.orgName);
   const text = textParts.join("\n\n");
 
   const htmlParagraph = (value: string) => `<p style="margin:0 0 14px 0;">${escapeHtml(value).replace(/\r?\n/g, "<br>")}</p>`;
-  const htmlParts = [htmlParagraph(greeting), ...paragraphs.map(htmlParagraph)];
+  const htmlParts = paragraphs.map(htmlParagraph);
   if (!paid && input.payLinkUrl) {
     htmlParts.push(
       `<p style="margin:0 0 14px 0;"><a href="${escapeHtml(input.payLinkUrl)}" style="display:inline-block;padding:10px 18px;background:#1f2937;color:#ffffff;text-decoration:none;border-radius:6px;">Pay online</a>${expires ? ` <span style="color:#6b7280;">(good until ${escapeHtml(expires)})</span>` : ""}</p>`,
       `<p style="margin:0 0 14px 0;color:#6b7280;font-size:12px;">Or copy this address into your browser: ${escapeHtml(input.payLinkUrl)}</p>`,
     );
+  }
+  if (closing) {
+    htmlParts.push(htmlParagraph(closing));
   }
   htmlParts.push(htmlParagraph(questions), htmlParagraph(input.orgName));
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111827;">${htmlParts.join("")}</div>`;
