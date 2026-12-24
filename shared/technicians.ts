@@ -146,6 +146,16 @@ export const USER_ERROR_CODES = {
   SELF_DEACTIVATE: "USER_SELF_DEACTIVATE",
   /** 409: a user with field history (visits, tickets, crew, preferences, production) stays a technician - mark them Terminated instead. */
   TECHNICIAN_HAS_HISTORY: "TECHNICIAN_HAS_HISTORY",
+  /** 409 (Pass 56): no link for a login the office turned off - turn it on first. */
+  LOGIN_OFF: "USER_LOGIN_OFF",
+  /** 409 (Pass 56): APP_BASE_URL is not set, so a link has no address to start with. */
+  LINK_NO_BASE_URL: "USER_LOGIN_LINK_NO_BASE_URL",
+  /** 404 (Pass 56): the link is unknown, used, expired or withdrawn. */
+  LINK_NOT_FOUND: "LOGIN_LINK_NOT_FOUND",
+  /** 400 (Pass 56): the new password breaks a rule (shared/user-login.ts describePasswordProblem). */
+  PASSWORD_INVALID: "USER_PASSWORD_INVALID",
+  /** 400 (Pass 56): the current password typed to change it is not the current password. */
+  PASSWORD_WRONG: "USER_PASSWORD_WRONG",
 } as const;
 export type UserErrorCode = (typeof USER_ERROR_CODES)[keyof typeof USER_ERROR_CODES];
 

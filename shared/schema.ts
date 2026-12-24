@@ -1749,10 +1749,41 @@ export const users = pgTable("users", {
   color: text("color"),
   technicianNotes: text("technician_notes"),
   technicianStatus: text("technician_status"),
+  // Pass 56 (C5.9): when this person last set a password; null = never, so
+  // they cannot sign in until they accept an invite. Written with the hash
+  // (and by the first sign-in of a login that predates the column), never
+  // through the users write.
+  passwordSetAt: timestamp("password_set_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => ({
   emailIdx: uniqueIndex("users_email_uidx").on(sql`lower(${table.email})`),
+}));
+
+// Pass 56 (C5.9; shared/user-login.ts): the links a person sets a password
+// with - an invite or a reset. Its own table rather than a purpose of
+// `access_tokens`, which belongs to an invoice (invoice_id NOT NULL). Only the
+// token's SHA-256 is kept. Live while `usedAt` and `revokedAt` are null and
+// `expiresAt` is ahead; at most one per user is live. `emailMessageId` names
+// the message that carried it (null = copied by the office), so a message the
+// vendor refuses withdraws its own link. Created by
+// server/user-login-bootstrap.ts with org_id NOT NULL.
+export const userLoginLinks = pgTable("user_login_links", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  purpose: text("purpose").notNull(), // INVITE | PASSWORD_RESET
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  emailMessageId: varchar("email_message_id"),
+  createdByUserId: varchar("created_by_user_id"),
+  createdByLabel: text("created_by_label"),
+  usedAt: timestamp("used_at"),
+  revokedAt: timestamp("revoked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  tokenHash: uniqueIndex("user_login_links_token_hash_uidx").on(table.tokenHash),
+  user: index("user_login_links_user_id_idx").on(table.userId),
 }));
 
 export const auditLogs = pgTable("audit_logs", {
@@ -1856,7 +1887,7 @@ export const emailProviderAccounts = pgTable("email_provider_accounts", {
 export const emailMessages = pgTable("email_messages", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   orgId: varchar("org_id").notNull(),
-  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE | PAYMENT_RETURN_NOTICE | CHARGE_DECLINE_NOTICE (shared/email.ts EMAIL_MESSAGE_KINDS)
+  kind: text("kind").notNull().default("INVOICE"), // INVOICE | STATEMENT | SERVICE_REPORT | PAYMENT_RECEIPT | REFUND_NOTICE | PAYMENT_RETURN_NOTICE | CHARGE_DECLINE_NOTICE | USER_INVITE | PASSWORD_RESET (shared/email.ts EMAIL_MESSAGE_KINDS)
   invoiceId: varchar("invoice_id").references(() => invoices.id),
   // An INVOICE message: the kept copy of the PDF it carried (Pass 50: the
   // copy with that checksum, shared by every message that carried the same
@@ -1878,6 +1909,10 @@ export const emailMessages = pgTable("email_messages", {
   // to has an empty `toAddresses` and is FAILED from the start.
   paymentId: varchar("payment_id").references(() => payments.id),
   paymentRefundId: varchar("payment_refund_id").references(() => paymentRefunds.id),
+  // Pass 56 (C5.9): the PestFlow user a USER_INVITE or PASSWORD_RESET message
+  // is for. While such a message is QUEUED its link is kept in
+  // `payLinkEncrypted`, as a pay link is, and cleared the same way.
+  userId: varchar("user_id").references(() => users.id),
   toAddresses: jsonb("to_addresses").$type<string[]>().notNull(),
   ccAddresses: jsonb("cc_addresses").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   // Pass 55 (C6.3i part 2): the office's addresses this message was copied
@@ -1998,7 +2033,7 @@ export const insertTaxRuleSchema = createInsertSchema(taxRules).omit({ orgId: tr
 export const insertTaxExemptionCertificateSchema = createInsertSchema(taxExemptionCertificates).omit({ orgId: true, id: true, createdAt: true });
 export const insertCommunicationSchema = createInsertSchema(communications).omit({ orgId: true, id: true });
 export const insertAuditLogSchema = createInsertSchema(auditLogs).omit({ orgId: true, id: true, createdAt: true });
-export const insertUserSchema = createInsertSchema(users).omit({ orgId: true, id: true, createdAt: true, updatedAt: true });
+export const insertUserSchema = createInsertSchema(users).omit({ orgId: true, id: true, passwordSetAt: true, createdAt: true, updatedAt: true });
 export const insertOrganizationSchema = createInsertSchema(organizations).omit({ id: true, createdAt: true, updatedAt: true });
 export const insertOutboxEventSchema = createInsertSchema(outboxEvents).omit({ orgId: true, id: true, createdAt: true, processedAt: true, status: true, attempts: true, lastError: true });
 
@@ -2083,6 +2118,7 @@ export type AutoChargeRun = typeof autoChargeRuns.$inferSelect;
 export type PaymentRefund = typeof paymentRefunds.$inferSelect;
 export type PaymentProviderEvent = typeof paymentProviderEvents.$inferSelect;
 export type AccessToken = typeof accessTokens.$inferSelect;
+export type UserLoginLink = typeof userLoginLinks.$inferSelect;
 export type InsertPaymentApplication = z.infer<typeof insertPaymentApplicationSchema>;
 export type CreditMemo = typeof creditMemos.$inferSelect;
 export type InsertCreditMemo = z.infer<typeof insertCreditMemoSchema>;

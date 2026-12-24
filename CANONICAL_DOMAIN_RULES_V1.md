@@ -2267,10 +2267,11 @@ is set; there is no separate technicians table.
 * passwordHash - never leaves the storage: not in `GET /api/users`, `/api/auth/me` or an audit snapshot
 * role - the KEY of one of the org's role profiles (see "Role profile" below); the four built-in keys are
   `admin` | `manager` | `support` | `technician`, and the office's own profiles add theirs
-* status (`active` | `inactive`) - the **LOGIN flag**: only an `active` user may sign in
+* status (`active` | `inactive`) - the **LOGIN flag**: only an `active` user may sign in or stay signed in
   (`server/auth.ts`). A user created from Settings → Users, or minted by the Pass 38 migration, starts
-  `inactive` with an unusable password hash - no password flow exists yet (C5.9), and a field-only
+  `inactive` with an unusable password hash until they accept an invite (Pass 56, below); a field-only
   technician never needs one
+* passwordSetAt nullable (Pass 56) - when the person last set a password; NULL = never, so they have no login yet
 * phone nullable
 * **The technician block** (Pass 38): `technicianStatus` (`ACTIVE` | `INACTIVE` | `TERMINATED`,
   `shared/technicians.ts`; **NULL means "not a technician"** - the column is the marker, there is no
@@ -2285,7 +2286,22 @@ The two statuses are deliberately separate and never folded: a technician who ne
 ACTIVE; a retired technician is TERMINATED (and their login turned off if they had one). Not on the row,
 although earlier drafts of this section listed them: `hireDate`, `homeAddress`, `licenseNumber` (the
 column is `licenseId`, the ticket's copy `technicianLicenseNumber`), `trainingStatus`, `serviceArea`,
-`forcePasswordReset` and `skills` (Smart Schedule's inputs, Phase 9, when they are built).
+and `skills` (Smart Schedule's inputs, Phase 9, when they are built). `forcePasswordReset` was decided against in Pass 56:
+a reset link does its job.
+
+### Canonical rules - signing in (Pass 56, C5.9)
+
+* **A password is typed only by the person it belongs to.** The office sends a link (`MANAGE_SETTINGS`), by email or copied; nobody
+  types, sees or is told someone else's password, and none is ever in a message, an audit row or a log.
+* **An invite** is for a user who never had a password; setting it turns their login on. **A reset** is for one who has a password and
+  whose login is on. Which one a user gets follows from `passwordSetAt`, never from a choice.
+* **A link works once**, for 7 days (invite) or 24 hours (reset), and at most one per user is live: a new link, a password set or
+  changed, the login turned off and a changed email each withdraw it. Only the token's hash is stored (`user_login_links`).
+* **Forgot password** answers the same for every address and emails an active login only. **Changing one's own password** asks for the
+  current one. Either way every other session of that person ends; turning a login off ends all of them.
+* **The setup password is a dev convenience.** It is in the repository, so it can never be chosen, and in production it opens nothing,
+  no demo login is created, and the server's log carries the first admin's one-time link until somebody with Manage Settings has a
+  password of their own.
 
 ### Canonical rules - technicians are users (Pass 38, C5.7)
 
@@ -2374,7 +2390,9 @@ another - with one `update` per agreement and template that moved); it is the fi
 trail and is not revertable. Since Pass 37 (C5.6) the role profiles (`role_profile`: `created` - a clone's row
 naming its source under `clonedFrom` - and `update`, the permission list in both snapshots so the diff names what
 moved) and the users' profile assignments (`user`: `update` with `role` before and after, never the password
-hash) write theirs; neither is revertable. Since Pass 39 (C5.8) every `app_settings` write - the nine Settings
+hash) write theirs; neither is revertable. Since Pass 56 (C5.9) a user's sign-in links and passwords are on the `user` too:
+`login_link_created` / `_revoked` / `_emailed` / `_email_failed` / `_email_bounced` / `_email_complained`, `password_set` (through a
+link; the login flag before and after) and `password_changed` - never a token, a link or a password. Since Pass 39 (C5.8) every `app_settings` write - the nine Settings
 setters behind `PATCH /api/settings/*` - records `app_setting`: `update` on the setting's KEY with the stored value
 before and after (null for a row that did not exist or was deleted), nothing on an unchanged save, never
 revertable (a setting is put back by setting it); the Settings page lists the recent rows org-wide. Since Pass 40

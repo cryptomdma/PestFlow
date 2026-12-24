@@ -42,6 +42,7 @@ import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, 
 import { PaymentProviderError } from "./integrations/payments/types";
 import { AUTO_CHARGE_AUTHORIZATION_METHODS, AUTO_CHARGE_AUTHORIZATION_NOTE_MAX, PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { registerPublicPayRoutes } from "./public-pay-routes";
+import { registerPublicLoginRoutes } from "./public-login-routes";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
 import { USER_STATUSES } from "@shared/users";
 import { HISTORY_REVERT_CODES, type RevertableAuditEntityType } from "@shared/audit";
@@ -1711,6 +1712,9 @@ export async function registerRoutes(
   // routes (/public/pay/:token...) - the other routes outside /api.
   registerPublicPayRoutes(app);
 
+  // Pass 56 (C5.9): the page an invite or a password reset opens.
+  registerPublicLoginRoutes(app);
+
   app.get("/api/payment-provider", async (req, res) => {
     res.json(await req.storage.getPaymentProviderAccount());
   });
@@ -2011,8 +2015,8 @@ export async function registerRoutes(
   // Pass 38 (C5.7): create a user - a person, their role (an ACTIVE profile
   // key, 400 ROLE_PROFILE_UNKNOWN) and, when technicianStatus is set, their
   // technician block. MANAGE_SETTINGS. The row is created with status
-  // 'inactive' and NO password (an unusable hash): a password / invite flow
-  // is a later pass, and a field-only technician never needs one. 400
+  // 'inactive' and NO password (an unusable hash) until they accept an invite
+  // (below); a field-only technician never needs one. 400
   // USER_NAME_REQUIRED / USER_EMAIL_INVALID / USER_EMAIL_TAKEN /
   // USER_STATUS_INVALID. Audited `user` created.
   app.post("/api/users", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
@@ -2036,7 +2040,8 @@ export async function registerRoutes(
   // USER_SELF_DEACTIVATE); a user with field history cannot be made "not a
   // technician" (409 TECHNICIAN_HAS_HISTORY - Terminated retires them).
   // Takes effect on the user's next request (deserializeUser re-reads the
-  // row). No password flow here - a later pass.
+  // row). Turning a login off also ends its sessions and withdraws its link;
+  // a password is never part of this body (Pass 56).
   app.patch("/api/users/:id", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
     try {
       const validated = userUpdateSchema.parse(req.body);
@@ -2047,6 +2052,60 @@ export async function registerRoutes(
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondRoleProfileError(res, e)) return;
       res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 56 (C5.9; shared/user-login.ts): a user's invite or password-reset
+  // link, all MANAGE_SETTINGS. GET /api/users/login-links lists the live ones
+  // (the Users card's badges); GET .../login-link is what the office's dialog
+  // opens with; POST makes a NEW link and is the only answer that carries its
+  // address (redacted in the response log); POST .../email queues a message
+  // with one; DELETE withdraws the live one. Which kind it is follows from
+  // the user: never had a password = an invite. 409 USER_LOGIN_OFF /
+  // USER_LOGIN_LINK_NO_BASE_URL / EMAIL_PROVIDER_NOT_CONFIGURED.
+  const respondLoginLinkError = (res: any, e: any) => {
+    if (e instanceof ZodError) return handleZodError(res, e);
+    if (respondRoleProfileError(res, e) || respondEmailError(res, e)) return;
+    res.status(400).json({ message: e.message });
+  };
+  const userNotFound = (res: any) => res.status(404).json({ code: USER_ERROR_CODES.NOT_FOUND, message: "User not found" });
+
+  app.get("/api/users/login-links", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    res.json(await req.storage.listUserLoginLinks());
+  });
+
+  app.get("/api/users/:id/login-link", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    const data = await req.storage.getUserLoginLinkOptions(req.params.id);
+    if (!data) return userNotFound(res);
+    res.json(data);
+  });
+
+  app.post("/api/users/:id/login-link", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const data = await req.storage.createUserLoginLink(req.params.id, getAuditActor(req));
+      if (!data) return userNotFound(res);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(201).json(data);
+    } catch (e: any) {
+      respondLoginLinkError(res, e);
+    }
+  });
+
+  app.delete("/api/users/:id/login-link", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    const data = await req.storage.revokeUserLoginLink(req.params.id, getAuditActor(req));
+    if (!data) return userNotFound(res);
+    res.json(data);
+  });
+
+  app.post("/api/users/:id/login-link/email", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const { idempotencyKey } = z.object({ idempotencyKey: z.string().uuid() }).strict().parse(req.body ?? {});
+      const data = await req.storage.sendUserLoginLinkEmail(req.params.id, idempotencyKey, getAuditActor(req));
+      if (!data) return userNotFound(res);
+      kickOutboxWorker();
+      res.status(202).json(data);
+    } catch (e: any) {
+      respondLoginLinkError(res, e);
     }
   });
 

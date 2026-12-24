@@ -2,10 +2,15 @@ import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
 import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
-import type { Express, RequestHandler } from "express";
+import type { Express, RequestHandler, Response } from "express";
 import { pool } from "./db";
-import { userStorage, createOrgScopedStorage, type IStorage } from "./storage";
-import { verifyPassword } from "./password";
+import { UserError, userStorage, createOrgScopedStorage, type IStorage } from "./storage";
+import { SETUP_PASSWORD, verifyPassword } from "./password";
+import { createRateLimiter } from "./rate-limit";
+import { kickOutboxWorker } from "./jobs/outbox-worker";
+import { USER_ERROR_CODES } from "@shared/technicians";
+import { z } from "zod";
+import { FORGOT_PASSWORD_ANSWER, LOGIN_ERROR_CODES, LOGIN_RATE_LIMITS } from "@shared/user-login";
 import { can, getPermissionMatrix, type Permission } from "@shared/permissions";
 import type { User } from "@shared/schema";
 
@@ -37,6 +42,19 @@ passport.use(
         return done(null, false, { message: "Invalid email or password" });
       }
 
+      // Pass 56 (C5.9): the setup password is in the repository, so in
+      // production it opens nothing; the boot log prints a link instead
+      // (server/user-login-bootstrap.ts).
+      if (process.env.NODE_ENV === "production" && password === SETUP_PASSWORD) {
+        return done(null, false, { message: "This login still has the password the software came with, which does not work here. Set a new one with a link from your office, \"Forgot password?\" or the server's log." });
+      }
+
+      // A login from before Pass 56 whose password was never recorded: it works, so it has one.
+      if (!user.passwordSetAt) {
+        await userStorage.recordPasswordSet(user.id);
+        user.passwordSetAt = new Date();
+      }
+
       return done(null, sanitizeUser(user));
     } catch (err) {
       return done(err as Error);
@@ -51,7 +69,8 @@ passport.serializeUser((user, done) => {
 passport.deserializeUser(async (id: string, done) => {
   try {
     const user = await userStorage.getUser(id);
-    if (!user) {
+    // Pass 56 (C5.9): a login turned off while signed in is signed out on the next request.
+    if (!user || user.status !== "active") {
       return done(null, false);
     }
 
@@ -120,13 +139,33 @@ export function requirePermission(permission: Permission): RequestHandler<any> {
   };
 }
 
+// Pass 56 (C5.9): in this process's memory, like the pay link's
+// (server/rate-limit.ts). Only WRONG passwords count toward the sign-in limits.
+const failuresPerEmail = createRateLimiter(LOGIN_RATE_LIMITS.failuresPerEmail);
+const failuresPerIp = createRateLimiter(LOGIN_RATE_LIMITS.failuresPerIp);
+const forgotPerEmail = createRateLimiter(LOGIN_RATE_LIMITS.forgotPerEmail);
+const forgotPerIp = createRateLimiter(LOGIN_RATE_LIMITS.forgotPerIp);
+
+const forgotPasswordSchema = z.object({ email: z.string().trim().min(1).max(200) }).strict();
+const changePasswordSchema = z.object({ currentPassword: z.string().max(1000), newPassword: z.string().max(1000) }).strict();
+
+const tooManyTries = (res: Response) =>
+  res.status(429).json({ code: LOGIN_ERROR_CODES.RATE_LIMITED, message: "Too many tries. Please wait 15 minutes and try again, or use \"Forgot password?\"." });
+
 export function registerAuthRoutes(app: Express) {
   app.post("/api/auth/login", (req, res, next) => {
+    const email = String(req.body?.email ?? "").trim().toLowerCase();
+    const ip = req.ip || "unknown";
+    if (failuresPerEmail.isExhausted(email) || failuresPerIp.isExhausted(ip)) {
+      return tooManyTries(res);
+    }
     passport.authenticate(
       "local",
       (err: Error | null, user: Express.User | false, info: { message?: string } | undefined) => {
         if (err) return next(err);
         if (!user) {
+          failuresPerEmail.consume(email);
+          failuresPerIp.consume(ip);
           return res.status(401).json({ message: info?.message || "Invalid email or password" });
         }
 
@@ -149,6 +188,43 @@ export function registerAuthRoutes(app: Express) {
         res.status(204).end();
       });
     });
+  });
+
+  // Pass 56 (C5.9): "Forgot password?" on the sign-in page. ONE answer for
+  // every address, given before anything is looked up, so neither the words
+  // nor the time say who has a login here. An address with an active login is
+  // emailed a link through that organization's own provider; anything else -
+  // an unknown address, a login turned off, no provider - sends nothing.
+  app.post("/api/auth/forgot-password", (req, res) => {
+    const parsed = forgotPasswordSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ message: "Enter your email address." });
+    if (!forgotPerIp.consume(req.ip || "unknown")) {
+      return res.status(429).json({ code: LOGIN_ERROR_CODES.RATE_LIMITED, message: "Too many tries. Please wait an hour and try again, or ask your office for a link." });
+    }
+    res.json({ message: FORGOT_PASSWORD_ANSWER });
+    const email = parsed.data.email.toLowerCase();
+    if (!forgotPerEmail.consume(email)) return;
+    void (async () => {
+      const user = await userStorage.getUserByEmail(email);
+      if (!user || user.status !== "active" || !user.orgId) return;
+      if (await createOrgScopedStorage(user.orgId).requestPasswordReset(user.id)) kickOutboxWorker();
+    })().catch((error) => console.error("Forgot password error:", error instanceof Error ? error.message : error));
+  });
+
+  // Changing one's own password: any signed-in user, the current one asked for.
+  app.post("/api/auth/change-password", requireAuth, async (req, res, next) => {
+    const parsed = changePasswordSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ message: "Enter your current password and a new one." });
+    const user = req.user!;
+    if (failuresPerEmail.isExhausted(user.email)) return tooManyTries(res);
+    try {
+      await createOrgScopedStorage(user.orgId).changeOwnPassword(user.id, parsed.data.currentPassword, parsed.data.newPassword, req.sessionID);
+      res.status(204).end();
+    } catch (error) {
+      if (!(error instanceof UserError)) return next(error);
+      if (error.code === USER_ERROR_CODES.PASSWORD_WRONG && error.status === 400) failuresPerEmail.consume(user.email);
+      res.status(error.status).json({ code: error.code, message: error.message });
+    }
   });
 
   app.get("/api/auth/me", (req, res) => {

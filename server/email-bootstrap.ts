@@ -84,6 +84,8 @@ export async function bootstrapEmail(): Promise<void> {
     // notice's refund. Nullable, no backfill: no earlier message has one.
     ["payment_id", "payments", "email_messages_payment_id_payments_id_fk"],
     ["payment_refund_id", "payment_refunds", "email_messages_payment_refund_id_payment_refunds_id_fk"],
+    // Pass 56 (C5.9): the PestFlow user an invite or a password reset is for.
+    ["user_id", "users", "email_messages_user_id_users_id_fk"],
   ];
   for (const [column, target, constraint] of emailMessageColumns) {
     const existing = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_messages' AND column_name = ${column}`);

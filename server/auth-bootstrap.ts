@@ -1,9 +1,8 @@
 import { sql } from "drizzle-orm";
 import { db } from "./db";
-import { hashPassword } from "./password";
+import { SETUP_PASSWORD, hashPassword, unusablePasswordHash, verifyPassword } from "./password";
 
 const DEFAULT_ADMIN_EMAIL = "admin@heritage.local";
-const DEFAULT_ADMIN_PASSWORD = "ChangeMe123!";
 
 const DEMO_ROLE_USERS: Array<{ firstName: string; lastName: string; email: string; role: string }> = [
   { firstName: "Heritage", lastName: "Manager", email: "manager@heritage.local", role: "manager" },
@@ -33,6 +32,26 @@ const TECHNICIAN_COLUMNS: ReadonlyArray<{ column: string; type: string }> = [
   { column: "technician_status", type: "text" },
 ];
 
+// Pass 56 (C5.9): users.password_set_at - when the person last set a password
+// (null = never: no login until they accept an invite). An established
+// database gets the column once; the logins that already work with the setup
+// password are recorded as having one. Any other login on file (a password
+// written by SQL, say) is recorded by its next sign-in (server/auth.ts), so
+// nobody who could sign in before is asked for anything.
+async function addPasswordSetAt(): Promise<void> {
+  const present = await db.execute(sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'password_set_at'`);
+  if (present.rows.length) return;
+  await db.execute(sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set_at timestamp`);
+  const existing = await db.execute(sql`SELECT id, password_hash FROM users WHERE status = 'active'`);
+  let recorded = 0;
+  for (const row of existing.rows as Array<{ id: string; password_hash: string }>) {
+    if (!(await verifyPassword(SETUP_PASSWORD, row.password_hash))) continue;
+    await db.execute(sql`UPDATE users SET password_set_at = now() WHERE id = ${row.id}`);
+    recorded += 1;
+  }
+  console.log(`[auth-bootstrap] Pass 56: added column users.password_set_at (null = no password yet) - ${recorded} login(s) on the setup password recorded`);
+}
+
 export async function bootstrapAuth(): Promise<void> {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS users (
@@ -48,6 +67,7 @@ export async function bootstrapAuth(): Promise<void> {
       color text,
       technician_notes text,
       technician_status text,
+      password_set_at timestamp,
       created_at timestamp NOT NULL DEFAULT now(),
       updated_at timestamp NOT NULL DEFAULT now()
     )
@@ -73,23 +93,32 @@ export async function bootstrapAuth(): Promise<void> {
   `);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS session_expire_idx ON session (expire)`);
 
+  await addPasswordSetAt();
+
+  const production = process.env.NODE_ENV === "production";
   const existing = await db.execute(sql`SELECT id FROM users LIMIT 1`);
   if (existing.rows.length === 0) {
-    const passwordHash = await hashPassword(DEFAULT_ADMIN_PASSWORD);
+    // Pass 56: in production the first admin has no password at all - the
+    // boot prints a one-time link to set one (server/user-login-bootstrap.ts).
+    const passwordHash = production ? await unusablePasswordHash() : await hashPassword(SETUP_PASSWORD);
     await db.execute(sql`
-      INSERT INTO users (first_name, last_name, email, password_hash, role, status)
-      VALUES ('Heritage', 'Admin', ${DEFAULT_ADMIN_EMAIL}, ${passwordHash}, 'admin', 'active')
+      INSERT INTO users (first_name, last_name, email, password_hash, role, status, password_set_at)
+      VALUES ('Heritage', 'Admin', ${DEFAULT_ADMIN_EMAIL}, ${passwordHash}, 'admin', 'active', ${production ? sql`NULL` : sql`now()`})
     `);
-    console.log(`Seeded default admin user: ${DEFAULT_ADMIN_EMAIL} / ${DEFAULT_ADMIN_PASSWORD} (change this password)`);
+    console.log(production ? `Seeded the first admin user: ${DEFAULT_ADMIN_EMAIL} (no password yet)` : `Seeded default admin user: ${DEFAULT_ADMIN_EMAIL} / ${SETUP_PASSWORD} (change this password)`);
   }
+
+  // The demo logins share a password that is in the repository, so a
+  // production boot creates none (Pass 56).
+  if (production) return;
 
   // One demo login per non-admin role, for exercising the RBAC matrix.
   // Same shared password as the admin seed - local/test-data only.
   for (const demoUser of DEMO_ROLE_USERS) {
-    const passwordHash = await hashPassword(DEFAULT_ADMIN_PASSWORD);
+    const passwordHash = await hashPassword(SETUP_PASSWORD);
     await db.execute(sql`
-      INSERT INTO users (first_name, last_name, email, password_hash, role, status)
-      VALUES (${demoUser.firstName}, ${demoUser.lastName}, ${demoUser.email}, ${passwordHash}, ${demoUser.role}, 'active')
+      INSERT INTO users (first_name, last_name, email, password_hash, role, status, password_set_at)
+      VALUES (${demoUser.firstName}, ${demoUser.lastName}, ${demoUser.email}, ${passwordHash}, ${demoUser.role}, 'active', now())
       ON CONFLICT ((lower(email))) DO NOTHING
     `);
   }

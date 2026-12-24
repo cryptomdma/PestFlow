@@ -28,6 +28,7 @@ import {
   productionValueEntries,
   noteRevisions,
   users,
+  userLoginLinks,
   paymentProviderAccounts,
   paymentProviderCustomers,
   paymentMethods,
@@ -38,7 +39,7 @@ import {
   paymentProviderEvents,
   accessTokens,
   type AccessToken,
-  type User, type InsertUser, type UserSummary,
+  type User, type InsertUser, type UserSummary, type UserLoginLink,
   type Account,
   type Customer, type InsertCustomer,
   type Contact, type InsertContact,
@@ -263,8 +264,21 @@ import { formatCents } from "@shared/money";
 import { buildBillingPlanSnapshot as buildSharedBillingPlanSnapshot, isScheduleBilledPlan } from "@shared/billing-plan";
 import { isPlausibleUserEmail, isUserStatus, normalizeUserEmail, sortUsersByName, userDisplayName } from "@shared/users";
 import { USER_ERROR_CODES, describeTechnicianHistory, isTechnicianStatus, technicianSummariesFromUsers, type UserErrorCode } from "@shared/technicians";
-import { hashPassword } from "./password";
-import { randomBytes } from "crypto";
+import { SETUP_PASSWORD, hashPassword, unusablePasswordHash, verifyPassword } from "./password";
+import {
+  FORGOT_PASSWORD_ACTOR_LABEL,
+  LOGIN_LINK_GENERIC_MESSAGE,
+  LOGIN_LINK_LABELS,
+  LOGIN_LINK_TTL_HOURS,
+  SET_PASSWORD_PAGE_PREFIX,
+  describePasswordProblem,
+  type LoginLinkPurpose,
+  type PublicLoginLinkView,
+  type UserLoginLinkCreated,
+  type UserLoginLinkInfo,
+  type UserLoginLinkOptions,
+} from "@shared/user-login";
+import { randomBytes, randomUUID } from "crypto";
 import {
   PAY_LINK_COLLECTOR_LABEL,
   PAY_LINK_ERROR_CODES,
@@ -517,6 +531,9 @@ import {
   refundNoticeEmailSubject,
   returnedPaymentNoticeSubject,
   serviceReportEmailSubject,
+  loginLinkEmailSubject,
+  buildLoginLinkEmail,
+  isLoginEmailKind,
   statementEmailSubject,
   type BuiltEmail,
   type DocumentEmailOptions,
@@ -1594,6 +1611,17 @@ export async function findAccessTokenOrgId(tokenHash: string): Promise<string | 
   return row?.orgId ?? null;
 }
 
+/** Pass 56 (C5.9): the org an invite or password-reset token belongs to - the public set-password route's only unscoped read, as for a pay link above. */
+export async function findUserLoginLinkOrgId(tokenHash: string): Promise<string | null> {
+  const [row] = await db.select({ orgId: userLoginLinks.orgId }).from(userLoginLinks).where(eq(userLoginLinks.tokenHash, tokenHash));
+  return row?.orgId ?? null;
+}
+
+/** Pass 56 (C5.9): ends a user's signed-in sessions (server/auth.ts's store), except the one named. */
+async function endUserSessions(executor: Pick<typeof db, "execute">, userId: string, exceptSessionId?: string | null): Promise<void> {
+  await executor.execute(sql`DELETE FROM session WHERE sess::jsonb->'passport'->>'user' = ${userId} AND sid <> ${exceptSessionId ?? ""}`);
+}
+
 /** Pass 43: the bank's 3-D Secure prompt opened in the office browser and was not completed - the intent is cancelled, the attempt kept as FAILED. */
 const PROCESS_CARD_AUTHENTICATION_INCOMPLETE_MESSAGE =
   "The bank asked the cardholder to authenticate this payment and that was not completed. The card was not charged.";
@@ -2262,6 +2290,16 @@ export interface IStorage {
   // the role through the Pass 37 rules. Audited `user` created / update.
   createUser(data: UserCreateInput, context?: RoleProfileWriteContext): Promise<UserSummary>;
   updateUser(userId: string, data: UserUpdateInput, context?: RoleProfileWriteContext): Promise<UserSummary | undefined>;
+  /** Pass 56 (C5.9): the live invite and password-reset links of the org's users, one per user at most. */
+  listUserLoginLinks(): Promise<UserLoginLinkInfo[]>;
+  getUserLoginLinkOptions(userId: string): Promise<UserLoginLinkOptions | undefined>;
+  createUserLoginLink(userId: string, actor?: AuditActor | null, emailMessageId?: string | null): Promise<UserLoginLinkCreated | undefined>;
+  revokeUserLoginLink(userId: string, actor?: AuditActor | null): Promise<{ revokedCount: number } | undefined>;
+  sendUserLoginLinkEmail(userId: string, idempotencyKey: string, actor?: AuditActor | null): Promise<EmailMessageInfo | undefined>;
+  requestPasswordReset(userId: string): Promise<boolean>;
+  getPublicLoginLink(tokenHash: string): Promise<PublicLoginLinkView | undefined>;
+  setPasswordWithLoginLink(tokenHash: string, password: string): Promise<User>;
+  changeOwnPassword(userId: string, currentPassword: string, newPassword: string, sessionId: string): Promise<void>;
 
   getServices(): Promise<Service[]>;
   getServicesByLocation(locationId: string): Promise<Service[]>;
@@ -5932,7 +5970,8 @@ export class DatabaseStorage implements IStorage {
   // Pass 12: the org's users, sanitized at the query - the hash column is
   // never selected - in the order every user selector lists them. Since
   // Pass 38 the row carries the technician block (phone, licenseId, color,
-  // technicianNotes, technicianStatus).
+  // technicianNotes, technicianStatus), and since Pass 56 when the person
+  // last set a password (null = no login yet).
   async getUsers(): Promise<UserSummary[]> {
     const rows = await db
       .select({
@@ -5948,6 +5987,7 @@ export class DatabaseStorage implements IStorage {
         color: users.color,
         technicianNotes: users.technicianNotes,
         technicianStatus: users.technicianStatus,
+        passwordSetAt: users.passwordSetAt,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -7513,8 +7553,8 @@ export class DatabaseStorage implements IStorage {
   // flag (status), the role (the Pass 37 rules above) and the technician
   // block - phone, licenseId, color, technicianNotes and technicianStatus,
   // the FIELD flag (shared/technicians.ts). A created user has no password:
-  // status 'inactive' and an unusable hash until a password / invite flow
-  // exists (a later pass) - a field-only technician never needs one. The
+  // status 'inactive' and an unusable hash until they accept an invite (Pass
+  // 56, below) - a field-only technician never needs one. The
   // refusals: USER_NAME_REQUIRED / USER_EMAIL_INVALID / USER_EMAIL_TAKEN /
   // USER_STATUS_INVALID (400), USER_SELF_DEACTIVATE (409: the acting user
   // cannot turn their own login off), TECHNICIAN_HAS_HISTORY (409: a user
@@ -7605,7 +7645,7 @@ export class DatabaseStorage implements IStorage {
           firstName,
           lastName,
           email,
-          passwordHash: await hashPassword(randomBytes(32).toString("hex")),
+          passwordHash: await unusablePasswordHash(),
           role,
           status: "inactive",
           phone: data.phone?.trim() || null,
@@ -7672,9 +7712,305 @@ export class DatabaseStorage implements IStorage {
       if (changed.includes("status") || changed.includes("role")) {
         await this.assertActiveSettingsManagerRemainsTx(tx);
       }
+      // Pass 56 (C5.9): a login turned off is off now - the sessions end and
+      // any link out is withdrawn; a link sent to the old address dies with it.
+      if (changed.includes("status") && row.status !== "active") {
+        await endUserSessions(tx, row.id);
+      }
+      if ((changed.includes("status") && row.status !== "active") || changed.includes("email")) {
+        await this.revokeLiveLoginLinksTx(tx, row, context?.actor);
+      }
       return row;
     });
     return updated ? this.userAuditSnapshot(updated) : undefined;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pass 56 (PLAN_ROADMAP_V2.md C5.9; shared/user-login.ts): invites, password
+  // resets and changing one's own password. The office never types a password:
+  // it makes a LINK - copied, or emailed through the port as one
+  // email_messages row and one outbox job like every message - and the person
+  // sets their own on a public page. A link works once; making one, setting a
+  // password, turning the login off and changing the email withdraw whatever
+  // was live, under the user row's lock, so at most one is ever live. A user
+  // who never had a password gets an INVITE, and accepting it turns their
+  // login on; anyone else gets a PASSWORD_RESET, refused while the office has
+  // their login off (409 USER_LOGIN_OFF). Audited on the `user`, never with
+  // the token, the link or a password.
+  // ---------------------------------------------------------------------------
+
+  private loginLinkPurposeOf(user: Pick<User, "passwordSetAt">): LoginLinkPurpose {
+    return user.passwordSetAt ? "PASSWORD_RESET" : "INVITE";
+  }
+
+  private describeLoginLinkBlock(user: User): UserError | null {
+    if (user.passwordSetAt && user.status !== "active") {
+      return new UserError(409, USER_ERROR_CODES.LOGIN_OFF, `${userDisplayName(user)}'s login is off - turn it on first (Edit), then send a new password link`);
+    }
+    if (!getAppBaseUrl()) {
+      return new UserError(409, USER_ERROR_CODES.LINK_NO_BASE_URL, `${APP_BASE_URL_ENV} is not set to this site's address, so a link cannot be made. Set it in .env and restart the server.`);
+    }
+    return null;
+  }
+
+  private loginLinkInfo(row: UserLoginLink): UserLoginLinkInfo {
+    return { userId: row.userId, purpose: row.purpose as LoginLinkPurpose, expiresAt: row.expiresAt, createdAt: row.createdAt, createdByLabel: row.createdByLabel };
+  }
+
+  private liveLoginLinkWhere(...extra: Array<SQL | undefined>) {
+    return and(eq(userLoginLinks.orgId, this.orgId), isNull(userLoginLinks.usedAt), isNull(userLoginLinks.revokedAt), gt(userLoginLinks.expiresAt, new Date()), ...extra);
+  }
+
+  /** Withdraws the user's live link, if one is out; audited only when `actor` is given (a new link replacing it says so itself). Runs under the user's row lock. */
+  private async revokeLiveLoginLinksTx(tx: DbTransaction, user: User, actor?: AuditActor | null): Promise<number> {
+    const revoked = await tx.update(userLoginLinks).set({ revokedAt: new Date() }).where(this.liveLoginLinkWhere(eq(userLoginLinks.userId, user.id))).returning();
+    if (revoked.length && actor) {
+      await this.recordAuditLogTx(tx, { entityType: "user", entityId: user.id, action: "login_link_revoked", actor, after: { link: LOGIN_LINK_LABELS[revoked[0].purpose as LoginLinkPurpose], email: user.email } });
+    }
+    return revoked.length;
+  }
+
+  private async lockUserTx(tx: DbTransaction, userId: string): Promise<User | undefined> {
+    const [user] = await tx.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId))).for("update");
+    return user;
+  }
+
+  async listUserLoginLinks(): Promise<UserLoginLinkInfo[]> {
+    const rows = await db.select().from(userLoginLinks).where(this.liveLoginLinkWhere()).orderBy(desc(userLoginLinks.createdAt));
+    return rows.map((row) => this.loginLinkInfo(row));
+  }
+
+  async getUserLoginLinkOptions(userId: string): Promise<UserLoginLinkOptions | undefined> {
+    const [user] = await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+    if (!user) return undefined;
+    const [live] = await db.select().from(userLoginLinks).where(this.liveLoginLinkWhere(eq(userLoginLinks.userId, user.id))).limit(1);
+    const account = await this.readActiveEmailProviderAccountTx(db);
+    return {
+      userId: user.id,
+      email: user.email,
+      purpose: this.loginLinkPurposeOf(user),
+      blockedReason: this.describeLoginLinkBlock(user)?.message ?? null,
+      emailBlockedReason: account ? null : "No email provider is connected (Settings -> Email), so copy the link and send it yourself.",
+      fromLabel: account ? formatEmailSender(account.fromName, account.fromAddress!) : null,
+      redirectTo: account?.redirectTo ?? null,
+      live: live ? this.loginLinkInfo(live) : null,
+    };
+  }
+
+  async createUserLoginLink(userId: string, actor?: AuditActor | null, emailMessageId?: string | null): Promise<UserLoginLinkCreated | undefined> {
+    return db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, userId);
+      if (!user) return undefined;
+      const block = this.describeLoginLinkBlock(user);
+      if (block) throw block;
+      const purpose = this.loginLinkPurposeOf(user);
+      const replaced = await this.revokeLiveLoginLinksTx(tx, user);
+      const { token, tokenHash } = mintPayLinkToken();
+      const [row] = await tx
+        .insert(userLoginLinks)
+        .values({
+          orgId: this.orgId,
+          userId: user.id,
+          purpose,
+          tokenHash,
+          expiresAt: new Date(Date.now() + LOGIN_LINK_TTL_HOURS[purpose] * 60 * 60 * 1000),
+          emailMessageId: emailMessageId ?? null,
+          createdByUserId: actor?.userId ?? null,
+          createdByLabel: actor?.actorLabel ?? null,
+        })
+        .returning();
+      // An emailed link gets its row when the message leaves (login_link_emailed).
+      if (!emailMessageId) {
+        await this.recordAuditLogTx(tx, { entityType: "user", entityId: user.id, action: "login_link_created", actor, after: { link: LOGIN_LINK_LABELS[purpose], email: user.email, expiresAt: row.expiresAt, ...(replaced ? { replacedAnEarlierLink: true } : {}) } });
+      }
+      return { ...this.loginLinkInfo(row), loginLinkUrl: `${getAppBaseUrl()}${SET_PASSWORD_PAGE_PREFIX}${token}` };
+    });
+  }
+
+  async revokeUserLoginLink(userId: string, actor?: AuditActor | null): Promise<{ revokedCount: number } | undefined> {
+    return db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, userId);
+      if (!user) return undefined;
+      return { revokedCount: await this.revokeLiveLoginLinksTx(tx, user, actor ?? SYSTEM_AUDIT_ACTOR) };
+    });
+  }
+
+  // The message is written QUEUED with its job; the link is made when it
+  // leaves (prepareLoginLinkEmail), as a pay link is.
+  async sendUserLoginLinkEmail(userId: string, idempotencyKey: string, actor?: AuditActor | null): Promise<EmailMessageInfo | undefined> {
+    const [user] = await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+    if (!user) return undefined;
+    const block = this.describeLoginLinkBlock(user);
+    if (block) throw block;
+    const address = normalizeEmailAddress(user.email);
+    if (!address) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.ADDRESS_INVALID, `${user.email} is not an address a message can be sent to - correct it on Edit, or copy the link`);
+    }
+    if (!(await this.readActiveEmailProviderAccountTx(db))) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one under Settings -> Email, or copy the link.");
+    }
+    const purpose = this.loginLinkPurposeOf(user);
+    const answerExisting = async (): Promise<EmailMessageInfo | null> => {
+      const [existing] = await db.select().from(emailMessages).where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, idempotencyKey)));
+      if (!existing) return null;
+      if (existing.userId !== user.id) {
+        throw new EmailProviderError(409, EMAIL_ERROR_CODES.KEY_REUSED, "This request key was already used for another message - reopen the dialog and send again");
+      }
+      return this.describeEmailMessage(existing, null, `${LOGIN_LINK_LABELS[purpose]} - ${userDisplayName(user)}`);
+    };
+    const repeated = await answerExisting();
+    if (repeated) return repeated;
+    try {
+      const row = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(emailMessages)
+          .values({
+            orgId: this.orgId,
+            kind: purpose === "INVITE" ? "USER_INVITE" : "PASSWORD_RESET",
+            userId: user.id,
+            toAddresses: [address],
+            ccAddresses: [],
+            subject: loginLinkEmailSubject(await this.orgNameTx(tx), purpose),
+            includePayLink: false,
+            status: "QUEUED",
+            idempotencyKey,
+            sentByUserId: actor?.userId ?? null,
+            sentByLabel: actor?.actorLabel ?? null,
+          })
+          .returning();
+        const payload: SendEmailJobPayload = { messageId: inserted.id };
+        await recordOutboxEvent(tx, { orgId: this.orgId, port: EMAIL_OUTBOX_PORT, eventType: EMAIL_SEND_EVENT_TYPE, payload, idempotencyKey: `email:${inserted.id}` });
+        return inserted;
+      });
+      return this.describeEmailMessage(row, null, `${LOGIN_LINK_LABELS[purpose]} - ${userDisplayName(user)}`);
+    } catch (err: any) {
+      const winner = err?.code === "23505" ? await answerExisting() : null;
+      if (winner) return winner;
+      throw err;
+    }
+  }
+
+  /** "Forgot password?" for one active login: queues the reset and says whether it did. Whatever stops it (no provider, no APP_BASE_URL) is for the log, never for the person asking. */
+  async requestPasswordReset(userId: string): Promise<boolean> {
+    try {
+      return !!(await this.sendUserLoginLinkEmail(userId, randomUUID(), { userId: null, actorLabel: FORGOT_PASSWORD_ACTOR_LABEL }));
+    } catch (error) {
+      if (!(error instanceof UserError) && !(error instanceof EmailProviderError)) throw error;
+      console.warn(`[login] a password reset was asked for and not sent: ${error.message}`);
+      return false;
+    }
+  }
+
+  // What the worker sends for an invite or a reset. The link is made ONCE per
+  // message and kept encrypted on the row while it is QUEUED, so a retry
+  // sends the same body; if a newer link was made meanwhile, this one is
+  // already dead and the message is not sent.
+  private async prepareLoginLinkEmail(message: EmailMessageRow, branding: InvoiceDocumentBranding): Promise<{ failure: string } | { built: BuiltEmail; attachments: EmailAttachmentFile[]; remitToEmail: string | null }> {
+    const [user] = message.userId ? await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, message.userId))) : [];
+    const purpose: LoginLinkPurpose = message.kind === "USER_INVITE" ? "INVITE" : "PASSWORD_RESET";
+    if (!user) return { failure: "The user no longer exists, so no link was sent." };
+    if (this.loginLinkPurposeOf(user) !== purpose) return { failure: "They have already set their password, so the invite was not sent." };
+    const block = this.describeLoginLinkBlock(user);
+    if (block) return { failure: block.message };
+    let url: string;
+    if (message.payLinkEncrypted) {
+      const [live] = await db.select({ id: userLoginLinks.id }).from(userLoginLinks).where(this.liveLoginLinkWhere(eq(userLoginLinks.emailMessageId, message.id)));
+      if (!live) return { failure: "A newer link was made before this message could leave, so it was not sent." };
+      url = JSON.parse(decryptCredential(message.payLinkEncrypted)).url;
+    } else {
+      const created = await this.createUserLoginLink(user.id, { userId: message.sentByUserId, actorLabel: message.sentByLabel }, message.id);
+      if (!created) return { failure: "The user no longer exists, so no link was sent." };
+      url = created.loginLinkUrl;
+      await db
+        .update(emailMessages)
+        .set({ payLinkEncrypted: encryptCredential(JSON.stringify({ url })) })
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+    }
+    return {
+      built: buildLoginLinkEmail({ orgName: branding.orgName, firstName: user.firstName, purpose, email: user.email, url }),
+      attachments: [],
+      remitToEmail: branding.remitToEmail,
+    };
+  }
+
+  /** The live link behind a token and the user it is for; undefined for every link that opens nothing. */
+  private async readLiveLoginLink(reader: DbReader, tokenHash: string): Promise<{ link: UserLoginLink; user: User } | undefined> {
+    const [found] = await reader
+      .select({ link: userLoginLinks, user: users })
+      .from(userLoginLinks)
+      .innerJoin(users, eq(users.id, userLoginLinks.userId))
+      .where(this.liveLoginLinkWhere(eq(userLoginLinks.tokenHash, tokenHash)));
+    return found;
+  }
+
+  async getPublicLoginLink(tokenHash: string): Promise<PublicLoginLinkView | undefined> {
+    const found = await this.readLiveLoginLink(db, tokenHash);
+    if (!found) return undefined;
+    return { purpose: found.link.purpose as LoginLinkPurpose, orgName: await this.orgNameTx(db), firstName: found.user.firstName, email: found.user.email };
+  }
+
+  private assertNewPassword(password: string, email: string): void {
+    const problem = describePasswordProblem(password, email) ?? (password === SETUP_PASSWORD ? "Pick another password - this one came with the software." : null);
+    if (problem) throw new UserError(400, USER_ERROR_CODES.PASSWORD_INVALID, problem);
+  }
+
+  /** The person sets their password through a link: the link is spent, an invite turns their login on, and anywhere they were signed in is signed out. */
+  async setPasswordWithLoginLink(tokenHash: string, password: string): Promise<User> {
+    const dead = () => new UserError(404, USER_ERROR_CODES.LINK_NOT_FOUND, LOGIN_LINK_GENERIC_MESSAGE);
+    const before = await this.readLiveLoginLink(db, tokenHash);
+    if (!before) throw dead();
+    this.assertNewPassword(password, before.user.email);
+    const passwordHash = await hashPassword(password);
+    return db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, before.user.id);
+      // Read again under the lock: two tabs, or a withdrawal in between.
+      const live = user ? await this.readLiveLoginLink(tx, tokenHash) : undefined;
+      if (!user || !live) throw dead();
+      const purpose = live.link.purpose as LoginLinkPurpose;
+      const now = new Date();
+      await tx.update(userLoginLinks).set({ usedAt: now }).where(eq(userLoginLinks.id, live.link.id));
+      const [row] = await tx
+        .update(users)
+        .set({ passwordHash, passwordSetAt: now, updatedAt: now, ...(purpose === "INVITE" ? { status: "active" } : {}) })
+        .where(and(eq(users.orgId, this.orgId), eq(users.id, user.id)))
+        .returning();
+      await endUserSessions(tx, user.id);
+      await this.recordAuditLogTx(tx, {
+        entityType: "user",
+        entityId: user.id,
+        action: "password_set",
+        actor: { userId: user.id, actorLabel: userDisplayName(user) },
+        before: { status: user.status },
+        after: { status: row.status, through: LOGIN_LINK_LABELS[purpose] },
+      });
+      return row;
+    });
+  }
+
+  /** A signed-in person changes their own password: the current one is asked for, and every other place they are signed in is signed out. */
+  async changeOwnPassword(userId: string, currentPassword: string, newPassword: string, sessionId: string): Promise<void> {
+    const [found] = await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+    if (!found) throw new UserError(404, USER_ERROR_CODES.NOT_FOUND, "User not found");
+    if (!(await verifyPassword(currentPassword, found.passwordHash))) {
+      throw new UserError(400, USER_ERROR_CODES.PASSWORD_WRONG, "That is not your current password.");
+    }
+    this.assertNewPassword(newPassword, found.email);
+    if (newPassword === currentPassword) {
+      throw new UserError(400, USER_ERROR_CODES.PASSWORD_INVALID, "Pick a password different from the current one.");
+    }
+    const passwordHash = await hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, userId);
+      // The password moved between the check and the lock (a reset link, another tab): nothing is overwritten.
+      if (!user || user.passwordHash !== found.passwordHash) {
+        throw new UserError(409, USER_ERROR_CODES.PASSWORD_WRONG, "Your password was changed somewhere else just now - sign in again.");
+      }
+      const now = new Date();
+      await tx.update(users).set({ passwordHash, passwordSetAt: now, updatedAt: now }).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+      await this.revokeLiveLoginLinksTx(tx, user);
+      await endUserSessions(tx, userId, sessionId);
+      await this.recordAuditLogTx(tx, { entityType: "user", entityId: userId, action: "password_changed", actor: { userId, actorLabel: userDisplayName(user) }, after: { by: "themselves" } });
+    });
   }
 
   private async nextAgreementTypeSortOrderTx(reader: Pick<typeof db, "select">): Promise<number> {
@@ -18670,7 +19006,15 @@ export class DatabaseStorage implements IStorage {
     const locationRows = locationIds.length
       ? await db.select({ id: locations.id, name: locations.name }).from(locations).where(and(eq(locations.orgId, this.orgId), inArray(locations.id, locationIds)))
       : [];
+    const userIds = ids((row) => row.userId);
+    const userRows = userIds.length ? await db.select().from(users).where(and(eq(users.orgId, this.orgId), inArray(users.id, userIds))) : [];
     for (const row of others) {
+      if (isLoginEmailKind(row.kind)) {
+        const person = userDisplayName(userRows.find((candidate) => candidate.id === row.userId));
+        const link = LOGIN_LINK_LABELS[row.kind === "USER_INVITE" ? "INVITE" : "PASSWORD_RESET"];
+        labels.set(row.id, person ? `${link} - ${person}` : link);
+        continue;
+      }
       const location = row.locationId ? locationRows.find((candidate) => candidate.id === row.locationId) : undefined;
       const customer = row.customerId ? customerRows.find((candidate) => candidate.id === row.customerId) : undefined;
       const whose = location?.name.trim() || (customer ? this.customerDisplayName(customer) : null);
@@ -19586,6 +19930,15 @@ export class DatabaseStorage implements IStorage {
         about: {},
       };
     }
+    // Pass 56 (C5.9): an invite's and a password reset's are on the user.
+    if (isLoginEmailKind(row.kind) && row.userId) {
+      return {
+        entityType: "user",
+        entityId: row.userId,
+        actions: { emailed: "login_link_emailed", failed: "login_link_email_failed", bounced: "login_link_email_bounced", complained: "login_link_email_complained" },
+        about: { link: LOGIN_LINK_LABELS[row.kind === "USER_INVITE" ? "INVITE" : "PASSWORD_RESET"] },
+      };
+    }
     if (row.kind === "SERVICE_REPORT" && row.serviceRecordId) {
       const [record] = await reader.select({ serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, row.serviceRecordId)));
       return {
@@ -19609,6 +19962,9 @@ export class DatabaseStorage implements IStorage {
     if (message.kind === "PAYMENT_RECEIPT" || message.kind === "REFUND_NOTICE") {
       const prepared = await this.preparePaymentEmail(message, branding);
       return "failure" in prepared ? prepared : { built: prepared.built, attachments: [], remitToEmail: branding.remitToEmail };
+    }
+    if (isLoginEmailKind(message.kind)) {
+      return this.prepareLoginLinkEmail(message, branding);
     }
     if (message.kind === "PAYMENT_RETURN_NOTICE") {
       return this.prepareReturnNoticeEmail(message, branding);
@@ -19676,6 +20032,10 @@ export class DatabaseStorage implements IStorage {
         .set({ status: "FAILED", failureMessage, statusAt: new Date(), payLinkEncrypted: null })
         .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
         .returning();
+      // Pass 56: the link nobody received is withdrawn with its message.
+      if (failed && isLoginEmailKind(failed.kind)) {
+        await tx.update(userLoginLinks).set({ revokedAt: new Date() }).where(this.liveLoginLinkWhere(eq(userLoginLinks.emailMessageId, failed.id)));
+      }
       const target = failed ? await this.emailAuditTargetTx(tx, failed) : null;
       if (failed && target) {
         await this.recordAuditLogTx(tx, {
@@ -21474,6 +21834,11 @@ export const userStorage = {
   async getUserByEmail(email: string): Promise<User | undefined> {
     const [user] = await db.select().from(users).where(eq(users.email, email));
     return user;
+  },
+
+  /** Pass 56 (C5.9): a login from before the column whose password just worked. */
+  async recordPasswordSet(id: string): Promise<void> {
+    await db.update(users).set({ passwordSetAt: new Date() }).where(and(eq(users.id, id), isNull(users.passwordSetAt)));
   },
 
   async createUser(data: InsertUser, orgId: string): Promise<User> {

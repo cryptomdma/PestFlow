@@ -530,6 +530,29 @@ not in its documentation, so the first real bounce of an office address is worth
 messages: the customer's message should still read Sent / Delivered, with a History row "The office's copy of an email
 did not arrive").
 
+### Passwords and invites - Pass 56 (C5.9)
+
+**Restart `npm run dev:full` after the merge.** The first restart prints three lines - `[auth-bootstrap] Pass 56: added column
+users.password_set_at ...`, `[user-login-bootstrap] created table user_login_links`, `[email-bootstrap] added column
+email_messages.user_id` - and nothing after that. The four demo logins keep `ChangeMe123!` on your machine. `APP_BASE_URL` must be in
+`.env` (it is, since Pass 44).
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- **Settings → Users and technicians**: each row says "Login on", "Login off", "Invited" or "No login yet", with **Invite** or **Reset
+  password** beside Edit (not on your own row).
+- **Add User** with your own second address, role Technician. The invite box opens by itself: **Email it** or **Copy link**; **Not now**
+  leaves them without a login. With the test redirect on, an emailed link goes to that address, and the box says so.
+- Open the copied link in a private window (in your own window it signs you out of admin and in as them): the company, the name, two
+  password boxes. Save and you are in, as them. Open the same link again: it says it was already used.
+- Turn their login off (Edit): their window is signed out at its next click.
+- The key beside your name, bottom left: **Change password**. Do this for the admin login before anyone else can reach the server.
+- Sign out, **Forgot password?**, type an address: the same answer for any address; the mail comes only to a login that is on.
+
+**In production** no demo login exists and `ChangeMe123!` opens nothing. The server's log prints one link to set the first admin's
+password (`APP_BASE_URL` must be set). Then change that user's email from `admin@heritage.local` to yours in Settings → Users.
+
+`SELECT email, status, password_set_at FROM users` shows where each login stands (no date = no login yet).
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

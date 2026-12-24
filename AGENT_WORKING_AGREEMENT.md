@@ -25,6 +25,26 @@ entry points (`CLAUDE.md`, etc.) point here rather than duplicating these rules.
   as the last thing in the session's final message. The owner pastes it to start the next session.
 - The agent opens the PR; the human merges it. Never merge, never push to main.
 
+## Who decides (owner, 2026-12-24)
+
+The owner wants the app at MVP sooner and no longer wants to validate every decision. In the owner's words: "let's remove
+some of the friction of me needing to validate every decision.. By now CC should have an idea of how my decision are made,
+so have it do it's best." So:
+
+- **Decide, build, then list.** Make the pass's product and design decisions yourself and do not send numbered questions
+  before writing code. This replaces the earlier rule (every handoff prompt up to Pass 55's).
+- **Decide the way the owner has decided.** Go by the recorded answers first (`PLAN_ROADMAP_V2.md` Part E,
+  `PLAN_BILLING_V1_1.md`, `OWNER_FEEDBACK.md`). Where none fits, take the option that keeps the screen simple, stays off until
+  someone turns it on, and can be changed later.
+- **List every choice in the PR**, numbered and one line each, so the owner can change any of them afterwards; record them
+  in the roadmap's Part E as made by the session. A choice the owner changes later becomes a recorded answer.
+- **Pick the next row yourself** when none is scheduled: what stands between the app and MVP comes before polish
+  (`CURRENT_FOCUS.md`, "The way to MVP").
+- **Still ask first** about: anything that spends money, or sends to or charges a real customer; deleting or rewriting stored
+  customer or money records beyond the pass's own migration; reversing something the owner decided; overriding a vendor's
+  dashboard setting in code.
+- What has not changed: the owner merges. Never merge, never push to main.
+
 ## Keeping docs current
 
 `CURRENT_FOCUS.md` is updated at the end of every pass — mark the finished branch's status, state
@@ -83,6 +103,7 @@ A task is not done unless:
 - dead/demo UI introduced by the task is not left behind
 - changed files are listed
 - known follow-up work is stated honestly
+- the decisions the session made are listed in the PR and in the roadmap's Part E
 - the handoff prompt for the next pass is written, in `CURRENT_FOCUS.md` and in the final message
 - the branch is pushed and its PR is open (or, when `gh` cannot authenticate, the PR title, body
   and compare link are in the final message for the owner to open)

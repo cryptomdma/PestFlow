@@ -1,7 +1,6 @@
-import { randomBytes } from "crypto";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
-import { hashPassword } from "./password";
+import { unusablePasswordHash } from "./password";
 import { normalizeUserEmail, splitDisplayName } from "@shared/users";
 
 // Pass 38 (PLAN_ROADMAP_V2.md C5.7; Part E answer 2; canon §16): technicians
@@ -84,11 +83,6 @@ async function columnExists(reader: Executor, table: string, column: string): Pr
 async function constraintExists(reader: Executor, table: string, name: string): Promise<boolean> {
   const result = await reader.execute(sql`SELECT 1 FROM pg_constraint WHERE conname = ${name} AND conrelid = ${table}::regclass`);
   return result.rows.length > 0;
-}
-
-/** A hash nobody can log in with: a real scrypt hash of 32 random bytes that are thrown away. */
-async function unusablePasswordHash(): Promise<string> {
-  return hashPassword(randomBytes(32).toString("hex"));
 }
 
 export async function bootstrapTechnicianUsers(): Promise<void> {

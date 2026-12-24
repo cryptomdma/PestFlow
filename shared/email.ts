@@ -1,3 +1,5 @@
+import { describeLoginLinkTtl, type LoginLinkPurpose } from "./user-login";
+
 // Pass 46 (PLAN_ROADMAP_V2.md C6.3): email delivery - the vocabulary the
 // server, the port (server/integrations/email/) and the client share.
 //
@@ -86,7 +88,7 @@ export interface SendEmailJobResult {
 }
 
 /** What a message carries (email_messages.kind). */
-export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE", "CHARGE_DECLINE_NOTICE"] as const;
+export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE", "CHARGE_DECLINE_NOTICE", "USER_INVITE", "PASSWORD_RESET"] as const;
 export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
 
 /** app_settings keys of the automatic messages (Pass 48, decisions 2a / 5b; Pass 51, decision 6c - the decline notice of an AUTOMATIC charge). "on" | "off"; no row = off. */
@@ -1252,4 +1254,50 @@ export function buildChargeDeclineNoticeEmail(input: ChargeDeclineNoticeTemplate
   const linkText = `Pay online: ${input.payLinkUrl}${expires ? ` (good until ${expires})` : ""}`;
   const linkHtml = `<p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;"><a href="${escapeHtml(input.payLinkUrl)}" style="display:inline-block;padding:10px 18px;background:#1f2937;color:#ffffff;text-decoration:none;border-radius:6px;">Pay online</a>${expires ? ` <span style="color:#6b7280;">(good until ${escapeHtml(expires)})</span>` : ""}</p>`;
   return { subject, text: [head.text, linkText, tail.text].join("\n\n"), html: `${head.html}${linkHtml}${tail.html}` };
+}
+
+// ---------------------------------------------------------------------------
+// Pass 56 (C5.9): a sign-in invite and a password reset - the only messages to
+// the organization's own people. One link, no attachment, never a password.
+// They carry no office copy (officeCopyKindOf answers null): the link is the
+// person's own.
+// ---------------------------------------------------------------------------
+
+export function isLoginEmailKind(kind: string): boolean {
+  return kind === "USER_INVITE" || kind === "PASSWORD_RESET";
+}
+
+export function loginLinkEmailSubject(orgName: string, purpose: LoginLinkPurpose): string {
+  return purpose === "INVITE" ? `Set up your ${orgName} login` : `Set a new password for ${orgName}`;
+}
+
+export interface LoginLinkEmailTemplateInput {
+  orgName: string;
+  firstName: string;
+  purpose: LoginLinkPurpose;
+  /** The address they sign in with. */
+  email: string;
+  url: string;
+}
+
+export function buildLoginLinkEmail(input: LoginLinkEmailTemplateInput): BuiltEmail {
+  const invite = input.purpose === "INVITE";
+  const label = invite ? "Set your password" : "Set a new password";
+  const good = `The link works once and is good for ${describeLoginLinkTtl(input.purpose)}.`;
+  const before = [
+    input.firstName.trim() ? `Hello ${input.firstName.trim()},` : "Hello,",
+    invite
+      ? `${input.orgName} has set up a PestFlow login for you. You will sign in with this address, ${input.email}.`
+      : `Someone asked for a new password for your ${input.orgName} login, ${input.email}.`,
+  ];
+  const after = invite
+    ? [good, `If you were not expecting this, you can ignore it.`, `Thank you,\n${input.orgName}`]
+    : [good, "If you did not ask for this, you can ignore it. Your password stays as it is.", `Thank you,\n${input.orgName}`];
+  const subject = loginLinkEmailSubject(input.orgName, input.purpose);
+  const top = plainEmail(subject, before);
+  const bottom = plainEmail(subject, after);
+  const button =
+    `<p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;"><a href="${escapeHtml(input.url)}" style="display:inline-block;padding:10px 18px;background:#1f2937;color:#ffffff;text-decoration:none;border-radius:6px;">${label}</a></p>` +
+    `<p style="margin:0 0 14px 0;color:#6b7280;font-family:Arial,Helvetica,sans-serif;font-size:12px;">Or copy this address into your browser: ${escapeHtml(input.url)}</p>`;
+  return { subject, text: `${top.text}\n\n${label}: ${input.url}\n\n${bottom.text}`, html: `${top.html}${button}${bottom.html}` };
 }

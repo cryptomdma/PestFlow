@@ -12,6 +12,7 @@ import { bootstrapServiceSchedulingFoundation } from "./service-scheduling-boots
 import { bootstrapAuth } from "./auth-bootstrap";
 import { bootstrapRoleProfiles } from "./role-profile-bootstrap";
 import { bootstrapTechnicianUsers } from "./technician-users-bootstrap";
+import { bootstrapUserLogins, printSetupLinks } from "./user-login-bootstrap";
 import { setupAuth, registerAuthRoutes, requireAuth, attachOrgStorage } from "./auth";
 import { bootstrapOrganizations } from "./org-bootstrap";
 import { bootstrapTenancy } from "./tenancy-bootstrap";
@@ -68,9 +69,10 @@ export function log(message: string, source = "express") {
 // printed as "[redacted]". Pass 44 (C6.2d): so is `payLinkUrl` - the one
 // answer that carries a pay-link token (the token is the credential and is
 // stored only hashed; the public routes it opens are outside /api and are
-// logged by their own router with the token replaced).
+// logged by their own router with the token replaced). Pass 56 (C5.9): and
+// `loginLinkUrl`, the invite / password-reset link, for the same reason.
 function redactSecrets(key: string, value: unknown): unknown {
-  return (/secret/i.test(key) || key === "payLinkUrl") && typeof value === "string" ? "[redacted]" : value;
+  return (/secret/i.test(key) || key === "payLinkUrl" || key === "loginLinkUrl") && typeof value === "string" ? "[redacted]" : value;
 }
 
 app.use((req, res, next) => {
@@ -115,6 +117,9 @@ app.use((req, res, next) => {
   // built-in profiles and the permission registry can() reads - before any
   // route is served (raw SQL only; the tables carry org_id from creation).
   await bootstrapRoleProfiles().catch((e) => console.error("Role profile bootstrap error:", e));
+  // Pass 56 (C5.9): the invite and password-reset links - after the users
+  // table is whole, before any route can make one.
+  await bootstrapUserLogins().catch((e) => console.error("User login bootstrap error:", e));
   setupAuth(app);
   registerAuthRoutes(app);
   app.use("/api", requireAuth, attachOrgStorage);
@@ -158,6 +163,9 @@ app.use((req, res, next) => {
   // vendor's message ids - after the invoices and documents they reference.
   await bootstrapEmail().catch((e) => console.error("Email bootstrap error:", e));
   await bootstrapCanonicalNotes().catch((e) => console.error("Note bootstrap error:", e));
+  // Pass 56 (C5.9): a production server nobody can sign in to yet prints the
+  // link that sets its first password.
+  await printSetupLinks().catch((e) => console.error("Setup link error:", e));
   scheduleBillingRun();
   // Pass 42 (C6.2b): the outbox worker - drains outbox_events (the batch card
   // charge's jobs and, since Pass 46, each email message's send) every few

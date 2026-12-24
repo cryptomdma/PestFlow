@@ -74,7 +74,9 @@ Mechanical reference only — stack, entry points, directories, environment. For
   recipient choice with its resolver; since Pass 54 the invoice email's four rewordable parts - their setting keys, limits
   and built-in wording -, the six placeholders, and the validate / fill functions the server and the Settings preview share;
   since Pass 55 the office copy - its kinds, setting keys and defaults, the address validation, and the two functions
-  that decide which tick a message falls under and who is copied (`officeCopyKindOf`, `resolveOfficeCopy`))
+  that decide which tick a message falls under and who is copied (`officeCopyKindOf`, `resolveOfficeCopy`); `user-login.ts` -
+  invites, password resets and the password rules: the page's paths, how long a link lives, the limits, the Users card's login badge,
+  Pass 56)
 - `script/` — build/util scripts
 
 ## Migration convention
@@ -108,7 +110,8 @@ runs later - and `email_messages.include_attachments` in `email-bootstrap.ts`; P
 `documents_invoice_id_uidx` by `documents_invoice_hash_uidx` in `document-bootstrap.ts` and creates
 `email_message_documents` in `email-bootstrap.ts`; Pass 51 adds the five authorization columns of `payment_methods`,
 creates `auto_charge_runs` and adds `payment_provider_charges.auto_charge_run_id` in `payment-methods-bootstrap.ts`,
-which owns all three), run in sequence on every server
+which owns all three; Pass 56 adds `users.password_set_at` in `auth-bootstrap.ts`, creates `user_login_links` in
+`user-login-bootstrap.ts` and adds `email_messages.user_id` in `email-bootstrap.ts`), run in sequence on every server
 boot via `server/index.ts`. This is why
 every pass's verification includes booting the server twice — the second boot is what proves the
 migration is actually idempotent, not just correct on a fresh database.
@@ -135,7 +138,8 @@ Required env vars (see `.env`):
   (`http://localhost:5000` on a dev machine): what a pay link starts with (`<APP_BASE_URL>/pay/<token>`). An
   absolute http(s) address with no path (`server/app-base-url.ts`). Needed when a link is made, not at boot:
   unset or unusable, the server boots and warns every time, and "Pay link" on an invoice is refused (409
-  `PAY_LINK_BASE_URL_MISSING`). It must be the address the CUSTOMER can open - a LAN or localhost address makes
+  `PAY_LINK_BASE_URL_MISSING`), and since Pass 56 an invite or a password reset too (409 `USER_LOGIN_LINK_NO_BASE_URL`); in
+  production the first admin's link in the boot log needs it as well. It must be the address the CUSTOMER can open - a LAN or localhost address makes
   links only the office can use.
 
 Optional (dev only):

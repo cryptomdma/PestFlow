@@ -28,6 +28,7 @@ import {
   SidebarFooter,
 } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
+import { ChangePasswordButton } from "@/components/change-password-dialog";
 import { useAuth } from "@/hooks/use-auth";
 import { useDeclinedChargeAlertCount, useReturnedPaymentAlerts } from "@/lib/returned-payments";
 
@@ -148,15 +149,20 @@ export function AppSidebar() {
             <p className="truncate text-xs font-medium" data-testid="text-current-user">
               {user.firstName} {user.lastName}
             </p>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 shrink-0"
-              onClick={() => logout()}
-              data-testid="button-logout"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <ChangePasswordButton email={user.email} />
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                onClick={() => logout()}
+                title="Sign out"
+                aria-label="Sign out"
+                data-testid="button-logout"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </Button>
+            </div>
           </div>
         )}
         <p className="text-xs text-muted-foreground">PestFlow v1.0</p>
