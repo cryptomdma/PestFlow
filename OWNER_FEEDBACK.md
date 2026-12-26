@@ -27,6 +27,13 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 - [ ] **FB-002 — Widen viewport**
   - Currently requires horizontal scroll.
   > **Review (2026-10-07):** QUALIFIED — agreed in principle; not built in Pass 36, which touched this page for C5.4's links (the owner's word: build only FB-010). What exists today: the page is full width (`p-4 sm:p-6`, no max-width), the queue row is a five-column grid from `md` up (a `div[role=button]` since Pass 36), and the review modal is `sm:max-w-3xl` with vertical scroll only. Which element scrolls sideways has not been rendered by any session - the modal's billing table and the materials rows are the candidates - so the pass needs the surface named and your screen width. Roadmap: `PLAN_ROADMAP_V2.md` Phase 3 table, new row **C3.8**, unscheduled - you sequence it.
+- [ ] **FB-047 — Queue row: only the name and the location text should be links** (owner's field notes, 2026-12-26)
+  - Today the name and location lines are clickable across the whole line. The clickable area should end where the text ends: the user must click the hyperlink text itself.
+  > **Review (2026-12-26):** ACCEPTED — recorded, not built. Small and self-contained (the queue row's two link lines). Roadmap: `PLAN_ROADMAP_V2.md` Part C, "Owner's field notes of 2026-12-26", group A; it belongs with **C3.8** (FB-002) and FB-048 as one Ticket Review pass.
+- [ ] **FB-048 — Ticket review modal: fewer footer buttons, and fit the content** (owner's field notes, 2026-12-26)
+  - Too many buttons on the bottom. Remove the "Open location" button. Use icons where possible, with the detail on hover.
+  - Make the modal adapt to the size of its content; today it forces a manual horizontal scroll.
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. The second bullet names the surface FB-002's review asked for: it is the review MODAL that scrolls sideways. Open before building: which footer buttons become icons and which keep their words (Finalize and anything that moves money should keep a word - to be put to you as a numbered decision). Roadmap: Part C, "Owner's field notes of 2026-12-26", group A, with **C3.8**.
 
 ## Agreement Templates
 
@@ -34,6 +41,13 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   - Surcharge should not be strictly configured in agreement or service templates.
   - Template holds a simple boolean only: surcharge allowed, or not.
   - Applied at the technician's discretion based on unexpected or discovered conditions in the field.
+- [ ] **FB-035 — "Force scheduling" checkbox on an agreement template** (owner's field notes, 2026-12-26)
+  - Example: a 5-day trapping program forces all 5 trap checks to be scheduled.
+  - Scheduling by hand: create all the visits as pending, tied to the agreement.
+  - Auto-scheduling: check the scheduling parameters (time window, days of week, etc.) for availability for ALL the visits and schedule accordingly, with a dialog that lists at least 3 start dates meeting the criteria (5 sequential daily availabilities inside the constraints). The scheduler picks one; dates and times are visible - each option starts collapsed with its start date / time always showing.
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. A large item in two parts that can ship separately: (1) the checkbox and "all visits created as pending, tied to the agreement"; (2) the availability search and its start-date dialog, which needs technician availability to be real first - time blocks (FB-037) and the scheduling constraints. Open: whether the visits must be consecutive days or follow the template's own cadence; one technician for the whole run or any available; what happens when fewer than 3 start dates exist. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C.
+- [ ] **FB-036 — Discount for multi-year agreements** (owner's field notes, 2026-12-26)
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built; the note is a heading only. Open: a percentage or a fixed amount; set on the template, on the agreement, or both; applied to every billing period or only up front; what a cancellation before the term ends does to a discount already given. Roadmap: Part C, "Owner's field notes of 2026-12-26", group B (Phase 9, agreements lifecycle).
 
 ### Tech View Modal
 
@@ -53,6 +67,12 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   - Optional: hyperlink the Next Due date to perform the same action.
   - Intent: avoid increasing the size/span of the current agreement unnecessarily.
 - [ ] **FB-007 — Cancel agreement still requires manual reason input**
+- [ ] **FB-033 — Create an agreement's service directly from the Agreements tab** (owner's field notes, 2026-12-26)
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. It overlaps FB-006 ("Schedule Now" next to "Next due", whose first state already creates a new service linked to the agreement): build the two as ONE pass. Open: whether a service made this way counts against the agreement's expected visits or is an extra. Roadmap: Part C, "Owner's field notes of 2026-12-26", group B.
+- [ ] **FB-034 — Associate an existing service with an agreement** (owner's field notes, 2026-12-26)
+  - Associate / assign an open service, or a closed one with manager approval.
+  - When the agreement's default service (e.g. GPC) is being scheduled for that location as a stand-alone order, prompt the user to associate the order with the agreement.
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. Open: what "closed" covers (a posted ticket, a finalized one, an invoiced one) - associating a visit that is already invoiced changes whose invoice it is and what the agreement has billed, so that case needs its own rule; which permission is "manager approval"; whether the prompt can be declined silently or is logged. Roadmap: Part C, "Owner's field notes of 2026-12-26", group B, with FB-006 and FB-033.
 
 ## New Service
 
@@ -113,6 +133,16 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   - The service/visit duration should be accurately reflected on the schedule board.
   - Adjust if duration is modified and apply conflict resolution prompt to this use case if a conflict exists.
   > **Review (2026-10-03):** QUALIFIED — agreed; not built in Pass 31. Today a card sits in its start slot and prints "N min"; spanning the slots the visit covers needs the minute-based slots Pass 31 (roadmap C4.5) just built, so it is its own rendering pass. Two qualifications: the span should be the planned window Pass 30b defined (the stored end, else the representative service's duration, else 60 minutes - `plannedWindow`), and the conflict prompt on a duration change is the lead-visit clash check Pass 30b noted as not built (today only a support add is checked). Roadmap: `PLAN_ROADMAP_V2.md` Phase 4 table, new row **C4.6**, unscheduled - the owner sequences it against Phase 5 (the next pass in phase order is Pass 32, C5.1a).
+- [ ] **FB-037 — Technician time blocks on the dispatch board** (owner's field notes, 2026-12-26)
+  - Add a time block feature to the dispatch board.
+  - Allow recurring blocks by day of week, day of month, etc.
+  - Blocks are independent but linked: the user can change or remove a single block, or "all blocks in the sequence", and is asked which when changing one.
+  > **Review (2026-12-26):** ACCEPTED — recorded, not built. Not FB-020 (that is a visit's card spanning its duration). Open: whether a block refuses a placement or only warns (the conflict prompt of Pass 30b is the model); who may add one (the office only, or a technician for themselves); "this and following" as a third choice beside "this one" and "all". Roadmap: Part C, "Owner's field notes of 2026-12-26", group B (Phase 4); FB-035's availability search depends on it.
+- [ ] **FB-038 — Map view of a technician's workday** (owner's field notes, 2026-12-26)
+  - The technician's home and their jobs (generated and scheduled) on a map.
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. It needs two things that do not exist: a home / starting address on a user (FB022, roadmap **C5.9**) and coordinates on a location (no latitude / longitude column today; "Confirm Address", FB-043, is where they would come from). A map also means a map vendor - its cost and key are yours to choose, put to you first. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C (Phase 9, beside Smart Schedule).
+- [ ] **FB-039 — Route mapping** (owner's field notes, 2026-12-26)
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built; the note is a heading only. Read as: a technician's day drawn as a route in visit order (and later re-ordered for drive time). The roadmap already holds Smart Schedule / route optimization in Phase 9 with its prerequisites (coordinates on locations, technician skills, time windows, zones); this is its first visible step and follows FB-038. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C.
 
 ## Users
 
@@ -122,6 +152,59 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   - User profiles should include personal and professional information
     - License # (technician) that is referenced automatically on service tickets; Home/starting address (all roles) ; other pertinent information
   > **Review (2026-10-08):** QUALIFIED — most of this exists since Pass 38 (PR #110, merged the day this was written): Settings → Users and technicians has Add / Edit for one person (name, email, phone, role, login status, the technician block) behind Manage Settings (`POST /api/users`, `PATCH /api/users/:id`), and the license number (`users.licenseId`) is copied onto every ticket the technician posts (the ticket's name / license snapshot, printed on the service report). Not built: a home / starting address on users (no column today; it is also Smart Schedule's prerequisite), and the login itself - a created user has no password until the invite / set-password flow lands. Both are roadmap **C5.9** (`PLAN_ROADMAP_V2.md` Phase 5 table), which now names the address; "other pertinent information" needs the fields named before it can be built. Not built in Pass 39 (C5.8, this session - a hygiene pass).
+
+## Refunds
+
+- [ ] **FB-040 — A hierarchy for refund approval** (owner's field notes, 2026-12-26)
+  - Example: an office manager submits a refund for approval by the right leader or division (GM, finance, AR, etc.).
+  - A permission to REQUEST a refund, separate from the permission to APPROVE one; the admin configures it per user / role.
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. Today there is one permission, Refund payment (`REFUND_PAYMENT`), and a refund happens the moment it is entered. This adds a requested refund that moves no money until approved - a new state, a second permission, a place where approvers see what waits (the opportunities / alerts list is the candidate; **C4.8**, a group as an assignee, is how "the AR department" would receive it). Open: whether a threshold lets small refunds skip approval; whether the requester may approve their own; what a rejection records. Roadmap: Part C, "Owner's field notes of 2026-12-26", group B (Phase 6, with C4.8).
+
+## Location
+
+- [ ] **FB-041 — Construction type on a location: slab / pier & beam / partial** (owner's field notes, 2026-12-26)
+  - A choice in the location's settings, used by the pricing calculator, reporting metrics, etc.
+  > **Review (2026-12-26):** ACCEPTED — recorded, not built. One nullable field on the location and its form; nothing reads it until the pricing calculator or a report does. Open: one choice of three or more values later (crawl space, basement); blank allowed. Roadmap: Part C, "Owner's field notes of 2026-12-26", group A.
+- [ ] **FB-042 — Square-footage look-up from an appraisal district or a data broker** (owner's field notes, 2026-12-26)
+  - TAD or a similar source (a Zillow API; preferably another free option). Verify costs.
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built, and the first step is research, not code: which sources cover your service area, what each costs and what its terms allow (a county appraisal district covers one county; a national broker is paid per look-up). The location already has a square-footage field typed by hand. Nothing is chosen or signed up for without you. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C - a research task first, then a vendor behind a port like payments and email.
+- [ ] **FB-043 — "Confirm Address" button** (owner's field notes, 2026-12-26)
+  - Automatic, or a prompt, when a location is created or edited?
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. My recommendation for your open question: a prompt on create and on an address edit ("We found: ... Use this / Keep mine"), never a silent rewrite, plus the button for a location that already exists. It needs an address-validation vendor (cost and key yours to choose) and is the natural place to store coordinates for FB-038 / FB-039. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C.
+
+## Customers and Invoices lists
+
+- [ ] **FB-044 — A card icon on a customer with a card on file** (owner's field notes, 2026-12-26)
+  - On the Customers screen, an invoice's line on the Invoices screen, etc.
+  > **Review (2026-12-26):** ACCEPTED — recorded, not built. Read "CC" as credit card (a card on file), not an email copy. Open: whether the icon means "any card on file on the account" or "this invoice would be charged to a card" (on an invoice line the second is the useful one), and whether an expired card shows differently. Roadmap: Part C, "Owner's field notes of 2026-12-26", group A.
+
+## Material Settings
+
+- [ ] **FB-045 — "Consumable" checkbox on a material** (owner's field notes, 2026-12-26)
+  - Is the material able / expected to be retrieved? Live traps, snap traps, tin cats, etc. are not consumable.
+  - On by default (consumable).
+  > **Review (2026-12-26):** ACCEPTED — recorded, not built. One boolean on the material and its settings form, default on. By itself it changes nothing; what it is for comes after - a list of equipment left at a location and still to be retrieved (it pairs with FB-035's trap checks). That list is its own item when you want it. Roadmap: Part C, "Owner's field notes of 2026-12-26", group A.
+
+## Compensation
+
+- [ ] **FB-046 — Custom commission rules for technicians / users** (owner's field notes, 2026-12-26)
+  - By service: a commission rate %; paid upon (collection, signature, etc.); recurring (yes / no - pays commission on future services / invoices of a specific agreement).
+  > **Review (2026-12-26):** ACCEPTED — recorded, not built. This is Phase 7 (the compensation engine: plans, components, earnings with the rate snapshotted per earning); your three fields are a component's shape - what it is keyed on (the service), its rate, its trigger (collected / signed), and whether it recurs on an agreement's later invoices. Added to the Phase 7 notes so the plan doc starts from it. Roadmap: `PLAN_ROADMAP_V2.md` Phase 7, and Part C, "Owner's field notes of 2026-12-26", group C.
+
+## Contacts
+
+- [ ] **FB-049 — A salutation field on the contact card; more placeholder pills** (owner's field notes, 2026-12-26)
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. Read as: a salutation on a contact (Mr. / Ms. / Dr., or free text), and more placeholders offered as chips in the invoice email's wording (Pass 54 has six: customer name, invoice number, total, balance, due date, company name) - the salutation among them. Open: which other placeholders you want (first name, last name, service address, technician?); a fixed list or free text for the salutation; what prints when a contact has none. Roadmap: Part C, "Owner's field notes of 2026-12-26", group A.
+
+## Reporting
+
+- [ ] **FB-050 — Audit report ledger** (owner's field notes, 2026-12-26)
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built; the note is a heading only and I have not guessed further. Two readings: (a) a screen over the audit log - every recorded change, filtered by date, user, action and record, exportable; or (b) a financial audit ledger - every payment, refund, credit and adjustment in order with who and when. The audit rows for both exist (History shows them per record; "Recent settings changes" per setting); what is missing is one place to search across them. Tell me which, when it comes up. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C.
+
+## Organization
+
+- [ ] **FB-051 — Multi-branch** (owner's field notes, 2026-12-26)
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built; the note is a heading only. The largest item here: a branch on customers / locations, users, technicians, the dispatch board, invoice numbering, settings (each `app_settings` row is one per organization today), tax and reporting, and who may see across branches. It should graduate to its own plan doc before any code, and the earlier it is decided the cheaper it is - every settings pass since Pass 31 has assumed one organization. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C.
 
 ## Archive
 
