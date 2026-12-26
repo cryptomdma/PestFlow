@@ -34,6 +34,8 @@ export interface OutgoingEmail {
   replyTo: string | null;
   to: string[];
   cc: string[];
+  /** Pass 55 (C6.3i part 2): the office's copy - recipients the others do not see. Empty = the field is not sent to the vendor at all. */
+  bcc: string[];
   subject: string;
   text: string;
   html: string;
@@ -52,6 +54,8 @@ export interface EmailWebhookEvent {
   eventType: string;
   kind: "delivered" | "bounced" | "complained" | "failed" | "other";
   externalMessageId: string | null;
+  /** Pass 55: the addresses the vendor says this delivery is about, lower-cased; empty when it names none. Storage uses it to tell the office's copy bouncing from the customer's message bouncing. */
+  recipients: string[];
   /** The vendor's words for a bounce or a failure. */
   reason: string | null;
 }

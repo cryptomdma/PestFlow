@@ -72,7 +72,9 @@ Mechanical reference only — stack, entry points, directories, environment. For
   since Pass 52 `email.ts` also holds the unsent-invoice list's shapes and the nightly send's two setting keys; since
   Pass 53 the kinds of payment a receipt tick exists for, their setting keys and defaults, and the refund notice's
   recipient choice with its resolver; since Pass 54 the invoice email's four rewordable parts - their setting keys, limits
-  and built-in wording -, the six placeholders, and the validate / fill functions the server and the Settings preview share)
+  and built-in wording -, the six placeholders, and the validate / fill functions the server and the Settings preview share;
+  since Pass 55 the office copy - its kinds, setting keys and defaults, the address validation, and the two functions
+  that decide which tick a message falls under and who is copied (`officeCopyKindOf`, `resolveOfficeCopy`))
 - `script/` — build/util scripts
 
 ## Migration convention

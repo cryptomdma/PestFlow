@@ -539,6 +539,17 @@ import {
   type PaymentEmailSettingsPatch,
   NIGHTLY_BILLING_ACTOR_LABEL,
   NIGHTLY_INVOICE_EMAIL_SETTING_KEYS,
+  OFFICE_COPY_ADDRESSES_SETTING_KEY,
+  OFFICE_COPY_KINDS,
+  OFFICE_COPY_KIND_SETTINGS,
+  normalizeOfficeCopyAddresses,
+  normalizeOfficeCopyKindSetting,
+  officeCopyKindOf,
+  resolveOfficeCopy,
+  validateOfficeCopyAddresses,
+  type OfficeCopyKind,
+  type OfficeCopySettings,
+  type OfficeCopySettingsPatch,
   type UnsentInvoiceCount,
   type UnsentInvoiceItem,
   type UnsentInvoiceList,
@@ -2472,6 +2483,9 @@ export interface IStorage {
   setPaymentEmailSettings(patch: PaymentEmailSettingsPatch, actor?: AuditActor | null): Promise<PaymentEmailSettings>;
   getInvoiceEmailWording(): Promise<InvoiceEmailWordingSettings>;
   setInvoiceEmailWording(patch: InvoiceEmailWordingPatch, actor?: AuditActor | null): Promise<InvoiceEmailWordingSettings>;
+  /** Pass 55 (C6.3i part 2): the office's copy - its addresses and which kinds of message carry it. */
+  getOfficeCopySettings(): Promise<OfficeCopySettings>;
+  setOfficeCopySettings(patch: OfficeCopySettingsPatch, actor?: AuditActor | null): Promise<OfficeCopySettings>;
   /** Every receipt and refund notice about a location's payments, newest first. */
   getPaymentEmailMessagesByLocation(locationId: string): Promise<EmailMessageInfo[]>;
   getPaymentReceiptEmailOptions(paymentId: string): Promise<DocumentEmailOptions | undefined>;
@@ -18004,6 +18018,8 @@ export class DatabaseStorage implements IStorage {
       failureMessage: row.failureMessage,
       payLinkIncluded: row.payLinkIncluded,
       redirectedTo: row.redirectedTo,
+      // Pass 55: the copy is a fact of a message that LEFT - a queued or a failed one shows none.
+      officeCopy: emailMessageLeft(row.status) ? row.bccAddresses ?? [] : [],
       sentByLabel: row.sentByLabel,
       payPageAddress: null,
       createdAt: row.createdAt,
@@ -18093,6 +18109,7 @@ export class DatabaseStorage implements IStorage {
       redirectTo: account?.redirectTo ?? null,
       defaultTo: await this.resolveInvoiceEmailRecipientTx(db, invoice),
       payLinkBlockedReason: payLinkBlock?.message ?? null,
+      officeCopy: resolveOfficeCopy(await this.readOfficeCopySettingsTx(db), "invoice", []),
       messages: rows.map((row) => this.describeEmailMessage(row, invoice.invoiceNumber)),
     };
   }
@@ -18176,6 +18193,81 @@ export class DatabaseStorage implements IStorage {
       }
     });
     return this.getInvoiceEmailWording();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pass 55 (PLAN_ROADMAP_V2.md C6.3i part 2; Pass 46's 3d): a copy to the
+  // office. Up to three addresses in one app_settings row (a JSON list) and
+  // one row per kind of message ("on" | "off"; no row = the kind's default -
+  // shared/email.ts OFFICE_COPY_KIND_SETTINGS). No address = no copy, and the
+  // ticks keep their values. A row is written, with its audit row, only when
+  // its value really changes. The copy itself is decided in runSendEmailJob,
+  // when a message leaves.
+  // ---------------------------------------------------------------------------
+
+  private async readOfficeCopySettingsTx(reader: DbReader): Promise<OfficeCopySettings> {
+    const keys = [OFFICE_COPY_ADDRESSES_SETTING_KEY, ...OFFICE_COPY_KINDS.map((kind) => OFFICE_COPY_KIND_SETTINGS[kind].key)];
+    const stored = new Map(
+      (await reader.select({ key: appSettings.key, value: appSettings.value }).from(appSettings).where(and(eq(appSettings.orgId, this.orgId), inArray(appSettings.key, keys)))).map(
+        (row) => [row.key, row.value] as const,
+      ),
+    );
+    const kinds = {} as Record<OfficeCopyKind, boolean>;
+    for (const kind of OFFICE_COPY_KINDS) kinds[kind] = normalizeOfficeCopyKindSetting(kind, stored.get(OFFICE_COPY_KIND_SETTINGS[kind].key));
+    return { addresses: normalizeOfficeCopyAddresses(stored.get(OFFICE_COPY_ADDRESSES_SETTING_KEY)), kinds };
+  }
+
+  async getOfficeCopySettings(): Promise<OfficeCopySettings> {
+    return this.readOfficeCopySettingsTx(db);
+  }
+
+  async setOfficeCopySettings(patch: OfficeCopySettingsPatch, actor?: AuditActor | null): Promise<OfficeCopySettings> {
+    const typed = patch.addresses === undefined ? null : validateOfficeCopyAddresses(patch.addresses);
+    if (typed?.problem) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.OFFICE_COPY_INVALID, typed.problem);
+    }
+    return db.transaction(async (tx) => {
+      const before = await this.readOfficeCopySettingsTx(tx);
+      if (typed && JSON.stringify(typed.addresses) !== JSON.stringify(before.addresses)) {
+        if (typed.addresses.length) await this.upsertSettingTx(tx, OFFICE_COPY_ADDRESSES_SETTING_KEY, JSON.stringify(typed.addresses), actor);
+        else await this.clearSettingTx(tx, OFFICE_COPY_ADDRESSES_SETTING_KEY, actor);
+      }
+      for (const kind of OFFICE_COPY_KINDS) {
+        const value = patch.kinds?.[kind];
+        if (value !== undefined && value !== before.kinds[kind]) {
+          await this.upsertSettingTx(tx, OFFICE_COPY_KIND_SETTINGS[kind].key, value ? "on" : "off", actor);
+        }
+      }
+      return this.readOfficeCopySettingsTx(tx);
+    });
+  }
+
+  // Who a message is copied to, decided ONCE - the first time the worker
+  // takes it - and kept on the row: a retry then sends the same message under
+  // the same request key, and the setting changing afterwards rewrites
+  // nothing. An address that is already a To or a CC of the message is left
+  // out, so nobody gets it twice.
+  private async officeCopyForMessage(message: EmailMessageRow): Promise<string[]> {
+    if (message.bccAddresses) return message.bccAddresses;
+    const settings = await this.readOfficeCopySettingsTx(db);
+    let batchSize = 1;
+    if (settings.addresses.length && message.kind === "INVOICE" && message.batchKey) {
+      const [counted] = await db
+        .select({ value: count() })
+        .from(emailMessages)
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.batchKey, message.batchKey)));
+      batchSize = counted?.value ?? 1;
+    }
+    const copy = resolveOfficeCopy(settings, officeCopyKindOf(message, batchSize), [...(message.toAddresses ?? []), ...(message.ccAddresses ?? [])]);
+    const [pinned] = await db
+      .update(emailMessages)
+      .set({ bccAddresses: copy })
+      .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), isNull(emailMessages.bccAddresses)))
+      .returning({ id: emailMessages.id });
+    if (pinned) return copy;
+    // Another attempt decided it in the meantime: that answer stands.
+    const [current] = await db.select({ bccAddresses: emailMessages.bccAddresses }).from(emailMessages).where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+    return current?.bccAddresses ?? copy;
   }
 
   /** The message row and its outbox job, in the caller's transaction. */
@@ -18657,10 +18749,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   /** The parts of the Send dialog's read that do not depend on the document. */
-  private async documentEmailOptionsBase(): Promise<Pick<DocumentEmailOptions, "blockedReason" | "providerConfigured" | "fromLabel" | "replyTo" | "redirectTo">> {
+  private async documentEmailOptionsBase(kind: DocumentEmailOptions["kind"]): Promise<Pick<DocumentEmailOptions, "blockedReason" | "providerConfigured" | "fromLabel" | "replyTo" | "redirectTo" | "officeCopy">> {
     const account = await this.readActiveEmailProviderAccountTx(db);
     const summary = account ? await this.summarizeEmailProviderAccount(account) : null;
     return {
+      // Pass 55: who a message of this kind is copied to as things stand.
+      officeCopy: resolveOfficeCopy(await this.readOfficeCopySettingsTx(db), officeCopyKindOf({ kind }), []),
       blockedReason: account ? null : "No email provider is connected - connect one under Settings -> Email.",
       providerConfigured: !!account,
       fromLabel: account ? formatEmailSender(account.fromName, account.fromAddress!) : null,
@@ -18686,7 +18780,7 @@ export class DatabaseStorage implements IStorage {
     return {
       kind: "STATEMENT",
       documentLabel: this.statementLabelOf(info),
-      ...(await this.documentEmailOptionsBase()),
+      ...(await this.documentEmailOptionsBase("STATEMENT")),
       defaultTo: await this.resolveStatementEmailRecipientTx(db, document),
       payer: null,
       attachmentName: statementFileName(info),
@@ -18709,7 +18803,7 @@ export class DatabaseStorage implements IStorage {
     return {
       kind: "SERVICE_REPORT",
       documentLabel: `Service report ${serviceReportDay(record.serviceDate)}`,
-      ...(await this.documentEmailOptionsBase()),
+      ...(await this.documentEmailOptionsBase("SERVICE_REPORT")),
       defaultTo,
       payer: payer.address && payer.address !== defaultTo.address ? payer : null,
       attachmentName: await this.serviceReportFileNameTx(db, record),
@@ -19088,7 +19182,7 @@ export class DatabaseStorage implements IStorage {
       .from(emailMessages)
       .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "PAYMENT_RECEIPT"), eq(emailMessages.paymentId, payment.id)))
       .orderBy(desc(emailMessages.createdAt));
-    const base = await this.documentEmailOptionsBase();
+    const base = await this.documentEmailOptionsBase("PAYMENT_RECEIPT");
     return {
       kind: "PAYMENT_RECEIPT",
       documentLabel: `Receipt for ${formatCents(payment.amountCents)}`,
@@ -19134,7 +19228,7 @@ export class DatabaseStorage implements IStorage {
     return {
       kind: "REFUND_NOTICE",
       documentLabel: `Refund notice for ${formatCents(found.refund.amountCents)}`,
-      ...(await this.documentEmailOptionsBase()),
+      ...(await this.documentEmailOptionsBase("REFUND_NOTICE")),
       defaultTo: await this.resolveInvoiceEmailRecipientTx(db, found.payment),
       payer: null,
       attachmentName: null,
@@ -19177,7 +19271,7 @@ export class DatabaseStorage implements IStorage {
       .from(emailMessages)
       .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.kind, "PAYMENT_RETURN_NOTICE"), eq(emailMessages.paymentId, payment.id)))
       .orderBy(desc(emailMessages.createdAt));
-    const base = await this.documentEmailOptionsBase();
+    const base = await this.documentEmailOptionsBase("PAYMENT_RETURN_NOTICE");
     const open = await this.openReturnedInvoices(payment.id);
     let payLinkBlockedReason: string | null = open.length ? null : "Nothing is owed on these invoices.";
     if (open.length) {
@@ -19636,7 +19730,10 @@ export class DatabaseStorage implements IStorage {
     // Pass 54: an invoice message's subject is the wording as it stands when it leaves - the row is given it below.
     let sentSubject: string | null = null;
     const redirectedTo = account.redirectTo ?? null;
+    // Pass 55 (C6.3i part 2): the office's copy, decided on the first attempt and kept on the row.
+    let officeCopy: string[] = [];
     try {
+      officeCopy = await this.officeCopyForMessage(message);
       let built: BuiltEmail;
       let attachments: EmailAttachmentFile[];
       let remitToEmail: string | null;
@@ -19708,13 +19805,15 @@ export class DatabaseStorage implements IStorage {
       attachments = [{ filename: `invoice-${invoice.invoiceNumber}.pdf`, contentBase64: document.contentBase64, contentType: document.mimeType }];
       remitToEmail = context.branding.remitToEmail;
       }
-      const addressedTo = `To ${message.toAddresses.join(", ")}${message.ccAddresses.length ? `; CC ${message.ccAddresses.join(", ")}` : ""}`;
+      const addressedTo = `To ${message.toAddresses.join(", ")}${message.ccAddresses.length ? `; CC ${message.ccAddresses.join(", ")}` : ""}${officeCopy.length ? `; BCC ${officeCopy.join(", ")}` : ""}`;
       const redirectNote = `Test redirect: this message was addressed - ${addressedTo} - and sent to ${redirectedTo} instead.`;
       result = await this.buildEmailProvider(account).send({
         from: formatEmailSender(account.fromName, account.fromAddress!),
         replyTo: account.replyTo ?? normalizeEmailAddress(remitToEmail),
         to: redirectedTo ? [redirectedTo] : message.toAddresses,
         cc: redirectedTo ? [] : message.ccAddresses,
+        // The test redirect covers the copy too: the message goes to that ONE address.
+        bcc: redirectedTo ? [] : officeCopy,
         subject: redirectedTo ? `[Test redirect] ${built.subject}` : built.subject,
         text: redirectedTo ? `${redirectNote}\n\n${built.text}` : built.text,
         html: redirectedTo ? `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#92400e;">${redirectNote.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>${built.html}` : built.html,
@@ -19751,7 +19850,7 @@ export class DatabaseStorage implements IStorage {
             entityId: target.entityId,
             action: target.actions.emailed,
             actor: sender,
-            after: { ...target.about, to: sent.toAddresses, cc: sent.ccAddresses, subject: sent.subject, ...(redirectedTo ? { redirectedTo } : {}) },
+            after: { ...target.about, to: sent.toAddresses, cc: sent.ccAddresses, ...(officeCopy.length ? { copiedToTheOffice: officeCopy } : {}), subject: sent.subject, ...(redirectedTo ? { redirectedTo } : {}) },
           });
         }
         return;
@@ -19770,6 +19869,7 @@ export class DatabaseStorage implements IStorage {
           invoiceNumber: invoice.invoiceNumber,
           to: sent.toAddresses,
           cc: sent.ccAddresses,
+          ...(officeCopy.length ? { copiedToTheOffice: officeCopy } : {}),
           subject: sent.subject,
           payLinkIncluded: sent.payLinkIncluded,
           ...(redirectedTo ? { redirectedTo } : {}),
@@ -19816,6 +19916,46 @@ export class DatabaseStorage implements IStorage {
             : { to: "FAILED", from: ["SENT"], action: "failed" };
     const reason = event.reason?.slice(0, 500) ?? null;
     return db.transaction(async (tx) => {
+      // Pass 55 (C6.3i part 2): a delivery that names only the office's copy -
+      // every address it is about was a BCC of this message and none is a To
+      // or a CC - says nothing about the customer's message. Its state does
+      // not move; bad news gets one History row where the message's rows go.
+      // A delivery that names the customer, or names nobody, is handled as
+      // before. Under the test redirect nothing was copied, so this never
+      // applies. The row is locked so a redelivery writes nothing twice.
+      const [copiedMessage] = await tx.select().from(emailMessages).where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, link.messageId))).for("update");
+      const copied = new Set((copiedMessage && !copiedMessage.redirectedTo ? copiedMessage.bccAddresses ?? [] : []).map((address) => address.toLowerCase()));
+      const addressed = new Set([...(copiedMessage?.toAddresses ?? []), ...(copiedMessage?.ccAddresses ?? [])].map((address) => address.toLowerCase()));
+      if (copiedMessage && copied.size && event.recipients.length && event.recipients.every((address) => copied.has(address) && !addressed.has(address))) {
+        if (!move.action) return { outcome: "office_copy" };
+        const where = await this.emailAuditTargetTx(tx, copiedMessage);
+        if (!where) return { outcome: "office_copy" };
+        const problem = move.action === "bounced" ? "bounced" : move.action === "complained" ? "marked as spam" : "failed";
+        const officeCopy = event.recipients.join(", ");
+        const sentAt = copiedMessage.sentAt ? copiedMessage.sentAt.toISOString() : null;
+        const [known] = await tx
+          .select({ id: auditLogs.id })
+          .from(auditLogs)
+          .where(and(
+            eq(auditLogs.orgId, this.orgId),
+            eq(auditLogs.entityType, where.entityType),
+            eq(auditLogs.entityId, where.entityId),
+            eq(auditLogs.action, "email_office_copy_problem"),
+            sql`${auditLogs.afterJson}->>'officeCopy' = ${officeCopy}`,
+            sql`${auditLogs.afterJson}->>'problem' = ${problem}`,
+            sql`${auditLogs.afterJson}->>'messageSentAt' IS NOT DISTINCT FROM ${sentAt}`,
+          ))
+          .limit(1);
+        if (known) return { outcome: "duplicate" };
+        await this.recordAuditLogTx(tx, {
+          entityType: where.entityType,
+          entityId: where.entityId,
+          action: "email_office_copy_problem",
+          actor: SYSTEM_AUDIT_ACTOR,
+          after: { ...where.about, officeCopy, problem, to: copiedMessage.toAddresses, subject: copiedMessage.subject, messageSentAt: sentAt, ...(reason ? { reason } : {}) },
+        });
+        return { outcome: "office_copy" };
+      }
       const [moved] = await tx
         .update(emailMessages)
         .set({ status: move.to, statusAt: new Date(), ...(move.to === "DELIVERED" ? {} : { failureMessage: reason }) })

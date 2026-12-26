@@ -190,6 +190,141 @@ export function describeEmailRecipients(message: { to: string[]; payPageAddress?
 }
 
 // ---------------------------------------------------------------------------
+// Pass 55 (PLAN_ROADMAP_V2.md C6.3i part 2; Pass 46's 3d): a copy to the
+// office on the emails that leave. The organization names up to three
+// addresses and ticks which kinds of message are copied; a copied message
+// carries them as a BCC on the customer's OWN message - one message, one log
+// row, and the customer never sees the address. An invoice has two ticks:
+// one sent by itself, and one sent with others (a batch of two or more, and
+// everything the night sends). No address = nothing is ever copied, whatever
+// the ticks say. The copy is decided when the message LEAVES and is then
+// kept on the message (email_messages.bcc_addresses), so a retry sends the
+// same message and a later change of the setting rewrites nothing.
+// ---------------------------------------------------------------------------
+
+export const OFFICE_COPY_KINDS = ["invoice", "invoiceBulk", "statement", "serviceReport", "receipt", "refundNotice", "returnNotice", "declineNotice"] as const;
+export type OfficeCopyKind = (typeof OFFICE_COPY_KINDS)[number];
+
+/** Each kind's app_settings key ("on" | "off"; no row = `defaultOn`) and how Settings -> Email names it. */
+export const OFFICE_COPY_KIND_SETTINGS: Record<OfficeCopyKind, { key: string; defaultOn: boolean; label: string }> = {
+  invoice: { key: "email_office_copy_invoice", defaultOn: false, label: "An invoice sent by itself (Send, Generate & Send)" },
+  invoiceBulk: { key: "email_office_copy_invoice_bulk", defaultOn: false, label: "Invoices sent together (Email all, Email unsent invoices, the nightly send)" },
+  statement: { key: "email_office_copy_statement", defaultOn: false, label: "A statement" },
+  serviceReport: { key: "email_office_copy_service_report", defaultOn: false, label: "A service report" },
+  receipt: { key: "email_office_copy_receipt", defaultOn: false, label: "A payment receipt" },
+  refundNotice: { key: "email_office_copy_refund_notice", defaultOn: true, label: "A refund notice" },
+  returnNotice: { key: "email_office_copy_return_notice", defaultOn: true, label: "A returned-payment notice" },
+  declineNotice: { key: "email_office_copy_decline_notice", defaultOn: false, label: "A decline notice (the nightly auto-charge)" },
+};
+
+/** app_settings key of the office's addresses - a JSON array of strings; no row = no copy. */
+export const OFFICE_COPY_ADDRESSES_SETTING_KEY = "email_office_copy_addresses";
+/** Each address is one more billed email on every copied message. */
+export const OFFICE_COPY_MAX_ADDRESSES = 3;
+/** What a batch key of the nightly send starts with (runNightlyInvoiceEmail). */
+export const NIGHTLY_EMAIL_BATCH_PREFIX = "nightly-email:";
+
+/** GET / PATCH /api/settings/email-office-copy. */
+export interface OfficeCopySettings {
+  /** Lower-cased, never the same one twice; empty = no copy. */
+  addresses: string[];
+  kinds: Record<OfficeCopyKind, boolean>;
+}
+
+/** PATCH /api/settings/email-office-copy - the addresses (the whole list; empty removes them) and / or any of the ticks. */
+export interface OfficeCopySettingsPatch {
+  addresses?: string[];
+  kinds?: Partial<Record<OfficeCopyKind, boolean>>;
+}
+
+export function normalizeOfficeCopyKindSetting(kind: OfficeCopyKind, value: string | null | undefined): boolean {
+  return value === "on" ? true : value === "off" ? false : OFFICE_COPY_KIND_SETTINGS[kind].defaultOn;
+}
+
+/** The stored list as addresses - anything that is not one is dropped (the row is only ever written validated). */
+export function normalizeOfficeCopyAddresses(value: string | null | undefined): string[] {
+  if (!value) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const entry of Array.isArray(parsed) ? parsed : []) {
+    const address = normalizeEmailAddress(entry);
+    if (address && !out.includes(address)) out.push(address);
+  }
+  return out.slice(0, OFFICE_COPY_MAX_ADDRESSES);
+}
+
+/** Why a typed list cannot be saved, or null. Addresses are compared lower-cased; a repeat is folded, not refused. */
+export function validateOfficeCopyAddresses(typed: string[]): { addresses: string[]; problem: string | null } {
+  const addresses: string[] = [];
+  const invalid: string[] = [];
+  for (const entry of typed) {
+    if (typeof entry === "string" && !entry.trim()) continue;
+    const address = normalizeEmailAddress(entry);
+    if (!address) invalid.push(String(entry).trim());
+    else if (!addresses.includes(address)) addresses.push(address);
+  }
+  if (invalid.length) return { addresses, problem: `Not an email address: ${invalid.join(", ")}` };
+  if (addresses.length > OFFICE_COPY_MAX_ADDRESSES) {
+    return { addresses, problem: `The office copy takes at most ${OFFICE_COPY_MAX_ADDRESSES} addresses - each one is another email on every copied message.` };
+  }
+  return { addresses, problem: null };
+}
+
+/**
+ * Which tick decides a message. An invoice is "sent together" when the night
+ * sent it or when its batch holds two or more messages; a batch of one
+ * (Generate & Send, or one invoice picked from a list) is an invoice sent by
+ * itself.
+ */
+export function officeCopyKindOf(message: { kind: string; batchKey?: string | null }, batchSize = 1): OfficeCopyKind | null {
+  switch (message.kind) {
+    case "INVOICE":
+      return message.batchKey && (message.batchKey.startsWith(NIGHTLY_EMAIL_BATCH_PREFIX) || batchSize > 1) ? "invoiceBulk" : "invoice";
+    case "STATEMENT":
+      return "statement";
+    case "SERVICE_REPORT":
+      return "serviceReport";
+    case "PAYMENT_RECEIPT":
+      return "receipt";
+    case "REFUND_NOTICE":
+      return "refundNotice";
+    case "PAYMENT_RETURN_NOTICE":
+      return "returnNotice";
+    case "CHARGE_DECLINE_NOTICE":
+      return "declineNotice";
+    default:
+      return null;
+  }
+}
+
+/** The office's addresses a message is copied to: none when its kind is not ticked, and never one that is already a To or a CC of it (compared without case) - an address gets a message once. */
+export function resolveOfficeCopy(settings: OfficeCopySettings, kind: OfficeCopyKind | null, recipients: string[]): string[] {
+  if (!kind || !settings.kinds[kind]) return [];
+  const taken = new Set(recipients.map((address) => address.toLowerCase()));
+  return settings.addresses.filter((address) => !taken.has(address.toLowerCase()));
+}
+
+/** "invoices sent by themselves, statements" - the ticked kinds as the card's one line prints them. */
+export function describeOfficeCopyKinds(kinds: Record<OfficeCopyKind, boolean>): string {
+  const short: Record<OfficeCopyKind, string> = {
+    invoice: "single invoices",
+    invoiceBulk: "invoices sent together",
+    statement: "statements",
+    serviceReport: "service reports",
+    receipt: "receipts",
+    refundNotice: "refund notices",
+    returnNotice: "returned-payment notices",
+    declineNotice: "decline notices",
+  };
+  return OFFICE_COPY_KINDS.filter((kind) => kinds[kind]).map((kind) => short[kind]).join(", ");
+}
+
+// ---------------------------------------------------------------------------
 // Pass 52 (C6.3d): "Email unsent invoices" - every issued invoice that still
 // has a balance and no Sent stamp. The billing run's own invoices (issued
 // with nobody at the keyboard) are the ones the list checks by default and
@@ -310,6 +445,7 @@ export const EMAIL_ERROR_CODES = {
   WEBHOOK_SECRET_MISSING: "EMAIL_WEBHOOK_SECRET_MISSING",
   WEBHOOK_SIGNATURE_INVALID: "EMAIL_WEBHOOK_SIGNATURE_INVALID",
   WORDING_INVALID: "EMAIL_WORDING_INVALID",
+  OFFICE_COPY_INVALID: "EMAIL_OFFICE_COPY_INVALID",
 } as const;
 export type EmailErrorCode = (typeof EMAIL_ERROR_CODES)[keyof typeof EMAIL_ERROR_CODES];
 
@@ -420,6 +556,8 @@ export interface EmailMessageInfo {
   payLinkIncluded: boolean;
   /** Set when the test redirect was on: where the message really went. */
   redirectedTo: string | null;
+  /** Pass 55: the office's addresses this message was copied to (a BCC), once it has left; empty while queued, when it failed, and when nothing was copied. Under the test redirect: who would have been copied. */
+  officeCopy: string[];
   sentByLabel: string | null;
   /** Pass 53 (C6.3g): on a REFUND_NOTICE, the recipient that is the address the payer typed on the pay page for this payment's receipt; null otherwise. */
   payPageAddress: string | null;
@@ -447,6 +585,8 @@ export interface InvoiceEmailOptions {
   defaultTo: InvoiceEmailRecipient;
   /** Why the message would carry no pay link (paid, no payment provider, no APP_BASE_URL); null = it can carry one. */
   payLinkBlockedReason: string | null;
+  /** Pass 55: the office's addresses a message sent from this dialog is copied to as things stand (the invoice-by-itself tick); empty = no copy. One that is typed as To or CC is left out when the message leaves. */
+  officeCopy: string[];
   /** This invoice's messages, newest first. */
   messages: EmailMessageInfo[];
   /** Pass 50: the manual stamp ("Mark as sent without emailing") and the copy kept with it; null when the invoice was never stamped by hand. A stamp from before Pass 50 has no copy. */
@@ -495,6 +635,8 @@ export interface DocumentEmailOptions {
     invoices: Array<{ invoiceNumber: string; balanceDueCents: number; isFee: boolean }>;
     payLinkBlockedReason: string | null;
   } | null;
+  /** Pass 55: the office's addresses a message of this kind is copied to as things stand; empty = no copy. */
+  officeCopy: string[];
   /** This document's messages, newest first. */
   messages: EmailMessageInfo[];
 }

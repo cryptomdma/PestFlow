@@ -1880,6 +1880,12 @@ export const emailMessages = pgTable("email_messages", {
   paymentRefundId: varchar("payment_refund_id").references(() => paymentRefunds.id),
   toAddresses: jsonb("to_addresses").$type<string[]>().notNull(),
   ccAddresses: jsonb("cc_addresses").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  // Pass 55 (C6.3i part 2): the office's addresses this message was copied
+  // to as a BCC. NULL until the message is first attempted (and on every
+  // message from before Pass 55); set then - [] when nothing is copied - and
+  // never changed, so a retry sends the same message. Under the test
+  // redirect it is who WOULD have been copied.
+  bccAddresses: jsonb("bcc_addresses").$type<string[]>(),
   subject: text("subject").notNull(),
   note: text("note"),
   includePayLink: boolean("include_pay_link").notNull().default(true),

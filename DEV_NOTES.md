@@ -493,6 +493,43 @@ Until a part is reworded every invoice email is exactly what it was.
 An invoice with no due date or no Bill To name prints nothing for that placeholder - check the wording around it reads
 well without it ("due {{due_date}}" prints "due").
 
+### A copy to the office, and the smaller Send box - Pass 55 (C6.3i part 2)
+
+**Restart `npm run dev:full` after the merge.** The first restart prints one line -
+`[email-bootstrap] added column email_messages.bcc_addresses` - and nothing after that. Nothing is sent, and until an
+address is typed nothing is copied: every message is exactly what it was.
+
+**What to check by hand** (none of it has been rendered in a browser; keep the test redirect on until the last step):
+- **Settings → Email**, below "Invoice email wording": a block **Office copy** reading "Off. ..." with an **Edit** button
+  (Manage Settings only).
+- The dialog: one field "Send the copy to" (up to three addresses, commas between them) and eight ticks - only "A refund
+  notice" and "A returned-payment notice" ticked. Type `nonsense`: a red line names it and Save is off. A fourth address
+  is refused the same way.
+- Save your own address and tick "An invoice sent by itself". The block now reads "<address> is copied on: single
+  invoices, refund notices, returned-payment notices."
+- **Send** on an invoice: the box is now small - the title, "To <address>", "A copy goes to the office (...)" (not while
+  the test redirect is on - no copy is sent then), **Details**, Cancel and Send. **Details** opens the old fields (To, CC,
+  note, pay link, subject, the attachment, "Already sent") and "Mark as sent without emailing"; "Hide details" folds it.
+  An invoice with no address on file opens expanded. The same for Send on a statement and a service report, Receipt and
+  Send notice on a payment.
+- With the test redirect ON, the message you receive starts "Test redirect: this message was addressed - To ...; BCC
+  <office> - ..." and no copy arrives. Turn the redirect off (only if the address on the invoice is yours), Send again:
+  the customer's address gets the message, the office address gets the same message, and the customer's copy shows no
+  trace of the office.
+- "Already sent" in Details, and Settings → Email's recent messages, show "· copied to the office" on that message
+  (hover for the address); the invoice's History row says "Copied to the office".
+- Settings → "Recent settings changes" lists the address and each tick you changed.
+
+`SELECT key, value FROM app_settings WHERE key LIKE 'email_office_copy_%'` shows what is stored (no address row = no
+copy; no row for a tick = its default). `SELECT to_addresses, bcc_addresses, status FROM email_messages ORDER BY created_at
+DESC LIMIT 5` shows what each message carried (`null` = from before this pass, or still queued).
+
+A bounce of the office's own mailbox cannot be tried on a dev machine (the vendor's webhook cannot reach `localhost`).
+It was verified against the test double only: whether Resend names the bounced recipient on a message with several is
+not in its documentation, so the first real bounce of an office address is worth a look (Settings → Email, recent
+messages: the customer's message should still read Sent / Delivered, with a History row "The office's copy of an email
+did not arrive").
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

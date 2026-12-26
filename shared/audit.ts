@@ -304,6 +304,13 @@ export type AuditAction =
   | "decline_notice_email_failed"
   | "decline_notice_email_bounced"
   | "decline_notice_email_complained"
+  // Pass 55 (C6.3i part 2): the vendor reported a bounce, a spam complaint or
+  // a failure that is about the OFFICE's copy of a message and not about the
+  // customer's addresses. Written where the message's rows go (the invoice,
+  // the location / customer, the ticket, the payment), signed "System"; the
+  // message's own state does not move. The snapshot names the office address
+  // and what happened - never a vendor id.
+  | "email_office_copy_problem"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -405,6 +412,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   decline_notice_email_failed: "Decline notice email failed",
   decline_notice_email_bounced: "Decline notice email bounced",
   decline_notice_email_complained: "Decline notice email marked as spam",
+  email_office_copy_problem: "The office's copy of an email did not arrive",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",

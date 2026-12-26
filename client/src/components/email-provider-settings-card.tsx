@@ -38,6 +38,7 @@ import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { AuditLogEntryCard, type AuditLogEntry } from "@/components/audit-log-entry-card";
 import { EmailMessageLine } from "@/components/invoice-send-control";
 import { InvoiceEmailWordingBlock } from "@/components/invoice-email-wording";
+import { EmailOfficeCopyBlock } from "@/components/email-office-copy";
 import { can, PERMISSIONS } from "@shared/permissions";
 import {
   EMAIL_LOG_DEFAULT_LIMIT,
@@ -372,6 +373,9 @@ export function EmailProviderSettingsCard({ canManageSettings, settingsManagers 
 
         {/* Pass 54 (C6.3i part 1, FB-031): the invoice email's wording - one line here, the fields and the preview in a dialog. */}
         <InvoiceEmailWordingBlock canManageSettings={canManageSettings} />
+
+        {/* Pass 55 (C6.3i part 2): a copy to the office - one line here, the addresses and the ticks in a dialog. */}
+        <EmailOfficeCopyBlock canManageSettings={canManageSettings} />
 
         {canSeeMessages && (
           <div className="space-y-2" data-testid="block-email-messages">

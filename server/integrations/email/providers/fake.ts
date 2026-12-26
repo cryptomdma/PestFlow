@@ -30,6 +30,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EMAIL_ERROR_CODES } from "@shared/email";
+import { readWebhookRecipients } from "./resend";
 import { EmailProviderError, type EmailProvider, type EmailProviderCredentials, type EmailSendResult, type EmailWebhookEvent, type EmailWebhookHeaders, type OutgoingEmail } from "../types";
 
 export const EMAIL_FAKE_OUTBOX_DIR_ENV = "EMAIL_FAKE_OUTBOX_DIR";
@@ -41,7 +42,7 @@ const flakySeen = new Set<string>();
 
 function fingerprint(message: OutgoingEmail): string {
   return createHash("sha256")
-    .update(JSON.stringify([message.from, message.replyTo, message.to, message.cc, message.subject, message.text, message.attachments.map((attachment) => attachment.contentBase64.length)]))
+    .update(JSON.stringify([message.from, message.replyTo, message.to, message.cc, message.subject, message.text, message.attachments.map((attachment) => attachment.contentBase64.length), ...(message.bcc.length ? [message.bcc] : [])]))
     .digest("hex");
 }
 
@@ -58,6 +59,8 @@ function writeToOutbox(id: string, message: OutgoingEmail): void {
         replyTo: message.replyTo,
         to: message.to,
         cc: message.cc,
+        // Pass 55: the key exists only on a message that was copied to the office, so every other file is what it was.
+        ...(message.bcc.length ? { bcc: message.bcc } : {}),
         subject: message.subject,
         text: message.text,
         html: message.html,
@@ -139,6 +142,7 @@ export function createFakeEmailProvider(credentials: EmailProviderCredentials): 
         eventType: type,
         kind,
         externalMessageId: typeof data.email_id === "string" ? data.email_id : null,
+        recipients: readWebhookRecipients(data.to),
         reason: bounce && typeof bounce.message === "string" ? bounce.message : null,
       };
     },
