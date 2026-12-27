@@ -475,7 +475,9 @@ beside it, read by nothing until this phase); components that pay a non-technici
 per-plan surcharge selector (C3.6 / Pass 23 keys the credit off the recorded line under the
 transitional always-credit rule, `SURCHARGE_CREDIT_RULE`; the selector replaces that rule, and an
 adjustment entry for a surcharge changed after its credit belongs here too); per-period statements
-exported to QuickBooks Payroll. Graduates to its own plan doc when scheduled.
+exported to QuickBooks Payroll. Graduates to its own plan doc when scheduled. Owner's note of 2026-12-26
+(`OWNER_FEEDBACK.md` FB-046): commission rules set per technician / user, by service - a rate %, what it is paid
+upon (collection, signature, etc.), and whether it recurs on the future services / invoices of a specific agreement.
 
 ### Phase 8 — Communications and automation (V1's "Phase 3")
 
@@ -492,6 +494,52 @@ by the owner 2026-09-19, distinct from the agreement policy); **Generate Proposa
 and required skills on service types, time windows, zones from C4.1b); inventory integration;
 QuickBooks sync; location transfer between accounts; native Android / iOS technician app on the
 routes Phases 3-4 leave behind.
+
+### Owner's field notes of 2026-12-26 — unscheduled backlog (FB-033 to FB-051)
+
+Nineteen notes the owner made while going through the app, formalized on 2026-12-26 as `OWNER_FEEDBACK.md`
+FB-033 to FB-051 (each with its review line and open questions). **None is scheduled and none is built**; the
+owner sequences them. They are grouped by size, not by priority. A pass that takes one puts its open questions
+to the owner as numbered decisions first, as every pass does; a group-C item is a decision or a plan doc before
+it is a pass.
+
+**Group A — small, self-contained (one or two could share a pass)**
+
+| Item | What | Sits with | Before building |
+|---|---|---|---|
+| FB-047 | Ticket Review queue row: only the name and location TEXT are links, not the whole line. | C3.8 (FB-002) | — |
+| FB-048 | Ticket review modal: fewer footer buttons (remove "Open location", icons with hover text), and the modal fits its content - no sideways scroll. | C3.8 (FB-002) - it names the surface that row was waiting for | Which buttons keep a word. |
+| FB-041 | Construction type on a location: slab / pier & beam / partial. | Phase 5 (customer record) | The list of values; blank allowed. |
+| FB-045 | "Consumable" checkbox on a material, on by default; off = expected to be retrieved (traps). | Phase 5 (settings) | — (the "equipment still out" list is a later item). |
+| FB-044 | A card icon on a customer / an invoice line when a card is on file. | Phase 6 (cards on file, C6.1) | What the icon means on an invoice line. |
+| FB-049 | A salutation on a contact; more placeholder chips in the invoice email's wording. | Phase 5 (contacts) and C6.3i part 1 (Pass 54's placeholders) | Which placeholders; what prints when there is no salutation. |
+
+**Group B — a pass each**
+
+| Item | What | Sits with | Before building |
+|---|---|---|---|
+| FB-033 | Create an agreement's service directly from the Agreements tab. | Phase 5 / 9 (agreements); **one pass with FB-006** ("Schedule Now") | Counts against the expected visits, or an extra. |
+| FB-034 | Associate an existing service with an agreement (a closed one with manager approval); prompt when the agreement's default service is scheduled for that location by itself. | Same pass or the next one after FB-006 / FB-033 | What "closed" covers - an invoiced visit changes whose invoice it is; which permission approves. |
+| FB-037 | Technician time blocks on the dispatch board; recurring by day of week / month; change one or the whole series. | Phase 4 (dispatch) | A block refuses or warns; who may add one. |
+| FB-040 | Refund approval: a permission to request and a permission to approve; a requested refund moves no money until approved. | Phase 6 (refunds, C6.2e) and **C4.8** (a group as an assignee) | A threshold; self-approval; what a rejection records. |
+| FB-036 | A discount for multi-year agreements. | Phase 9 (agreements lifecycle) | A heading only - rate or amount, where it is set, early cancellation. |
+
+**Group C — large, or a decision / research first**
+
+| Item | What | Sits with | First step |
+|---|---|---|---|
+| FB-035 | "Force scheduling" on an agreement template: every visit of a program (5 trap checks) is created pending; auto-scheduling checks availability for all of them and offers at least 3 start dates. | Phase 9 (agreements) and Phase 4 (scheduling) | Part 1 (all visits pending, tied to the agreement) can ship alone; part 2 (the availability search) needs FB-037. |
+| FB-046 | Commission rules per technician / user: by service, a rate, paid upon (collection, signature), recurring on an agreement's later invoices. | **Phase 7** (compensation engine) - the shape of a component | Phase 7's plan doc starts from it. |
+| FB-043 | "Confirm Address" - a button, and a prompt on create / edit. | Phase 9 prerequisites (coordinates on locations) | Choose an address-validation vendor (cost, key - the owner's). |
+| FB-038 | Map view of a technician's workday: home and jobs. | Phase 9 (Smart Schedule); needs **C5.9**'s home address and FB-043's coordinates | Choose a map vendor. |
+| FB-039 | Route mapping. | Phase 9 (Smart Schedule / route optimization) | After FB-038; a heading only. |
+| FB-042 | Square-footage look-up from an appraisal district or a data broker. | Phase 5 (location record); a vendor behind a port | **Research, no code:** sources for the service area, cost per look-up, terms. |
+| FB-050 | Audit report ledger. | Reporting (no phase yet) | A heading only: a search screen over the audit log, or a financial audit ledger - the owner says which. |
+| FB-051 | Multi-branch. | Cross-cutting (no phase yet) | Its own plan doc before any code; it touches settings, numbering, the board, permissions and reporting. |
+
+Dependencies worth knowing when sequencing: FB-006 + FB-033 + FB-034 are one piece of work in two passes at
+most; FB-047 + FB-048 close C3.8; FB-037 comes before FB-035's part 2; C5.9 (home address) and FB-043
+(coordinates) come before FB-038, which comes before FB-039; C4.8 makes FB-040's "the right division" possible.
 
 ### Recommended immediate order
 

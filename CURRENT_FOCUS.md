@@ -2522,6 +2522,9 @@ release step for returned money exist since Pass 49; a bank debit has no receipt
 batch and the scheduled monthly statement), C5.5 (the org timezone - the nightly job's "today", the due date and the
 retry days are UTC days until then, as the "Balance as of" day is), C5.9 (the password / invite flow, the client
 Technician sweep, FB022's home address), C5.10 (the workflow gates) and C4.8 (a group as an opportunity's assignee).
+Also unscheduled: the owner's nineteen field notes of 2026-12-26, formalized as `OWNER_FEEDBACK.md` FB-033 to FB-051 and
+grouped by size in `PLAN_ROADMAP_V2.md` Part C, "Owner's field notes of 2026-12-26" (docs only - nothing built; group A is
+six small items, of which FB-047 and FB-048 close C3.8).
 Also unplaced: FB-012 (collapse "Payments and credits" and "Balance by Days Invoiced" on the location's Invoices tab),
 the Pass 41 leftovers on the C6.2e row (charging from other surfaces, disputes / chargebacks, tap to pay), and the
 wording of the other templates (statements and service reports could get Pass 54's treatment as their own row - decision
@@ -2807,12 +2810,14 @@ Technician sweep and FB022's home address :441, C5.10 the workflow gates :442, C
 :423, FB-012 from OWNER_FEEDBACK.md, which has no row, or the wording of statements and service reports - Pass 54's
 decision 6 left them fixed), build THAT one and ask me its decisions the same way; decision 0 confirms the row either
 way. Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and end of
-the session; FB-012 :77, FB-017 :106 - warranty information on the service report, not this row; FB-032 is archived).
-CURRENT_FOCUS.md's Pass 55 entry and "Next up", "Shipped in Pass 47" (roadmap, :5700 - statements and reports by email,
-decision 9 "a report is emailed on a click only"), "Shipped in Pass 48" (:5809 - the automatic receipt, the model of a
-message nobody clicked), "Shipped in Pass 52" (:6278 - the nightly send, the model of a switch that is off until turned
-on), "Shipped in Pass 55" (:6574) and Part E's "for Pass 47" (:6990), "for Pass 48" (:7027), "of 2026-12-20 for Pass 52"
-(:7208 - decision 9 is this row's shape, not yet answered) and "for Pass 55" (:7318) are the ones that matter.
+the session; FB-012 :97, FB-017 :126 - warranty information on the service report, not this row; FB-032 is archived;
+FB-033 to FB-051 are my field notes of 2026-12-26, formalized and unscheduled - roadmap Part C, "Owner's field notes
+of 2026-12-26", :498).
+CURRENT_FOCUS.md's Pass 55 entry and "Next up", "Shipped in Pass 47" (roadmap, :5748 - statements and reports by email,
+decision 9 "a report is emailed on a click only"), "Shipped in Pass 48" (:5857 - the automatic receipt, the model of a
+message nobody clicked), "Shipped in Pass 52" (:6326 - the nightly send, the model of a switch that is off until turned
+on), "Shipped in Pass 55" (:6622) and Part E's "for Pass 47" (:7038), "for Pass 48" (:7075), "of 2026-12-20 for Pass 52"
+(:7256 - decision 9 is this row's shape, not yet answered) and "for Pass 55" (:7366) are the ones that matter.
 
 Branch feature/phase-6-report-at-finalization from origin/main (name it after the row if I picked another). Confirm main
 contains the Pass 55 merge (feature/phase-6-email-office-copy) before branching - at Passes 53 and 54 the previous PR was
