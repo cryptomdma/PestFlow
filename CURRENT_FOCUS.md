@@ -55,9 +55,9 @@ Pass 51b are merged (PR #123); Pass 52 (emailing the invoices nobody sent, C6.3d
 payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is merged (PR #125); Pass 54 (the invoice
 email's wording editable per organization, C6.3i part 1 - FB-031) is merged (PR #126); Pass 55 (a copy to the office on the
 emails that leave, C6.3i part 2, with the owner's FB-032 - every Send dialog opens minimized) is merged (PR #127); Pass 56
-(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is PR #130 on top of it; Pass 58 (the organization's time zone, C5.5) is PR #131 on top of that; Pass 59 (the ticket review screen and two fields, C3.8) is pushed on top of 58. Since 2026-12-24 the session decides and lists its choices in
-the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C5.11** (a
-clean first production start). The roadmap
+(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is PR #130 on top of it; Pass 58 (the organization's time zone, C5.5) is PR #131 on top of that; Pass 59 (the ticket review screen and two fields, C3.8) is PR #132 on top of 58; Pass 60 (a clean first production start, C5.11) is pushed on top of 59. Since 2026-12-24 the session decides and lists its choices in
+the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is the owner's
+hands-on test** (`GOING_LIVE.md`, part 1); what it finds comes first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -72,8 +72,9 @@ review, invoices, payments and customer email are built. What still stands in th
 3. ~~C5.5 - the organization's time zone~~ (Pass 58)
 4. ~~C3.8 with four of the owner's field notes: the ticket review screen (FB-002, FB-047, FB-048), construction type (FB-041), consumable
    (FB-045)~~ (Pass 59)
-5. **C5.11 - a clean first production start.** No demo customers, a required session secret, the hosting checklist.
-6. **The owner's hands-on pass** over Passes 44 to 59, which no session has seen on a screen; what it finds comes first.
+5. ~~C5.11 - a clean first production start~~ (Pass 60)
+6. **The owner's hands-on pass** over Passes 44 to 60, which no session has seen on a screen; what it finds comes first. The list is
+   `GOING_LIVE.md`, part 1; part 2 is what a real server needs.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.6 to C4.8, C5.9b, Phases 7 to 9, and the other
 fifteen field notes of 2026-12-26 (roadmap Part C, "Owner's field notes of 2026-12-26"). First after MVP, as this session reads the
@@ -2584,10 +2585,22 @@ seeded data: check and build clean, double boot, 24 API assertions, 25 driving t
 **Not run:** a real browser, so nobody has SEEN the window fit; the owner's database. The owner's test is `DEV_NOTES.md` "The ticket review
 screen - Pass 59 (C3.8)". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27 for Pass 59".
 
-Next up: **C5.11, a clean first production start** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
+Pass 60 (`feature/phase-5-production-start`, 2026-12-27, C5.11) pushed, awaiting merge; its branch starts from Pass 59's (PR #132).
+**A production server starts empty and refuses to start unsafe.** An empty production database gets the settings lists and no demo
+customer, technician, visit or invoice; a development one gets the demo data as before. Production does not start without its own
+`SESSION_SECRET` (32 characters or more, not the repository's example), without tables, or without a database that answers, and says which.
+A production log no longer prints what the API answered, which was customers' names and balances. **Also fixed:** a starter cancellation
+policy, billing plan or pest that the office renamed came back at the next restart; a fresh database got every policy twice, and its agreement
+templates had no billing plan until the second start. `GOING_LIVE.md` is new: the owner's test on screen and the hosting checklist. No
+table, column or env. **Verified** in a cloud container: check and build clean; six refused starts; an empty production database taken from
+the printed link to a paid first invoice over the built server (48 assertions), restarted with every count unchanged; Passes 55 to 59
+re-checked. **Not run:** a real host, a real browser, the owner's database. Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27
+for Pass 60".
+
+Next up: **the owner's hands-on test** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
 five of the open ones went in with Pass 59 (FB-002 with four of the nineteen). Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
-surfaces, disputes, tap to pay) and the wording of the other email templates. Sixteen passes (44 to 59) have not been seen on a screen
+surfaces, disputes, tap to pay) and the wording of the other email templates. Seventeen passes (44 to 60) have not been seen on a screen
 by a session; the owner's hands-on findings, when there are any, come first.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
@@ -2845,16 +2858,16 @@ pointer and that prompt.
 ## Handoff prompt for the next session
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner pastes it to start the next
-session. Written 2026-12-27, after Pass 59 was pushed as `feature/phase-3-ticket-review`. Its line numbers are from the finished
-Pass 59 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
+session. Written 2026-12-27, after Pass 60 was pushed as `feature/phase-5-production-start`. Its line numbers are from the finished
+Pass 60 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 60 — a clean first production start (C5.11; number 5 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in
-order first, then OWNER_FEEDBACK.md (its review process applies at the start and end). If my hands-on test of Passes 44 to 59 found
-defects they are in OWNER_FEEDBACK.md - fix those first.
+Start Pass 61 — what my hands-on test found (number 6 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
+then OWNER_FEEDBACK.md: the new entries at the top of each section are the test's findings. Fix those, grouped by screen. If there are none,
+MVP is reached: say so, and offer the first after-MVP rows listed under "The way to MVP" instead of starting one.
 
-Branch feature/phase-5-production-start from origin/main. Confirm main contains Passes 56 to 59 (PRs #129, #130, #131 and
-feature/phase-3-ticket-review). If one is still open, branch from the last, say so in the PR and carry on.
+Branch feature/phase-5-hands-on-findings from origin/main. Confirm main contains Passes 56 to 60 (PRs #129 to #132 and
+feature/phase-5-production-start). If one is still open, branch from the last, say so in the PR and carry on.
 
 How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Make the pass's product and design decisions yourself, the way I have decided before (roadmap Part E, OWNER_FEEDBACK.md). Do not send
@@ -2866,11 +2879,9 @@ How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Keep the pass to its row. One pass, one branch, one PR. I merge.
 - My field notes of 2026-12-26 are FB-033 to FB-051; four of them went in with Pass 59; the rest wait for MVP.
 
-What to build: the C5.11 row. Production seeds the settings lists and no people, customers or money; it refuses to start without its own
-SESSION_SECRET; what is left to run it for real is written down for me.
+What to build: the findings, nothing else. A finding that is a wish rather than a defect gets a review line and waits.
 
-Ground truth: server/seed.ts (fills any database with no customers), server/auth-bootstrap.ts (the four @heritage.local logins),
-server/user-login-bootstrap.ts printSetupLinks, server/auth.ts setupAuth, server/index.ts (boot order), .env.example.
+Ground truth: GOING_LIVE.md part 1 is the list I followed; DEV_NOTES.md has a section per pass with what each screen should do.
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
 only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). The kit of Passes 49 to 55 is in Pass 55's
@@ -2929,11 +2940,7 @@ prints nothing at either boot. My own `npm run dev:full` holds port 5000 when it
 
 In a cloud session there is no copy of my database: use db:push and the seed on a local PostgreSQL, and say what that leaves untested.
 
-Verify as every pass: npm run check; double boot on a copy; an empty database started with NODE_ENV=production from the build, taken through
-its first sign-in, first technician, first customer, visit, ticket and invoice; a development start still gets its demo data. Docs to
-carry: the C5.11 row, a "Shipped in Pass 60" record, Part E, README.md, PROJECT_MAP.md, DEV_NOTES.md, CURRENT_FOCUS.md's Pass 60 entry and
-"The way to MVP".
+Verify as every pass: npm run check; double boot; a check per finding that failed before the fix. State plainly what was not seen on a screen.
 
-Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (what I
-found in my hands-on test), push, open the PR and stop. I merge.
+Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's, push, open the PR and stop. I merge.
 ```

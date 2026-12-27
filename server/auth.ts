@@ -6,6 +6,7 @@ import type { Express, RequestHandler, Response } from "express";
 import { pool } from "./db";
 import { UserError, userStorage, createOrgScopedStorage, type IStorage } from "./storage";
 import { SETUP_PASSWORD, verifyPassword } from "./password";
+import { DEV_SESSION_SECRET } from "./production-start";
 import { createRateLimiter } from "./rate-limit";
 import { kickOutboxWorker } from "./jobs/outbox-worker";
 import { USER_ERROR_CODES } from "@shared/technicians";
@@ -88,7 +89,7 @@ export function setupAuth(app: Express) {
   app.use(
     session({
       store: new PgSession({ pool, tableName: "session" }),
-      secret: process.env.SESSION_SECRET || "dev-secret-change-me",
+      secret: process.env.SESSION_SECRET || DEV_SESSION_SECRET,
       resave: false,
       saveUninitialized: false,
       cookie: {

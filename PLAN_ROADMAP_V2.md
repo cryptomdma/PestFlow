@@ -442,7 +442,7 @@ zones from C4.1b, and only the last exists by then.
 | C5.9 (**Pass 56**) — **done** (`feature/phase-5-password-and-invites`, 2026-12-24; see "Shipped in Pass 56" at the end of Part D) | **Users: passwords and invites** (found by Pass 38). Until this pass nothing could set a password: a user created from Settings → Users could never sign in, nobody could change theirs, and the only working logins shared a password that is in the repository. As built (the session's own decisions, Part E "Decisions of 2026-12-24 for Pass 56"): **Invite** / **Reset password** on a user's row opens a small box - Email it, or Copy link - and the person picks their own password on a public page; the office never types one. An accepted invite turns the login on. **Forgot password?** on the sign-in page; **Change password** beside one's own name in the sidebar. A link works once, the newest is the only one, 7 days for an invite and 24 hours for a reset. Turning a login off signs the person out at once. Wrong passwords are limited. **In production** the shared setup password opens nothing and no demo login is made; the server's log prints a one-time link for the first admin. `forcePasswordReset` was not built: a reset link does its job. One table, two columns, no permission (33), no env. | (Pass 38 note; FB022) | C5.7 | — |
 | C5.9b | **What Pass 56 left of the users row.** (1) FB022's home / starting address on every user (no column; Smart Schedule's prerequisite, Phase 9). (2) The behaviour-free client `Technician` -> `UserSummary` sweep: the nine files importing `Technician` from `@shared/schema` (batch-invoice-dialog, draft-invoice-for-visit-dialog, service-completion-dialog, technician-preferences, customer-detail, schedule, service-ticket-review, services, technician-work) could read `GET /api/users` through `technicianSummariesFromUsers` and the facade and the alias retire. Neither stands before MVP. | FB022 | C5.9 | — |
 | C5.10 (**Pass 57**) — **done** (`feature/phase-5-workflow-gates`, 2026-12-27; see "Shipped in Pass 57" at the end of Part D) | **What each role may do** (Pass 39's inventory). Until this pass every signed-in role could write customer data, the schedule, services, agreements and opportunities and read all the money. As built (the session's own decisions, Part E "Decisions of 2026-12-27 for Pass 57"): four permissions - `EDIT_CUSTOMERS`, `SCHEDULE_WORK`, `MANAGE_AGREEMENTS`, `VIEW_BILLING` - held by support, manager and admin by default; the Tech View's own writes take the visit's lead or support technician (403 `VISIT_NOT_YOURS`); History's money rows need `VIEW_BILLING`; the sidebar, the Operations Home and the router offer a role only the screens it may open; the Settings cards that still showed working buttons to everyone are disabled, and the Company Settings card that saved nothing is gone. 33 -> 37 permissions, no table, no column, no env. Left as they were: the reads that are not money, `VIEW_COST_MARGIN_LTV` (nothing shows those figures yet), posting a ticket and recording a payment (their own permissions). | (Pass 39 inventory) | C5.6 | — |
-| C5.11 | **A clean first production start** (found by Pass 56, F18 to F20). (1) `server/seed.ts` fills any database without customers with five demo customers, two demo technicians, invoices and agreements - a new production server starts with them too. Production should seed the settings lists (service types, templates, policies, tax) and no people, customers or money. (2) `SESSION_SECRET` unset falls back to a value that is in the repository (`server/auth.ts`); production should refuse to start without one. (3) What is left to run it for real, written down: where it is hosted, HTTPS in front (the session cookie is secure-only in production), database backups, `APP_BASE_URL`, the Stripe and Resend webhooks. Small; before the first real customer is entered. | (Pass 56) | C5.9 | hosting is the owner's |
+| C5.11 (**Pass 60**) — **done** (`feature/phase-5-production-start`, 2026-12-27; see "Shipped in Pass 60" at the end of Part D) | **A clean first production start** (found by Pass 56, F18 to F20). (1) `server/seed.ts` fills any database without customers with five demo customers, two demo technicians, invoices and agreements - a new production server starts with them too. Production should seed the settings lists (service types, templates, policies, tax) and no people, customers or money. (2) `SESSION_SECRET` unset falls back to a value that is in the repository (`server/auth.ts`); production should refuse to start without one. (3) What is left to run it for real, written down: where it is hosted, HTTPS in front (the session cookie is secure-only in production), database backups, `APP_BASE_URL`, the Stripe and Resend webhooks. Small; before the first real customer is entered. | (Pass 56) | C5.9 | hosting is the owner's |
 
 ### Phase 6 — Card / ACH payments and invoice delivery (V1's "Phase 2")
 
@@ -6923,6 +6923,32 @@ failed; Pass 57's 466 and Pass 55's 36 re-run, 0 failed. **Not run**: a real bro
 reasoned, not seen; the owner's database; the smoke scripts of Passes 49 to 54.
 
 
+**Shipped in Pass 60** (`feature/phase-5-production-start`, 2026-12-27) — the C5.11 row as built. Decisions in Part E, "Decisions of
+2026-12-27 for Pass 60". Signatures:
+
+```ts
+// server/production-start.ts (new): requireProductionReady() - first thing at boot, NODE_ENV=production only: prints the problems and exits 1;
+//   findProductionStartProblems(), describeSessionSecretProblem(secret), SESSION_SECRET_MIN_LENGTH 32, DEV_SESSION_SECRET
+// server/seed.ts: seedSettingsLists(tx, orgId) in one transaction, then - on a dev boot only - the demo data; nothing when any service type exists
+// server/agreement-bootstrap.ts, service-scheduling-bootstrap.ts: starter policies, plans and pests go into an EMPTY table only
+// server/index.ts: the /api log line carries the answer's body on a dev boot only
+```
+
+Behavior. **What an empty production database holds after its first start**: the organization, four roles, one admin without a password,
+six service types, four billing profile templates, four cancellation policies, four billing plans, three agreement templates, the
+agreement types, opportunity categories and dispositions, twelve pests and the Texas tax rate. No customer, technician, visit or money.
+**A renamed starter stays renamed**: the lists were checked by name at every start, so a renamed one came back beside itself. **An
+existing database** is untouched: nothing in it is removed, including the second copy of the four policies an earlier first start wrote.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16): `npm run check` and `npm run build` clean; six production starts refused, each
+with its reason and nothing written (no secret, the example, a short one, no `DATABASE_URL`, no database, no tables); an empty production
+database driven over the built server behind HTTPS headers - the printed link, the owner's own email, a technician and a support person invited, a
+customer, a visit, a ticket, a check, the invoice, its PDF, the payment applied, the billing run - 48 assertions, 0 failed; restarted with
+every count unchanged and three renamed starters still renamed; a fresh development database holds what it held before, less the four
+duplicate policies; Pass 59's 24, Pass 58's 55, Pass 57's 466 and 124, Pass 56's 108 and Pass 55's 36 re-run, 0 failed. **Not run**: a
+real host; a real browser; the owner's database; the smoke scripts of Passes 49 to 54.
+
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7639,3 +7665,15 @@ The owner, 2026-12-27: "I'll let you manage the project to MVP." Each line below
 | 6 | Construction is never required and nothing is guessed for existing locations | Nobody should be stopped at the phone |
 | 7 | The materials list marks only what is not consumable | Most are |
 | 8 | No list of equipment still out | Its own item, with FB-035 |
+
+### Decisions of 2026-12-27 for Pass 60 (C5.11, a clean first production start) - made by the session
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Production starts with the settings lists, example prices included | Faster to correct a list than to type one; `GOING_LIVE.md` says to check the prices and the $99 fee |
+| 2 | Without its own `SESSION_SECRET` production does not start, rather than warning | A warning is read after someone has forged a sign-in |
+| 3 | `PAYMENT_CREDENTIALS_KEY` and `APP_BASE_URL` still only warn | The app works without cards, email and links |
+| 4 | A production log prints requests, not answers | The answers are customers' records |
+| 5 | Going live starts on an empty database, not a copy of the development one | Its customers are made up; the owner may say otherwise |
+| 6 | No host is recommended or signed up for | The owner's choice and cost |
+| 7 | The duplicate policies already in the owner's database stay | Agreements may name either copy; Settings can turn one off |

@@ -30,6 +30,7 @@ import { bootstrapTax } from "./tax-bootstrap";
 import { bootstrapBillingRun } from "./billing-run-bootstrap";
 import { scheduleBillingRun } from "./jobs/billing-run";
 import { loadOrgTimeZone } from "./org-time-zone";
+import { requireProductionReady } from "./production-start";
 import { bootstrapDocuments } from "./document-bootstrap";
 import { bootstrapProductionValueLedger } from "./production-value-ledger-bootstrap";
 
@@ -91,7 +92,8 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
+      // Pass 60 (C5.11): the bodies are customers' names, addresses and balances. A dev log prints them; a real server's does not.
+      if (capturedJsonResponse && process.env.NODE_ENV !== "production") {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse, redactSecrets)}`;
       }
 
@@ -103,6 +105,8 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Pass 60 (C5.11): a production server that is not ready says why and stops, before it writes anything.
+  await requireProductionReady();
   await bootstrapOrganizations().catch((e) => console.error("Organization bootstrap error:", e));
   // Early tenancy pass: on a `db:push`-created database every table already
   // exists with org_id NOT NULL, and the org-unaware seed inserts below need

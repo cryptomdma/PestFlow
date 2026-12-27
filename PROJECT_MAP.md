@@ -127,7 +127,8 @@ Required env vars (see `.env`):
 - `PGUSER`
 - `PGPASSWORD`
 - `PGDATABASE`
-- `SESSION_SECRET`
+- `SESSION_SECRET` - signs every sign-in. A production server does not start unless it is 32 characters or more and not the example
+  (`server/production-start.ts`, Pass 60)
 - `PORT`
 - `PAYMENT_CREDENTIALS_KEY` (Pass 40, C6.1) - the master key that encrypts the payment provider's secret key and
   webhook signing secret at rest (`server/integrations/payments/credentials.ts`, AES-256-GCM): 32 bytes as 64 hex

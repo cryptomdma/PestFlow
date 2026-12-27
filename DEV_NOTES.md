@@ -594,6 +594,16 @@ import `orgToday` / `orgDayKey` from `shared/org-time.ts`; `toISOString().slice(
 - **A location -> Edit**: Construction, beside Sq Ft. It shows on the location once set.
 - **Settings -> Material Products -> Edit**: Consumable is ticked. Untick it on a trap; the list says "Not consumable".
 
+### A clean first production start - Pass 60 (C5.11)
+
+**Restart `npm run dev:full` after the merge.** Nothing prints and nothing changes on a development database. `GOING_LIVE.md` is the list to
+follow, part 1 for the test on screen.
+
+- To see a production start on this machine: create an empty database, `npm run db:push` against it, `npm run build`, then `npm run start` with
+  `DATABASE_URL`, `SESSION_SECRET` and `APP_BASE_URL` set. Signing in needs HTTPS, so on localhost the page opens and the sign-in does not hold.
+- The demo data goes into a development database that has no service types and no customers.
+- The server's `/api` log lines carry the answers in development only.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

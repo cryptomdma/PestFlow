@@ -42,6 +42,9 @@ wipes it, then repeat steps 4-5.
 
 App URL: http://localhost:5000
 
+### A real server
+`GOING_LIVE.md`: what it needs, its first start, and the list to go through before the first real customer.
+
 ## Current data model (summary)
 
 Multi-tenant (every table is `org_id`-scoped). Real auth with role-based permissions

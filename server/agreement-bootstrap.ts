@@ -612,73 +612,76 @@ export async function bootstrapAgreements(): Promise<void> {
     `);
   }
 
-  await db.execute(sql`
-    INSERT INTO agreement_cancellation_policies (
-      name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
-      effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
-      close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
-      allow_manager_override, requires_override_reason, terms_summary
-    )
-    SELECT 'No Fee Cancellation', 'No cancellation fee. Used for custom or goodwill cancellation handling.', true, 'NONE', null, 0,
-      'IMMEDIATE', true, false, false, false, null, true, true,
-      'No fee is charged. Review pending services, scheduled appointments, and opportunities before confirming cancellation.'
-    WHERE NOT EXISTS (SELECT 1 FROM agreement_cancellation_policies WHERE name = 'No Fee Cancellation')
-  `);
-  await db.execute(sql`
-    INSERT INTO agreement_cancellation_policies (
-      name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
-      effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
-      close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
-      allow_manager_override, requires_override_reason, terms_summary
-    )
-    SELECT 'Annual Agreement Cancellation', 'Standard annual recurring service cancellation terms.', true, 'FLAT', 9900, 30,
-      'CUSTOM', true, true, true, true, 7, true, true,
-      'Annual agreements require notice. Cancellation may include a flat fee and review of pending generated services and scheduled appointments.'
-    WHERE NOT EXISTS (SELECT 1 FROM agreement_cancellation_policies WHERE name = 'Annual Agreement Cancellation')
-  `);
-  await db.execute(sql`
-    INSERT INTO agreement_cancellation_policies (
-      name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
-      effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
-      close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
-      allow_manager_override, requires_override_reason, terms_summary
-    )
-    SELECT 'Seasonal Service Cancellation', 'Seasonal agreement cancellation terms.', true, 'NONE', null, 0,
-      'IMMEDIATE', true, true, true, false, null, true, true,
-      'Seasonal service can be cancelled immediately. Pending generated services and scheduled appointments should generally be cancelled.'
-    WHERE NOT EXISTS (SELECT 1 FROM agreement_cancellation_policies WHERE name = 'Seasonal Service Cancellation')
-  `);
-  await db.execute(sql`
-    INSERT INTO agreement_cancellation_policies (
-      name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
-      effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
-      close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
-      allow_manager_override, requires_override_reason, terms_summary
-    )
-    SELECT 'Termite Agreement Cancellation', 'Termite monitoring and renewal cancellation terms.', true, 'MANUAL', null, 30,
-      'CUSTOM', true, false, true, true, 14, true, true,
-      'Termite cancellations require review because monitoring, renewal status, and customer retention risk may vary by property.'
-    WHERE NOT EXISTS (SELECT 1 FROM agreement_cancellation_policies WHERE name = 'Termite Agreement Cancellation')
-  `);
+  // Pass 60 (C5.11): the starter policies, billing plans and target pests go into an EMPTY list only. They used to be
+  // checked by name on every boot, so one the office renamed came back beside its new name at the next restart.
+  if (!(await db.execute(sql`SELECT 1 FROM agreement_cancellation_policies LIMIT 1`)).rows.length) {
+    await db.execute(sql`
+      INSERT INTO agreement_cancellation_policies (
+        name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
+        effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
+        close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
+        allow_manager_override, requires_override_reason, terms_summary
+      )
+      SELECT 'No Fee Cancellation', 'No cancellation fee. Used for custom or goodwill cancellation handling.', true, 'NONE', null, 0,
+        'IMMEDIATE', true, false, false, false, null, true, true,
+        'No fee is charged. Review pending services, scheduled appointments, and opportunities before confirming cancellation.'
+    `);
+    await db.execute(sql`
+      INSERT INTO agreement_cancellation_policies (
+        name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
+        effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
+        close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
+        allow_manager_override, requires_override_reason, terms_summary
+      )
+      SELECT 'Annual Agreement Cancellation', 'Standard annual recurring service cancellation terms.', true, 'FLAT', 9900, 30,
+        'CUSTOM', true, true, true, true, 7, true, true,
+        'Annual agreements require notice. Cancellation may include a flat fee and review of pending generated services and scheduled appointments.'
+    `);
+    await db.execute(sql`
+      INSERT INTO agreement_cancellation_policies (
+        name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
+        effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
+        close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
+        allow_manager_override, requires_override_reason, terms_summary
+      )
+      SELECT 'Seasonal Service Cancellation', 'Seasonal agreement cancellation terms.', true, 'NONE', null, 0,
+        'IMMEDIATE', true, true, true, false, null, true, true,
+        'Seasonal service can be cancelled immediately. Pending generated services and scheduled appointments should generally be cancelled.'
+    `);
+    await db.execute(sql`
+      INSERT INTO agreement_cancellation_policies (
+        name, description, is_active, cancellation_fee_type, cancellation_fee_amount_cents, notice_days,
+        effective_date_mode, cancel_pending_services_default, cancel_scheduled_appointments_default,
+        close_open_opportunities_default, create_retention_opportunity_default, default_retention_follow_up_days,
+        allow_manager_override, requires_override_reason, terms_summary
+      )
+      SELECT 'Termite Agreement Cancellation', 'Termite monitoring and renewal cancellation terms.', true, 'MANUAL', null, 30,
+        'CUSTOM', true, false, true, true, 14, true, true,
+        'Termite cancellations require review because monitoring, renewal status, and customer retention risk may vary by property.'
+    `);
+  }
   await db.execute(sql`UPDATE agreement_templates SET cancellation_policy_id = (SELECT id FROM agreement_cancellation_policies WHERE name = 'Annual Agreement Cancellation' LIMIT 1) WHERE internal_code = 'CONTROL_PLUS' AND cancellation_policy_id IS NULL`);
   await db.execute(sql`UPDATE agreement_templates SET cancellation_policy_id = (SELECT id FROM agreement_cancellation_policies WHERE name = 'Seasonal Service Cancellation' LIMIT 1) WHERE internal_code = 'MOSQUITO_SEASONAL' AND cancellation_policy_id IS NULL`);
   await db.execute(sql`UPDATE agreement_templates SET cancellation_policy_id = (SELECT id FROM agreement_cancellation_policies WHERE name = 'Termite Agreement Cancellation' LIMIT 1) WHERE internal_code = 'SENTRICON_RENEWAL' AND cancellation_policy_id IS NULL`);
 
-  await db.execute(sql`
-    INSERT INTO billing_plans (name, description, charge_trigger, billing_mode, interval_unit, interval_count, anchor_mode, proration_rule)
-    SELECT 'Quarterly Recurring', 'Bills once per quarter on a recurring schedule, anchored to signup date.', 'ON_SCHEDULE', 'RECURRING_INTERVAL', 'QUARTER', 1, 'SIGNUP_DATE', 'NONE'
-    WHERE NOT EXISTS (SELECT 1 FROM billing_plans WHERE name = 'Quarterly Recurring')
-  `);
-  await db.execute(sql`
-    INSERT INTO billing_plans (name, description, charge_trigger, billing_mode, interval_unit, interval_count, anchor_mode, proration_rule)
-    SELECT 'Monthly Recurring', 'Bills once per month on a recurring schedule, anchored to signup date.', 'ON_SCHEDULE', 'RECURRING_INTERVAL', 'MONTH', 1, 'SIGNUP_DATE', 'NONE'
-    WHERE NOT EXISTS (SELECT 1 FROM billing_plans WHERE name = 'Monthly Recurring')
-  `);
-  await db.execute(sql`
-    INSERT INTO billing_plans (name, description, charge_trigger, billing_mode, interval_unit, interval_count, anchor_mode, proration_rule)
-    SELECT 'Annual Prepaid', 'Bills the full term up front at agreement start.', 'ON_SCHEDULE', 'PREPAID_TERM', 'YEAR', 1, 'SIGNUP_DATE', 'NONE'
-    WHERE NOT EXISTS (SELECT 1 FROM billing_plans WHERE name = 'Annual Prepaid')
-  `);
+  if (!(await db.execute(sql`SELECT 1 FROM billing_plans LIMIT 1`)).rows.length) {
+    await db.execute(sql`
+      INSERT INTO billing_plans (name, description, charge_trigger, billing_mode, interval_unit, interval_count, anchor_mode, proration_rule)
+      SELECT 'Quarterly Recurring', 'Bills once per quarter on a recurring schedule, anchored to signup date.', 'ON_SCHEDULE', 'RECURRING_INTERVAL', 'QUARTER', 1, 'SIGNUP_DATE', 'NONE'
+    `);
+    await db.execute(sql`
+      INSERT INTO billing_plans (name, description, charge_trigger, billing_mode, interval_unit, interval_count, anchor_mode, proration_rule)
+      SELECT 'Monthly Recurring', 'Bills once per month on a recurring schedule, anchored to signup date.', 'ON_SCHEDULE', 'RECURRING_INTERVAL', 'MONTH', 1, 'SIGNUP_DATE', 'NONE'
+    `);
+    await db.execute(sql`
+      INSERT INTO billing_plans (name, description, charge_trigger, billing_mode, interval_unit, interval_count, anchor_mode, proration_rule)
+      SELECT 'Annual Prepaid', 'Bills the full term up front at agreement start.', 'ON_SCHEDULE', 'PREPAID_TERM', 'YEAR', 1, 'SIGNUP_DATE', 'NONE'
+    `);
+    await db.execute(sql`
+      INSERT INTO billing_plans (name, description, charge_trigger, billing_mode)
+      SELECT 'COD (Per Service)', 'Non-agreement / one-time work, billed on completion of each service.', 'ON_SERVICE_COMPLETION', 'PER_SERVICE'
+    `);
+  }
   // PREPAID_TERM belongs on the ON_SCHEDULE path (a single-installment
   // schedule that fires once, at start) - ON_AGREEMENT_START is a distinct
   // mechanic (the down-payment/cleanout "initial charge", driven by
@@ -687,11 +690,6 @@ export async function bootstrapAgreements(): Promise<void> {
   // distinction; correct it in place for any DB that already has the old
   // value, without disturbing anything else about the row.
   await db.execute(sql`UPDATE billing_plans SET charge_trigger = 'ON_SCHEDULE' WHERE name = 'Annual Prepaid' AND billing_mode = 'PREPAID_TERM' AND charge_trigger = 'ON_AGREEMENT_START'`);
-  await db.execute(sql`
-    INSERT INTO billing_plans (name, description, charge_trigger, billing_mode)
-    SELECT 'COD (Per Service)', 'Non-agreement / one-time work, billed on completion of each service.', 'ON_SERVICE_COMPLETION', 'PER_SERVICE'
-    WHERE NOT EXISTS (SELECT 1 FROM billing_plans WHERE name = 'COD (Per Service)')
-  `);
   await db.execute(sql`UPDATE agreement_templates SET billing_plan_id = (SELECT id FROM billing_plans WHERE name = 'Quarterly Recurring' LIMIT 1) WHERE internal_code = 'CONTROL_PLUS' AND billing_plan_id IS NULL`);
   await db.execute(sql`UPDATE agreement_templates SET billing_plan_id = (SELECT id FROM billing_plans WHERE name = 'Monthly Recurring' LIMIT 1) WHERE internal_code = 'MOSQUITO_SEASONAL' AND billing_plan_id IS NULL`);
   await db.execute(sql`UPDATE agreement_templates SET billing_plan_id = (SELECT id FROM billing_plans WHERE name = 'Annual Prepaid' LIMIT 1) WHERE internal_code = 'SENTRICON_RENEWAL' AND billing_plan_id IS NULL`);
