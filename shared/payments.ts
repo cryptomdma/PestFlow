@@ -8,6 +8,8 @@
 // never by editing the amount on the row that was wrong. The status columns
 // below are lifecycle stamps (who/when/why), not edits of what was recorded.
 
+import { orgDayKey } from "./org-time";
+
 /** CASH | CHECK | OTHER are the manual instruments the office and the field
  *  record by hand. CARD is written only by the charge through the provider
  *  (Pass 41, PLAN_ROADMAP_V2.md C6.2a: POST /api/invoices/:id/charge) - the
@@ -278,7 +280,7 @@ export const CASH_CONFIRM_AUTHORITY_MESSAGE = "Confirming a cash payment require
 // report. Read-only and derived - nothing here is stored.
 // ---------------------------------------------------------------------------
 
-/** GET /api/payments query. Dates are YYYY-MM-DD, inclusive, UTC calendar days - the same clock every other date-only value in this repo keeps. */
+/** GET /api/payments query. Dates are YYYY-MM-DD, inclusive, calendar days - the same clock every other date-only value in this repo keeps. */
 export interface PaymentListFilters {
   status?: PaymentStatus[];
   method?: PaymentMethod[];
@@ -399,7 +401,7 @@ export interface CollectionsInput {
 }
 
 export interface CollectionsBucket {
-  /** The day (YYYY-MM-DD, UTC), the collector's user id ("" when none was recorded), or the method. */
+  /** The day (YYYY-MM-DD), the collector's user id ("" when none was recorded), or the method. */
   key: string;
   label: string;
   pendingCents: number;
@@ -436,19 +438,6 @@ export interface CollectionsReport {
 }
 
 export const UNATTRIBUTED_COLLECTOR_LABEL = "No collector recorded";
-
-/** The UTC calendar day an instant falls on - the report's day key and the day filter's unit. */
-export function utcDayKey(instant: string | Date): string {
-  return new Date(instant).toISOString().slice(0, 10);
-}
-
-/** [start, endExclusive) for an inclusive range of UTC calendar days. */
-export function utcDayRange(receivedFrom: string, receivedTo: string): { start: Date; endExclusive: Date } {
-  const start = new Date(`${receivedFrom}T00:00:00.000Z`);
-  const endExclusive = new Date(`${receivedTo}T00:00:00.000Z`);
-  endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
-  return { start, endExclusive };
-}
 
 function emptyBucket(key: string, label: string): CollectionsBucket {
   return { key, label, pendingCents: 0, pendingCount: 0, confirmedCents: 0, confirmedCount: 0, totalCents: 0 };
@@ -503,7 +492,7 @@ export function summarizeCollections(
       totals.confirmedCount += 1;
     }
 
-    const day = utcDayKey(row.receivedAt);
+    const day = orgDayKey(row.receivedAt);
     if (!byDay.has(day)) byDay.set(day, emptyBucket(day, day));
     addToBucket(byDay.get(day)!, row);
 

@@ -1,3 +1,4 @@
+import { getOrgTimeZone, isTimeZone, orgDayStart, orgToday } from "@shared/org-time";
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import {
@@ -53,7 +54,7 @@ import {
   TECHNICIAN_PREFERENCE_SCOPES,
 } from "@shared/technician-preferences";
 import { SERVICE_WORK_KINDS } from "@shared/service-kind";
-import { isUtcDay, statementFileName } from "@shared/statements";
+import { isCalendarDay, statementFileName } from "@shared/statements";
 import { APPOINTMENT_DISPOSITION_MODES, DISPOSITION_OPPORTUNITY_CHOICES } from "@shared/appointment-disposition";
 import { COMPOSITION_ORIGINS } from "@shared/appointment-composition";
 import { can, describePermission, describePermissionHolders, PERMISSIONS, type UserRole } from "@shared/permissions";
@@ -90,7 +91,7 @@ import {
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
 } from "@shared/payments";
-import { runBillingCycle } from "./jobs/billing-run";
+import { runBillingCycle, scheduleBillingRun } from "./jobs/billing-run";
 
 function handleZodError(res: any, error: ZodError) {
   const messages = error.errors.map((e) => `${e.path.join(".")}: ${e.message}`).join(", ");
@@ -111,6 +112,11 @@ function getAuditActor(req: Request) {
 
 function toIsoStringOrNull(value: Date | null | undefined) {
   return value ? value.toISOString() : null;
+}
+
+/** A body's date: a YYYY-MM-DD day is noon of that day on the organization's clock (Pass 58), anything else an instant. */
+function parseDayOrInstant(value: string): Date {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(orgDayStart(value).getTime() + 12 * 3_600_000) : new Date(value);
 }
 
 function toDateOnlyStringOrNull(value: Date | null | undefined) {
@@ -369,8 +375,12 @@ export async function registerRoutes(
     overrideExclusion: exclusionOverrideSchema.optional(),
     acknowledgePreference: z.boolean().optional(),
   });
+  // A bare day is that day here (Pass 58), and a time with no zone is refused: the server's own clock is nobody's.
+  const ticketDateSchema = z
+    .union([z.date(), z.string().refine((value) => /^\d{4}-\d{2}-\d{2}$|(Z|[+-]\d{2}:?\d{2})$/.test(value), "Send a day or a time with its zone").transform(parseDayOrInstant)])
+    .pipe(z.date());
   const serviceRecordSchema = insertServiceRecordSchema.omit({ serviceDate: true }).extend({
-    serviceDate: z.coerce.date(),
+    serviceDate: ticketDateSchema,
   }).superRefine((value, ctx) => {
     if (!value.serviceId) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["serviceId"], message: "serviceId is required" });
@@ -398,7 +408,7 @@ export async function registerRoutes(
   // the existing rows when none are. applicationLocation left the row's
   // shape with its column.
   const updateServiceRecordSchema = z.object({
-    serviceDate: z.coerce.date().optional(),
+    serviceDate: ticketDateSchema.optional(),
     technicianId: z.string().nullable().optional(),
     notes: z.string().nullable().optional(),
     targetPests: z.array(z.string()).nullable().optional(),
@@ -426,7 +436,7 @@ export async function registerRoutes(
   const completeServiceSchema = z.object({
     appointmentId: z.string().nullable().optional(),
     technicianId: z.string().nullable().optional(),
-    serviceDate: z.coerce.date(),
+    serviceDate: ticketDateSchema,
     serviceTypeId: z.string().nullable().optional(),
     priceCents: z.number().int().nullable().optional(),
     notes: z.string().nullable().optional(),
@@ -1051,7 +1061,7 @@ export async function registerRoutes(
   });
 
   // Pass 14 (PLAN_ROADMAP_V2.md C2.4, B20): the customer's aging - per
-  // location plus the rollup, Current (0-30) / 31-60 / 61-90 / Over 90 UTC
+  // location plus the rollup, Current (0-30) / 31-60 / 61-90 / Over 90
   // days since invoiced, derived from the ledger's stored rollups at read
   // time (shared/aging.ts), nothing stored. VIEW_BILLING since Pass 57 (C5.10), like
   // every money read in this file. 404 outside the org.
@@ -2205,7 +2215,7 @@ export async function registerRoutes(
       }
       const date = typeof req.query.date === "string" && req.query.date
         ? req.query.date
-        : new Date().toISOString().slice(0, 10);
+        : orgToday();
       const data = await req.storage.getTechnicianWork(req.params.id, date);
       res.json(data);
     } catch (e: any) {
@@ -3563,7 +3573,7 @@ export async function registerRoutes(
   // taken, a notice when a refund is made. Readable by anyone; the PATCH is
   // MANAGE_SETTINGS, takes either switch or both, and refuses to turn one on
   // while no email provider is connected (409).
-  // Pass 52 (C6.3d): a fourth switch, `nightlyInvoices` - the 02:00 job emails
+  // Pass 52 (C6.3d): a fourth switch, `nightlyInvoices` - the nightly job emails
   // the billing run's invoices - with its floor date (a real YYYY-MM-DD day).
   const paymentEmailSettingsSchema = z
     .object({
@@ -3677,6 +3687,23 @@ export async function registerRoutes(
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (respondEmailError(res, e)) return;
+      res.status(400).json({ message: e.message });
+    }
+  });
+
+  // Pass 58 (C5.5): the organization's time zone (shared/org-time.ts) - what "today" and every other day in PestFlow
+  // mean. Read by anyone; the write moves the nightly job to 3 AM there.
+  app.get("/api/settings/time-zone", (_req, res) => {
+    res.json({ timeZone: getOrgTimeZone() });
+  });
+  app.patch("/api/settings/time-zone", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
+    try {
+      const { timeZone } = z.object({ timeZone: z.string().refine(isTimeZone, "Not a time zone") }).strict().parse(req.body);
+      await req.storage.setOrgTimeZoneSetting(timeZone, getAuditActor(req));
+      scheduleBillingRun();
+      res.json({ timeZone: getOrgTimeZone() });
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
       res.status(400).json({ message: e.message });
     }
   });
@@ -3926,7 +3953,7 @@ export async function registerRoutes(
       const validated = manualInvoiceSchema.parse(req.body);
       const data = await req.storage.createManualInvoice({
         ...validated,
-        dueDate: validated.dueDate ? new Date(validated.dueDate) : null,
+        dueDate: validated.dueDate ? parseDayOrInstant(validated.dueDate) : null,
         actor: getAuditActor(req),
       });
       res.status(201).json(data);
@@ -4376,7 +4403,7 @@ export async function registerRoutes(
       const validated = updateInvoiceSchema.parse(req.body);
       const data = await req.storage.updateInvoice(req.params.id, {
         notes: validated.notes,
-        dueDate: validated.dueDate === undefined ? undefined : validated.dueDate ? new Date(validated.dueDate) : null,
+        dueDate: validated.dueDate === undefined ? undefined : validated.dueDate ? parseDayOrInstant(validated.dueDate) : null,
       }, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Invoice not found" });
       res.json(data);
@@ -4639,7 +4666,7 @@ export async function registerRoutes(
 
   // The Payments screen (D5 owner review of Pass 7.5, item 4). Reads are open
   // like every other read in this file. The query keys are the
-  // PaymentListFilters names (shared/payments.ts); dates are YYYY-MM-DD UTC
+  // PaymentListFilters names (shared/payments.ts); dates are YYYY-MM-DD
   // calendar days, inclusive, validated here and applied in SQL in storage.
   const dateOnlySchema = z
     .string()
@@ -4727,7 +4754,7 @@ export async function registerRoutes(
       }
       const data = await req.storage.recordPayment({
         ...validated,
-        receivedAt: validated.receivedAt ? new Date(validated.receivedAt) : null,
+        receivedAt: validated.receivedAt ? parseDayOrInstant(validated.receivedAt) : null,
         actor: getAuditActor(req),
       });
       res.status(201).json(data);
@@ -5006,12 +5033,12 @@ export async function registerRoutes(
   // and no closer permission exists (SEND_INVOICE is sending - an invoice by
   // email since Pass 46, a stored statement since Pass 47). The reads -
   // the lists, the info and the bytes - are open like every document and
-  // ledger read here. The period is two inclusive UTC calendar days, like
+  // ledger read here. The period is two inclusive calendar days, like
   // every other date-only value in this repo.
   const statementPeriodSchema = z
     .object({
-      periodFrom: z.string().refine(isUtcDay, "periodFrom must be a YYYY-MM-DD day"),
-      periodTo: z.string().refine(isUtcDay, "periodTo must be a YYYY-MM-DD day"),
+      periodFrom: z.string().refine(isCalendarDay, "periodFrom must be a YYYY-MM-DD day"),
+      periodTo: z.string().refine(isCalendarDay, "periodTo must be a YYYY-MM-DD day"),
     })
     .refine((period) => period.periodFrom <= period.periodTo, { message: "periodFrom must not be after periodTo", path: ["periodFrom"] });
   const respondStatementRefused = (res: any, err: StatementRefusedError) =>

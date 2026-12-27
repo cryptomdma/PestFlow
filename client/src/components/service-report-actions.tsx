@@ -85,7 +85,7 @@ export interface ServiceReportPreviewBody {
   serviceId: string;
   appointmentId?: string | null;
   technicianId?: string | null;
-  /** The ticket's service date as the post sends it (a datetime-local string or an ISO instant). */
+  /** The ticket's service date as the post sends it (an ISO instant). */
   serviceDate: string;
   serviceTypeId?: string | null;
   notes?: string | null;

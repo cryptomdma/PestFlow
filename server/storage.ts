@@ -1,3 +1,4 @@
+import { formatOrgDate, getOrgTimeZone, orgDayKey, orgDayRange, orgDayStart, orgToday, setOrgTimeZone, ORG_TIME_ZONE_SETTING_KEY } from "@shared/org-time";
 import {
   auditLogs,
   accounts,
@@ -420,8 +421,6 @@ import {
   planRefundRelease,
   refundHoldsAmount,
   summarizeCollections,
-  utcDayKey,
-  utcDayRange,
   type PaymentRefundInfo,
   type PaymentRefundOptions,
   type RefundPaymentInput,
@@ -2449,6 +2448,7 @@ export interface IStorage {
   // app_settings row per value and no seed row: a missing or unrecognised
   // row reads as its default. The write takes a partial, validates the four
   // together and upserts only the values given.
+  setOrgTimeZoneSetting(timeZone: string, actor?: AuditActor | null): Promise<void>;
   getDispatchBoardSettings(): Promise<DispatchBoardSettings>;
   setDispatchBoardSettings(patch: Partial<DispatchBoardSettings>, actor?: AuditActor | null): Promise<DispatchBoardSettings>;
   // Pass 34 (C5.2): the org default template a new customer's account-default
@@ -2552,7 +2552,7 @@ export interface IStorage {
   getPaymentsByAppointment(appointmentId: string): Promise<Payment[]>;
   /** The Payments screen's org-wide list: filters applied in SQL, a capped page with the total, tiles over the whole filtered set, the collector options. */
   listPayments(filters: PaymentListFilters): Promise<PaymentListResult>;
-  /** Collections by day / collector / method for an inclusive range of UTC days, pending against confirmed. Derived, nothing stored. */
+  /** Collections by day / collector / method for an inclusive range of days, pending against confirmed. Derived, nothing stored. */
   getCollectionsReport(range: { receivedFrom: string; receivedTo: string }): Promise<CollectionsReport>;
   getPayment(id: string): Promise<Payment | undefined>;
   recordPayment(input: RecordPaymentInput): Promise<RecordPaymentResult>;
@@ -2743,13 +2743,8 @@ function computeDueDateFromInvoiceTerms(invoiceTerms: string | null): Date | nul
     return null;
   }
 
-  return addDaysToDate(new Date(), days[invoiceTerms]);
-}
-
-function addDaysToDate(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
+  // Pass 58: noon of the due DAY, so a due date never slides across a clock change or an evening.
+  return new Date(orgDayStart(addDays(orgToday(), days[invoiceTerms])).getTime() + 12 * 3_600_000);
 }
 
 function resolveAgreementStartDateFromValues(
@@ -3728,7 +3723,7 @@ export class DatabaseStorage implements IStorage {
     const startDate = (payload.startDate as string | undefined) || existing.startDate;
     const termUnit = payload.termUnit ?? existing.termUnit;
     const termInterval = payload.termInterval ?? existing.termInterval;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = orgToday();
     const anchorDate = startDate > today ? startDate : today;
 
     if (anchorDate >= advanceAgreementDate(startDate, termUnit, termInterval)) {
@@ -4027,7 +4022,7 @@ export class DatabaseStorage implements IStorage {
       // Pass 25: SERVICE_DUE / ONE_TIME - this path returns early for agreement work.
       ...opportunityTaxonomyColumns("NON_CONTRACT_FOLLOW_UP", false),
       opportunityType: serviceType?.opportunityLabel || serviceType?.name || "Service Opportunity",
-      dueDate: addDays(new Date(serviceRecord.serviceDate).toISOString().slice(0, 10), leadDays),
+      dueDate: addDays(orgDayKey(serviceRecord.serviceDate), leadDays),
       status: "OPEN",
       notes: linkedService.notes || null,
     });
@@ -4138,7 +4133,7 @@ export class DatabaseStorage implements IStorage {
     }
 
     const [serviceRecord] = await tx.select().from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.appointmentId, appointmentId)));
-    return normalizeDateOnly(serviceRecord?.serviceDate) || normalizeDateOnly(appointment.scheduledDate);
+    return orgDayKey(serviceRecord?.serviceDate ?? appointment.scheduledDate);
   }
 
   // Pass 32 (C5.1a): a placement, a move or a ticket on the agreement's
@@ -4269,7 +4264,7 @@ export class DatabaseStorage implements IStorage {
     }
 
     const generationThreshold = addDays(nextServiceDate, -Math.max(agreement.generationLeadDays || 0, 0));
-    const today = new Date().toISOString().slice(0, 10);
+    const today = orgToday();
     if (today < generationThreshold) {
       return null;
     }
@@ -6963,7 +6958,7 @@ export class DatabaseStorage implements IStorage {
       const defaultNextActionDate = disposition.isTerminal
         ? null
         : disposition.defaultCallbackDays !== null && disposition.defaultCallbackDays !== undefined
-          ? addDays(normalizeDateOnly(new Date())!, disposition.defaultCallbackDays)
+          ? addDays(orgToday(), disposition.defaultCallbackDays)
           : normalizeDateOnly(opportunity.nextActionDate) || normalizeDateOnly(opportunity.dueDate);
       const nextActionDate = normalizedOverride !== null ? normalizedOverride : defaultNextActionDate;
       const touchedAt = new Date();
@@ -8341,7 +8336,7 @@ export class DatabaseStorage implements IStorage {
         ? (await tx.select().from(agreementCancellationPolicies).where(and(eq(agreementCancellationPolicies.orgId, this.orgId), eq(agreementCancellationPolicies.id, agreement.cancellationPolicyId))))[0]
         : undefined;
       const snapshot = agreement.cancellationPolicySnapshot ?? this.buildCancellationPolicySnapshot(policy);
-      const effectiveDate = normalizeDateOnly(input.effectiveDate) || normalizeDateOnly(new Date())!;
+      const effectiveDate = normalizeDateOnly(input.effectiveDate) || orgToday();
       const cancelPendingServices = input.cancelPendingServices ?? policy?.cancelPendingServicesDefault ?? false;
       const cancelScheduledAppointments = input.cancelScheduledAppointments ?? policy?.cancelScheduledAppointmentsDefault ?? false;
       const closeOpenOpportunities = input.closeOpenOpportunities ?? policy?.closeOpenOpportunitiesDefault ?? false;
@@ -9490,7 +9485,7 @@ export class DatabaseStorage implements IStorage {
       const draftInvoicesVoided = await this.resolveDraftInvoicesOnCancelTx(tx, [existingAppointment.id], input.voidDraftInvoices, input.actor ?? null);
 
       const now = new Date();
-      const today = normalizeDateOnly(now)!;
+      const today = orgDayKey(now);
       const notes = input.notes?.trim() || null;
       const rescheduleRequested = input.mode === "RESCHEDULE";
 
@@ -9889,8 +9884,8 @@ export class DatabaseStorage implements IStorage {
       return null;
     }
     const start = new Date(appointment.scheduledDate);
-    const dayEnd = new Date(start);
-    dayEnd.setHours(23, 59, 59, 999);
+    const visitDay = orgDayKey(start);
+    const dayEnd = new Date(orgDayRange(visitDay, visitDay).endExclusive.getTime() - 1);
     const [next] = await tx
       .select()
       .from(appointments)
@@ -9998,7 +9993,7 @@ export class DatabaseStorage implements IStorage {
           appointmentId: null,
           agreementId: null,
           serviceTypeId: serviceType.id,
-          dueDate: normalizeDateOnly(appointment.scheduledDate),
+          dueDate: orgDayKey(appointment.scheduledDate),
           expectedDurationMinutes,
           priceCents: input.service.priceCents !== undefined ? input.service.priceCents : serviceType.defaultPriceCents ?? null,
           timeWindow: input.service.timeWindow ?? null,
@@ -10233,7 +10228,7 @@ export class DatabaseStorage implements IStorage {
       }
 
       const now = new Date();
-      const today = normalizeDateOnly(now)!;
+      const today = orgDayKey(now);
       const notes = input.notes?.trim() || null;
       // A stale link to a settled placement is cleared with the live one.
       const lastAppointmentId = service.appointmentId ?? service.lastAppointmentId ?? null;
@@ -10420,8 +10415,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getTechnicianWork(technicianId: string, date: string): Promise<TechnicianWorkVisit[]> {
-    const dayStart = new Date(`${date}T00:00:00`);
-    const dayEnd = new Date(`${date}T23:59:59.999`);
+    // The organization's day, wherever the server runs (Pass 58).
+    const { start: dayStart, endExclusive: dayEnd } = orgDayRange(date, date);
     // Pass 30 (C4.4): the visits this technician supports (a SUPPORT row in
     // appointment_technicians) are listed beside the ones they lead - a crew
     // member must see the stop - marked crewRole SUPPORT; the page shows them
@@ -10441,7 +10436,7 @@ export class DatabaseStorage implements IStorage {
         eq(appointments.orgId, this.orgId),
         or(eq(appointments.assignedTechnicianId, technicianId), inArray(appointments.id, supportedAppointmentIds)),
         gte(appointments.scheduledDate, dayStart),
-        lte(appointments.scheduledDate, dayEnd),
+        lt(appointments.scheduledDate, dayEnd),
         ne(appointments.status, "CANCELED"),
       ))
       .orderBy(asc(appointments.scheduledDate));
@@ -11499,6 +11494,12 @@ export class DatabaseStorage implements IStorage {
   // and normalized together (shared/dispatch-board.ts: an unrecognised value
   // reads as its default, a start / end pair out of order as the default
   // pair, a snap coarser than the view as the view). No seed row.
+  // Pass 58 (C5.5): the setting and the process's registry move together - the registry after the commit.
+  async setOrgTimeZoneSetting(timeZone: string, actor?: AuditActor | null): Promise<void> {
+    if (timeZone !== getOrgTimeZone()) await db.transaction((tx) => this.upsertSettingTx(tx, ORG_TIME_ZONE_SETTING_KEY, timeZone, actor));
+    setOrgTimeZone(timeZone);
+  }
+
   async getDispatchBoardSettings(): Promise<DispatchBoardSettings> {
     return this.readDispatchBoardSettingsTx(db);
   }
@@ -11723,7 +11724,7 @@ export class DatabaseStorage implements IStorage {
   // shared/aging.ts checks the status again - plus the unapplied pool the
   // location switcher and the ledger panel already read
   // (collectUnappliedSourcesTx), placed at each source's location. The
-  // bucketing (Current 0-30 / 31-60 / 61-90 / Over 90 UTC calendar days
+  // bucketing (Current 0-30 / 31-60 / 61-90 / Over 90 calendar days
   // since issuedAt), the rollup and the ordering live in shared/aging.ts so
   // the customer screen, the org-wide report and a scratchpad script agree.
   // Nothing is netted: money on account and pending money ride beside the
@@ -12015,7 +12016,7 @@ export class DatabaseStorage implements IStorage {
   // else invoiced it in between, which generateInvoiceFromServiceRecord's
   // own idempotency check still catches).
   // The batch's slice of the ready-to-bill list: tickets whose POSTING day -
-  // postedAt, falling back to serviceDate, as a UTC calendar day - lands
+  // postedAt, falling back to serviceDate, as a calendar day - lands
   // inside the window (which is why the dialog says "posted between"), and,
   // when a technician is named (Pass 13), only that technician's tickets
   // (service_records.technicianId, the ticket's own stamp).
@@ -12023,7 +12024,7 @@ export class DatabaseStorage implements IStorage {
     const eligible = await this.getServiceRecordsReadyForBilling();
     return eligible.filter((record) => {
       if (filters.technicianId && record.technicianId !== filters.technicianId) return false;
-      const dateOnly = new Date(record.postedAt ?? record.serviceDate).toISOString().slice(0, 10);
+      const dateOnly = orgDayKey(record.postedAt ?? record.serviceDate);
       return dateOnly >= filters.dateFrom && dateOnly <= filters.dateTo;
     });
   }
@@ -12153,7 +12154,7 @@ export class DatabaseStorage implements IStorage {
           description: surchargeLineDescription(
             surcharge.surchargeLabel ?? DEFAULT_SURCHARGE_LABEL,
             serviceTypeNameById.get(member.serviceTypeId ?? "") ?? "Service",
-            new Date(member.serviceDate).toLocaleDateString(),
+            formatOrgDate(member.serviceDate),
           ),
           amountCents: surcharge.surchargeCents,
           taxCents: taxDecision.taxCents,
@@ -12452,7 +12453,7 @@ export class DatabaseStorage implements IStorage {
             serviceRecordId: record?.id ?? null,
             serviceTypeName,
             label,
-            description: surchargeLineDescription(label, serviceTypeName, serviceDate.toLocaleDateString()),
+            description: surchargeLineDescription(label, serviceTypeName, formatOrgDate(serviceDate)),
             collectedBy: null,
             priceCents: surchargeCents,
             taxCents: surchargeTax,
@@ -12785,7 +12786,7 @@ export class DatabaseStorage implements IStorage {
     tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
     input: { accountId: string | null; locationId: string | null; serviceTypeId: string | null; amountCents: number },
   ): Promise<{ taxable: boolean; taxCents: number; snapshot: Record<string, unknown> }> {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = orgToday();
 
     if (input.accountId) {
       const certificates = await tx.select().from(taxExemptionCertificates).where(and(eq(taxExemptionCertificates.orgId, this.orgId), eq(taxExemptionCertificates.accountId, input.accountId)));
@@ -13267,7 +13268,7 @@ export class DatabaseStorage implements IStorage {
       const { service, record } = unit;
       const serviceTypeId = record?.serviceTypeId ?? service?.serviceTypeId ?? null;
       const serviceType = serviceTypeId ? serviceTypeById.get(serviceTypeId) : undefined;
-      const baseDescription = `${serviceType?.name ?? "Service"} - ${unit.serviceDate.toLocaleDateString()}`;
+      const baseDescription = `${serviceType?.name ?? "Service"} - ${formatOrgDate(unit.serviceDate)}`;
       const billing = await this.resolveServiceLineBillingTx({
         service,
         agreementContext: service?.agreementId ? agreementContextById.get(service.agreementId) : undefined,
@@ -13328,7 +13329,7 @@ export class DatabaseStorage implements IStorage {
           serviceId: service?.id ?? null,
           serviceRecordId: record?.id ?? null,
           lineType: "SURCHARGE",
-          description: surchargeLineDescription(surcharge.surchargeLabel ?? DEFAULT_SURCHARGE_LABEL, serviceType?.name ?? "Service", unit.serviceDate.toLocaleDateString()),
+          description: surchargeLineDescription(surcharge.surchargeLabel ?? DEFAULT_SURCHARGE_LABEL, serviceType?.name ?? "Service", formatOrgDate(unit.serviceDate)),
           unitPriceCents: surcharge.surchargeCents,
           amountCents: surcharge.surchargeCents,
           taxable: surchargeTax.taxable,
@@ -14191,14 +14192,14 @@ export class DatabaseStorage implements IStorage {
   // when the cap cut it. The summary deliberately ignores the STATUS filter:
   // the tiles report what is pending and what is confirmed for the range /
   // collector / method / search in view, whichever status the list shows.
-  // Dates are UTC calendar days, the clock every date-only value here keeps.
+  // Dates are calendar days, the clock every date-only value here keeps.
   async listPayments(filters: PaymentListFilters): Promise<PaymentListResult> {
     const limit = Math.min(Math.max(Math.trunc(filters.limit ?? PAYMENT_LIST_DEFAULT_LIMIT), 1), PAYMENT_LIST_MAX_LIMIT);
 
     const scope: SQL[] = [eq(payments.orgId, this.orgId)];
     if (filters.method?.length) scope.push(inArray(payments.method, filters.method));
-    if (filters.receivedFrom) scope.push(gte(payments.receivedAt, utcDayRange(filters.receivedFrom, filters.receivedFrom).start));
-    if (filters.receivedTo) scope.push(lt(payments.receivedAt, utcDayRange(filters.receivedTo, filters.receivedTo).endExclusive));
+    if (filters.receivedFrom) scope.push(gte(payments.receivedAt, orgDayRange(filters.receivedFrom, filters.receivedFrom).start));
+    if (filters.receivedTo) scope.push(lt(payments.receivedAt, orgDayRange(filters.receivedTo, filters.receivedTo).endExclusive));
     if (filters.collectedByUserId) scope.push(eq(payments.collectedByUserId, filters.collectedByUserId));
     const term = filters.search?.trim();
     if (term) {
@@ -14326,7 +14327,7 @@ export class DatabaseStorage implements IStorage {
   // summarizeCollections() (shared, pure) so a script can exercise the
   // grouping without a server. Nothing is stored.
   async getCollectionsReport(range: { receivedFrom: string; receivedTo: string }): Promise<CollectionsReport> {
-    const { start, endExclusive } = utcDayRange(range.receivedFrom, range.receivedTo);
+    const { start, endExclusive } = orgDayRange(range.receivedFrom, range.receivedTo);
     const rows = await db
       .select({
         id: payments.id,
@@ -14669,7 +14670,7 @@ export class DatabaseStorage implements IStorage {
         source: RETURNED_PAYMENT_SOURCE,
         ...opportunityTaxonomyColumns(RETURNED_PAYMENT_SOURCE, false),
         opportunityType: `Returned ${instrument}`,
-        dueDate: normalizeDateOnly(new Date())!,
+        dueDate: orgToday(),
         status: "OPEN",
         priority: "HIGH",
         paymentId: payment.id,
@@ -17095,6 +17096,7 @@ export class DatabaseStorage implements IStorage {
           : null,
       receiptEmailOffered: state === "payable" && !!(await this.readActiveEmailProviderAccountTx(db)),
       receiptEmailUsedForRefund: normalizeRefundNoticeRecipient(await this.readSettingValueTx(db, REFUND_NOTICE_RECIPIENT_SETTING_KEY)) !== "bill_to",
+      timeZone: getOrgTimeZone(),
       expiresAt: link.expiresAt,
     };
   }
@@ -17647,7 +17649,7 @@ export class DatabaseStorage implements IStorage {
   //            tonight or held with a reason (planAutoChargeTx) - the switch's
   //            preview and the run read the same plan.
   //   run      one transaction under a per-org advisory lock: the run-log row,
-  //            and one charge_invoice job per invoice keyed on invoice + UTC
+  //            and one charge_invoice job per invoice keyed on invoice +
   //            day, so two runs (or two servers) on one night charge once.
   //   job      runChargeInvoiceJob, signed "System (auto-charge)"; the attempt
   //            is marked with its run on payment_provider_charges, which is
@@ -17690,7 +17692,7 @@ export class DatabaseStorage implements IStorage {
       }
       const enabled = patch.enabled ?? before.enabled;
       let startDate = patch.startDate !== undefined ? patch.startDate : before.startDate;
-      if (enabled && !startDate) startDate = utcDayKey(new Date());
+      if (enabled && !startDate) startDate = orgDayKey(new Date());
       if (startDate !== before.startDate) {
         if (startDate) await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.startDate, startDate, actor);
         else await this.clearSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.startDate, actor);
@@ -17731,13 +17733,13 @@ export class DatabaseStorage implements IStorage {
     for (const row of rows) {
       if (!row.invoiceId) continue;
       const list = result.get(row.invoiceId) ?? [];
-      list.push({ on: utcDayKey(row.createdAt), status: row.status, failureCode: row.failureCode, automatic: !!row.runId, paymentId: row.paymentId, at: row.createdAt, failureMessage: row.failureMessage });
+      list.push({ on: orgDayKey(row.createdAt), status: row.status, failureCode: row.failureCode, automatic: !!row.runId, paymentId: row.paymentId, at: row.createdAt, failureMessage: row.failureMessage });
       result.set(row.invoiceId, list);
     }
     return result;
   }
 
-  /** The outbox key of the nightly job's charge for one invoice on one UTC day (decision 8a). */
+  /** The outbox key of the nightly job's charge for one invoice on one day (decision 8a). */
   private autoChargeJobKey(invoiceId: string, day: string): string {
     return `auto-charge:${invoiceId}:${day}`;
   }
@@ -17809,7 +17811,7 @@ export class DatabaseStorage implements IStorage {
         hold("IN_FLIGHT");
         continue;
       }
-      const issuedDay = utcDayKey(invoice.issuedAt ?? invoice.createdAt);
+      const issuedDay = orgDayKey(invoice.issuedAt ?? invoice.createdAt);
       if (settings.startDate && issuedDay < settings.startDate) {
         hold("BEFORE_START_DATE", `issued ${issuedDay}`);
         continue;
@@ -17828,7 +17830,7 @@ export class DatabaseStorage implements IStorage {
         continue;
       }
       // Decision 3a: the first night on or after the due date (the issue date without one).
-      const dueDay = schedule.state === "retry" ? schedule.nextOn : invoice.dueDate ? utcDayKey(invoice.dueDate) : issuedDay;
+      const dueDay = schedule.state === "retry" ? schedule.nextOn : invoice.dueDate ? orgDayKey(invoice.dueDate) : issuedDay;
       if (dueDay > today) {
         hold(schedule.state === "retry" ? "RETRY_LATER" : "NOT_DUE", dueDay, dueDay);
         continue;
@@ -17870,7 +17872,7 @@ export class DatabaseStorage implements IStorage {
   async previewAutoCharge(overrides: { startDate?: string | null; maxChargeCents?: number | null } = {}): Promise<AutoChargePreview | null> {
     const providerRow = await this.readActivePaymentProviderAccountTx(db);
     if (!providerRow?.secretKeyEncrypted) return null;
-    const today = utcDayKey(new Date());
+    const today = orgDayKey(new Date());
     return db.transaction(async (tx) => {
       const stored = await this.readAutoChargeSettingsTx(tx);
       const plan = await this.planAutoChargeTx(
@@ -17912,7 +17914,7 @@ export class DatabaseStorage implements IStorage {
   // invoice of the first already queued (IN_FLIGHT) or keyed for today
   // (ALREADY_TODAY). The caller kicks the outbox worker.
   async runAutoCharge(trigger: AutoChargeRunTrigger, actor?: AuditActor | null): Promise<AutoChargeRunSummary | null> {
-    const today = utcDayKey(new Date());
+    const today = orgDayKey(new Date());
     const runId = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`auto-charge:${this.orgId}`}))`);
       const settings = await this.readAutoChargeSettingsTx(tx);
@@ -18054,11 +18056,11 @@ export class DatabaseStorage implements IStorage {
           source: AUTO_CHARGE_DECLINED_SOURCE,
           ...opportunityTaxonomyColumns(AUTO_CHARGE_DECLINED_SOURCE, false),
           opportunityType: "Auto-charge declined",
-          dueDate: normalizeDateOnly(new Date())!,
+          dueDate: orgToday(),
           status: "OPEN",
           priority: "HIGH",
           paymentId: payment.id,
-          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through (${tries} automatic ${tries === 1 ? "try" : "tries"}, the last on ${utcDayKey(payment.createdAt)}) and will not be tried again automatically${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
+          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through (${tries} automatic ${tries === 1 ? "try" : "tries"}, the last on ${orgDayKey(payment.createdAt)}) and will not be tried again automatically${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
         });
       }
 
@@ -18482,7 +18484,7 @@ export class DatabaseStorage implements IStorage {
         invoiceNumber: invoice.invoiceNumber,
         totalCents: invoice.totalAmountCents,
         balanceDueCents: invoice.balanceDueCents,
-        dueDate: invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : null,
+        dueDate: invoice.dueDate ? orgDayKey(invoice.dueDate) : null,
       },
       await this.readInvoiceEmailWordingTx(reader),
     );
@@ -18878,7 +18880,7 @@ export class DatabaseStorage implements IStorage {
         invoiceNumber: invoice.invoiceNumber,
         customerName: this.customerDisplayName(customerById.get(invoice.customerId)),
         locationName: location?.name?.trim() || location?.address?.trim() || null,
-        issuedOn: utcDayKey(invoice.issuedAt ?? invoice.createdAt),
+        issuedOn: orgDayKey(invoice.issuedAt ?? invoice.createdAt),
         balanceDueCents: invoice.balanceDueCents,
         source,
         to: recipient.address,
@@ -18900,7 +18902,7 @@ export class DatabaseStorage implements IStorage {
     const settings = await this.readPaymentEmailSettingsTx(db);
     if (!settings.nightlyInvoices) return null;
     if (!(await this.readActiveEmailProviderAccountTx(db))) return null;
-    const today = utcDayKey(new Date());
+    const today = orgDayKey(new Date());
     const floor = settings.nightlyInvoicesStartDate ?? today;
     const actor: AuditActor = { userId: null, actorLabel: NIGHTLY_BILLING_ACTOR_LABEL };
     const candidates = await db
@@ -18915,7 +18917,7 @@ export class DatabaseStorage implements IStorage {
         const outcome = await db.transaction(async (tx) => {
           const invoice = await this.lockInvoiceTx(tx, candidate.id);
           if (!invoice || !isInvoiceIssued(invoice.status) || invoice.sentAt || invoice.balanceDueCents <= 0) return "skip";
-          if (utcDayKey(invoice.issuedAt ?? invoice.createdAt) < floor) return "skip";
+          if (orgDayKey(invoice.issuedAt ?? invoice.createdAt) < floor) return "skip";
           const idempotencyKey = `nightly-invoice:${invoice.id}`;
           const [earlier] = await tx
             .select({ id: emailMessages.id })
@@ -18949,7 +18951,7 @@ export class DatabaseStorage implements IStorage {
     return db.transaction(async (tx) => {
       const settings = await this.readAutoChargeSettingsTx(tx);
       if (!settings.enabled) return null;
-      const today = utcDayKey(new Date());
+      const today = orgDayKey(new Date());
       const plan = await this.planAutoChargeTx(tx, settings, { provider: providerRow.provider, livemode: providerRow.mode === "live" }, today, invoice.id);
       const held = plan.held.find((item) => item.invoiceId === invoice.id);
       const tonight = plan.charge.some((item) => item.invoiceId === invoice.id);
@@ -19365,9 +19367,9 @@ export class DatabaseStorage implements IStorage {
   //
   // Pass 52 (C6.3d): the nightly send of the billing run's invoices is a
   // fourth switch with a floor date. Turning it on (from off) without naming
-  // a date sets today's UTC day, so a switch that was on last spring does not
+  // a date sets today's day, so a switch that was on last spring does not
   // mail the invoices issued since; the date can be changed while it is on.
-  // The switch itself sends nothing - the 02:00 job does.
+  // The switch itself sends nothing - the nightly job does.
   async setPaymentEmailSettings(patch: PaymentEmailSettingsPatch, actor?: AuditActor | null): Promise<PaymentEmailSettings> {
     return db.transaction(async (tx) => {
       if ((patch.receipts || patch.refundNotices || patch.declineNotices || patch.nightlyInvoices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
@@ -19395,7 +19397,7 @@ export class DatabaseStorage implements IStorage {
         await this.upsertSettingTx(tx, REFUND_NOTICE_RECIPIENT_SETTING_KEY, patch.refundNoticeRecipient, actor);
       }
       const turnedOn = patch.nightlyInvoices === true && !before.nightlyInvoices;
-      const startDate = patch.nightlyInvoicesStartDate ?? (turnedOn ? utcDayKey(new Date()) : undefined);
+      const startDate = patch.nightlyInvoicesStartDate ?? (turnedOn ? orgDayKey(new Date()) : undefined);
       if (startDate !== undefined && startDate !== before.nightlyInvoicesStartDate) {
         await this.upsertSettingTx(tx, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.startDate, startDate, actor);
       }
@@ -21081,7 +21083,7 @@ export class DatabaseStorage implements IStorage {
 
     // issuedAt is when it became a bill (D3); createdAt is the fallback
     // only for a DRAFT preview, which has no issue date yet.
-    const issueDate = (invoice.issuedAt ?? invoice.createdAt).toISOString().slice(0, 10);
+    const issueDate = orgDayKey(invoice.issuedAt ?? invoice.createdAt);
     const noChargeCoveredByAgreement = isFullyAgreementCovered({ totalAmountCents: invoice.totalAmountCents, lines: lineItems });
     // Pass 50 (decisions 1b, 1c, 1e, 1f): the day the figures last changed,
     // never earlier than the issue date; none for a DRAFT, a VOID or a
@@ -21089,7 +21091,7 @@ export class DatabaseStorage implements IStorage {
     let balanceAsOf: string | null = null;
     if (isInvoiceIssued(invoice.status) && !noChargeCoveredByAgreement) {
       const lastActivity = await this.readInvoiceLastActivity(invoice.id);
-      const lastDay = lastActivity ? lastActivity.toISOString().slice(0, 10) : null;
+      const lastDay = lastActivity ? orgDayKey(lastActivity) : null;
       balanceAsOf = lastDay && lastDay > issueDate ? lastDay : issueDate;
     }
 
@@ -21097,7 +21099,7 @@ export class DatabaseStorage implements IStorage {
       invoiceNumber: invoice.invoiceNumber,
       publicId: invoice.publicId,
       issueDate,
-      dueDate: invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : null,
+      dueDate: invoice.dueDate ? orgDayKey(invoice.dueDate) : null,
       status: invoice.status,
       billToName,
       billToAddress,
@@ -21478,7 +21480,7 @@ export class DatabaseStorage implements IStorage {
       customerId: row.customerId ?? "",
       locationId: row.locationId ?? null,
       periodFrom: row.periodFrom ?? null,
-      periodTo: row.periodTo ?? row.createdAt.toISOString().slice(0, 10),
+      periodTo: row.periodTo ?? orgDayKey(row.createdAt),
       generatedAt: row.createdAt.toISOString(),
       generatedByLabel: row.generatedByLabel ?? null,
       contentHash: row.contentHash,

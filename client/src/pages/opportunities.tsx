@@ -1,3 +1,5 @@
+import { addDays } from "@shared/agreement-schedule";
+import { orgToday } from "@shared/org-time";
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -37,19 +39,12 @@ import type { Customer, Location, Opportunity, OpportunityCategory, OpportunityD
 const STATUS_OPTIONS = ["OPEN", "CONTACTED", "CONVERTED", "DISMISSED"] as const;
 const UNASSIGNED_VALUE = "UNASSIGNED";
 
-function todayDateString() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addDaysDateString(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-}
+const todayDateString = () => orgToday();
+const addDaysDateString = (days: number) => addDays(orgToday(), days);
 
 function monthEndDateString() {
-  const date = new Date();
-  return new Date(date.getFullYear(), date.getMonth() + 1, 0).toISOString().slice(0, 10);
+  const [year, month] = orgToday().split("-").map(Number);
+  return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
 }
 
 function formatDateOnly(value?: string | null) {

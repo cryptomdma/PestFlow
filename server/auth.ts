@@ -11,6 +11,7 @@ import { kickOutboxWorker } from "./jobs/outbox-worker";
 import { USER_ERROR_CODES } from "@shared/technicians";
 import { z } from "zod";
 import { FORGOT_PASSWORD_ANSWER, LOGIN_ERROR_CODES, LOGIN_RATE_LIMITS } from "@shared/user-login";
+import { getOrgTimeZone } from "@shared/org-time";
 import { can, getPermissionMatrix, type Permission } from "@shared/permissions";
 import type { User } from "@shared/schema";
 
@@ -174,7 +175,7 @@ export function registerAuthRoutes(app: Express) {
           // Pass 37 (C5.6): the org's role profiles ride along so the
           // client fills its permission registry before its first render
           // (client/src/hooks/use-auth.ts) - the same shape /api/auth/me answers.
-          return res.json({ ...user, roleProfiles: getPermissionMatrix() });
+          return res.json({ ...user, roleProfiles: getPermissionMatrix(), orgTimeZone: getOrgTimeZone() });
         });
       },
     )(req, res, next);
@@ -236,6 +237,6 @@ export function registerAuthRoutes(app: Express) {
     // profiles (key, name, order, permissions) as the server's registry holds
     // them, so the client's can() reads the same matrix. Refetched when the
     // Roles / Users cards write (they invalidate this read).
-    res.json({ ...req.user, roleProfiles: getPermissionMatrix() });
+    res.json({ ...req.user, roleProfiles: getPermissionMatrix(), orgTimeZone: getOrgTimeZone() });
   });
 }

@@ -1,3 +1,4 @@
+import { addDays } from "@shared/agreement-schedule";
 // Pass 54 (PLAN_ROADMAP_V2.md C6.3i part 1; FB-031): Settings -> Email - the
 // invoice email's wording. One line on the card ("Built-in wording" or which
 // parts are the organization's own) and, for whoever manages settings, an
@@ -10,6 +11,7 @@
 // the built-in wording. An unknown placeholder is named under its field and
 // Save stays off; the server refuses it too.
 
+import { orgToday } from "@shared/org-time";
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -71,9 +73,9 @@ function wordingOf(form: FormState): InvoiceEmailWording {
   return wording;
 }
 
-/** A UTC day some days from today, as YYYY-MM-DD - the sample invoice's dates. */
+/** A day some days from today, as YYYY-MM-DD - the sample invoice's dates. */
 function sampleDay(daysAhead: number): string {
-  return new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 10);
+  return addDays(orgToday(), daysAhead);
 }
 
 export function InvoiceEmailWordingBlock({ canManageSettings }: { canManageSettings: boolean }) {

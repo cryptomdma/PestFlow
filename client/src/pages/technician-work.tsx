@@ -1,3 +1,4 @@
+import { orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { CardOnFileIndicator } from "@/components/card-on-file-indicator";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -110,7 +111,7 @@ function canOpenTicketEditor(serviceRecord?: ServiceRecord | null) {
 }
 
 export default function TechnicianWork() {
-  const [selectedDate, setSelectedDate] = useState(formatDateInputValue(new Date()));
+  const [selectedDate, setSelectedDate] = useState(orgToday());
   const [selectedTechnicianId, setSelectedTechnicianId] = useState("");
   const [completionContext, setCompletionContext] = useState<{ service: Service; appointment: Appointment } | null>(null);
   const [selectedVisit, setSelectedVisit] = useState<TechnicianWorkVisit | null>(null);
@@ -455,7 +456,7 @@ export default function TechnicianWork() {
               <Input type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} />
               <Button type="button" variant="outline" size="sm" onClick={() => setSelectedDate(addDaysToInputDate(selectedDate, 1))}>Next</Button>
             </div>
-            <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => setSelectedDate(formatDateInputValue(new Date()))}>Today</Button>
+            <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => setSelectedDate(orgToday())}>Today</Button>
           </div>
         </CardContent>
       </Card>

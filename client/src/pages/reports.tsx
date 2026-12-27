@@ -1,3 +1,4 @@
+import { orgDayKey, orgToday } from "@shared/org-time";
 import { Fragment } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
@@ -23,7 +24,7 @@ import { getApiErrorMessage } from "@/lib/queryClient";
 
 // Pass 14 (PLAN_ROADMAP_V2.md C2.4): the org-wide aging report, fed by
 // GET /api/reports/aging - per customer and per location, Current (0-30) /
-// 31-60 / 61-90 / Over 90 UTC calendar days since invoiced (B20), derived and
+// 31-60 / 61-90 / Over 90 calendar days since invoiced (B20), derived and
 // never stored. Every row links to the customer screen. The Overdue count in
 // the Invoice Summary card above keeps its due-date meaning; the two are not
 // the same question and the copy says so.
@@ -54,7 +55,7 @@ function AgingSection() {
       <CardHeader>
         <CardTitle className="text-base font-semibold flex items-center gap-2"><Hourglass className="h-4 w-4" /> Aging</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Open balances by {AGING_BASIS_LABEL}{data ? `, as of ${data.asOf} (UTC)` : ""}: Current is 0-30 days since the invoice was issued, then 31-60, 61-90 and over 90.
+          Open balances by {AGING_BASIS_LABEL}{data ? `, as of ${data.asOf}` : ""}: Current is 0-30 days since the invoice was issued, then 31-60, 61-90 and over 90.
           This is not days past due - the Overdue figures here and on the Invoices screen are by due date. Money on account is shown beside the balance, never subtracted from it; pending money shows, confirmed money counts.
         </p>
       </CardHeader>
@@ -333,7 +334,7 @@ export default function Reports() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">Overdue</span>
-                  <span className="text-sm font-semibold text-destructive">{invoices?.filter((i) => i.status === "OPEN" && !!i.dueDate && new Date(i.dueDate).getTime() < Date.now()).length || 0}</span>
+                  <span className="text-sm font-semibold text-destructive">{invoices?.filter((i) => i.status === "OPEN" && !!i.dueDate && orgDayKey(i.dueDate) < orgToday()).length || 0}</span>
                 </div>
               </div>
             )}

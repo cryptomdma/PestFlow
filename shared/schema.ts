@@ -1321,7 +1321,7 @@ export const payments = pgTable("payments", {
 
 // Pass 51 (PLAN_ROADMAP_V2.md C6.6, decision 9a): one row per run of the
 // nightly auto-charge - the run log. `trigger` schedule | manual ("Run now");
-// `runDate` the UTC day it ran for; `provider` / `livemode` the connected
+// `runDate` the day it ran for; `provider` / `livemode` the connected
 // provider at that moment (null provider = none was connected, `note` says
 // so). The invoices it charged are its outbox events (batch key
 // `auto:<id>`), read live; the ones it held back are `held`, a snapshot

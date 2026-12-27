@@ -1,3 +1,4 @@
+import { DEFAULT_ORG_TIME_ZONE, ORG_TIME_ZONE_OPTIONS, describeTimeZone, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,7 +67,7 @@ import { describeUserLogin, type UserLoginLinkInfo } from "@shared/user-login";
 import { Switch } from "@/components/ui/switch";
 import { ServiceWorkKindBadge } from "@/components/service-work-kind-badge";
 import { SERVICE_WORK_KINDS, describeServiceWorkKind, formatServiceWorkKind, normalizeServiceWorkKind, type ServiceWorkKind } from "@shared/service-kind";
-import { Plus, Settings as SettingsIcon, Wrench, FileText, ShieldCheck, FlaskConical, Bug, CreditCard, CalendarClock, Percent, Scale, Building2, Receipt, MapPin, UserCheck, ArrowUp, ArrowDown, AlertTriangle, LayoutGrid, Tag, Shield, UserCog, History } from "lucide-react";
+import { Plus, Settings as SettingsIcon, Wrench, FileText, ShieldCheck, FlaskConical, Bug, CreditCard, CalendarClock, Percent, Scale, Building2, Receipt, MapPin, UserCheck, ArrowUp, ArrowDown, AlertTriangle, LayoutGrid, Tag, Shield, UserCog, History, Clock } from "lucide-react";
 import type { AgreementCancellationPolicy, AgreementTemplate, AgreementType, BillingPlan, BillingProfileTemplate, MaterialProduct, OpportunityAssignmentRule, OpportunityCategory, OpportunityDisposition, Organization, ServiceType, TargetPest, TaxRate, TaxRule, UserSummary, Zone } from "@shared/schema";
 import { DEFAULT_TECHNICIAN_COLOR, NOT_A_TECHNICIAN_LABEL, TECHNICIAN_STATUSES, TECHNICIAN_STATUS_LABELS, describeTechnicianStatus, isTechnicianUser } from "@shared/technicians";
 
@@ -119,6 +120,42 @@ function formatCancellationFee(policy: AgreementCancellationPolicy) {
   if (policy.cancellationFeeType === "PERCENT_CONTRACT") return `${centsToDollars(policy.cancellationFeeAmountCents).toFixed(2)}% of contract`;
   if (policy.cancellationFeeType === "PERCENT_REMAINING") return `${centsToDollars(policy.cancellationFeeAmountCents).toFixed(2)}% of remaining balance`;
   return "Manual fee review";
+}
+
+// Pass 58 (C5.5): what day it is for the whole organization - payments, invoices, due dates, the nightly billing.
+function TimeZoneCard() {
+  const { toast } = useToast();
+  const canManageSettings = useCan(PERMISSIONS.MANAGE_SETTINGS);
+  const { data } = useQuery<{ timeZone: string }>({ queryKey: ["/api/settings/time-zone"] });
+  const timeZone = data?.timeZone ?? DEFAULT_ORG_TIME_ZONE;
+  const mutation = useMutation({
+    mutationFn: async (value: string) => (await apiRequest("PATCH", "/api/settings/time-zone", { timeZone: value })).json() as Promise<{ timeZone: string }>,
+    onSuccess: async (saved) => {
+      // Every list that groups or counts by day is read again under the new zone, which /api/auth/me carries.
+      await queryClient.invalidateQueries({ queryKey: ["/api/auth/me"] });
+      void queryClient.invalidateQueries();
+      toast({ title: `Time zone set to ${describeTimeZone(saved.timeZone)}` });
+    },
+    onError: (error: Error) => toast({ title: "Unable to change the time zone", description: getApiErrorMessage(error), variant: "destructive" }),
+  });
+  const options = ORG_TIME_ZONE_OPTIONS.some((option) => option.value === timeZone) ? ORG_TIME_ZONE_OPTIONS : [...ORG_TIME_ZONE_OPTIONS, { value: timeZone, label: describeTimeZone(timeZone) }];
+
+  return (
+    <Card data-testid="card-time-zone">
+      <CardHeader>
+        <CardTitle className="text-base font-semibold flex items-center gap-2"><Clock className="h-4 w-4" /> Time Zone</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <Select value={timeZone} onValueChange={(value) => mutation.mutate(value)} disabled={!canManageSettings || mutation.isPending}>
+          <SelectTrigger className="max-w-xs" title={canManageSettings ? undefined : `Changing it needs ${describePermissionHolders(PERMISSIONS.MANAGE_SETTINGS)} (Manage Settings)`} data-testid="select-time-zone"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">Decides which day a payment, an invoice or a due date falls on. Billing runs at 3 AM here.</p>
+      </CardContent>
+    </Card>
+  );
 }
 
 function OrganizationBrandingCard() {
@@ -683,7 +720,7 @@ function TaxRateForm({ rate, onClose }: { rate?: TaxRate | null; onClose: () => 
     name: rate?.name ?? "",
     jurisdiction: rate?.jurisdiction ?? "",
     ratePercent: rate?.rateBasisPoints != null ? (rate.rateBasisPoints / 100).toString() : "",
-    effectiveFrom: rate?.effectiveFrom ?? new Date().toISOString().slice(0, 10),
+    effectiveFrom: rate?.effectiveFrom ?? orgToday(),
     effectiveTo: rate?.effectiveTo ?? "",
     isDefault: rate?.isDefault ?? false,
     isActive: rate?.isActive ?? true,
@@ -2426,6 +2463,8 @@ export default function Settings() {
       </div>
 
       <OrganizationBrandingCard />
+
+      <TimeZoneCard />
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">

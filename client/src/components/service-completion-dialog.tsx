@@ -585,7 +585,7 @@ export function ServiceCompletionDialog({
       const response = await apiRequest("POST", `/api/services/${service.id}/complete`, {
         appointmentId: appointment?.id ?? service.appointmentId ?? null,
         technicianId: technicianId || null,
-        serviceDate,
+        serviceDate: new Date(serviceDate).toISOString(),
         ...serviceOverridePayload(),
         ...surchargePayload(),
         notes: [notes, deviceNotes ? `Device notes: ${deviceNotes}` : null].filter(Boolean).join("\n\n"),
@@ -625,7 +625,7 @@ export function ServiceCompletionDialog({
       if (!service || !existingServiceRecord) throw new Error("A posted ticket is required");
       const response = await apiRequest("PATCH", `/api/service-records/${existingServiceRecord.id}`, {
         technicianId: technicianId || null,
-        serviceDate,
+        serviceDate: new Date(serviceDate).toISOString(),
         ...serviceOverridePayload(),
         ...surchargePayload(),
         notes: [notes, deviceNotes ? `Device notes: ${deviceNotes}` : null].filter(Boolean).join("\n\n"),
@@ -661,7 +661,7 @@ export function ServiceCompletionDialog({
           serviceId: service.id,
           appointmentId: appointment?.id ?? service.appointmentId ?? null,
           technicianId: technicianId || null,
-          serviceDate,
+          serviceDate: new Date(serviceDate).toISOString(),
           serviceTypeId: allowServiceOverride ? ticketServiceTypeId || null : undefined,
           ...surchargePayload(),
           notes: [notes, deviceNotes ? `Device notes: ${deviceNotes}` : null].filter(Boolean).join("\n\n"),

@@ -1,7 +1,7 @@
 // Accounts-receivable aging - PLAN_ROADMAP_V2.md C2.4 (Pass 14), B20 with the
 // owner's answer of 2026-09-19: aging is DERIVED, never stored. An invoice is
 // aged by its INVOICE DATE - `issuedAt`, the moment it became a receivable
-// (D3) - counted in whole UTC calendar days, the clock every other date-only
+// (D3) - counted in whole calendar days, the clock every other date-only
 // value in the repo keeps (the billing run's "today", the collections report's
 // day key, the batch window). Buckets: Current (0-30) / 31-60 / 61-90 /
 // Over 90 "days since invoiced". This is deliberately NOT days past due: the
@@ -25,8 +25,9 @@
 // serves the customer screen's read, the org-wide report, and a scratchpad
 // script - the repo has no test runner.
 
+import { orgDayKey } from "./org-time";
 import { isInvoiceIssued } from "./invoice-status";
-import { paymentHoldsValue, utcDayKey } from "./payments";
+import { paymentHoldsValue } from "./payments";
 
 export const AGING_BUCKETS = ["CURRENT", "DAYS_31_60", "DAYS_61_90", "OVER_90"] as const;
 export type AgingBucket = (typeof AGING_BUCKETS)[number];
@@ -51,15 +52,15 @@ export const AGING_BUCKET_RANGES: Record<AgingBucket, string> = {
 export const AGING_BASIS_LABEL = "days since invoiced";
 
 /**
- * Whole UTC calendar days from one instant's day to another's. An invoice
- * issued at 23:59 UTC yesterday is 1 day old at 00:01 UTC today - the same
+ * Whole calendar days from one instant's day to another's. An invoice
+ * issued at 23:59 yesterday is 1 day old at 00:01 today - the same
  * arithmetic the collections report's day key uses. Negative when `from` is
  * after `asOf` (a clock ahead of the server's); the bucket function reads
  * that as Current rather than inventing a fifth bucket.
  */
-export function daysBetweenUtcDays(from: string | Date, asOf: string | Date): number {
-  const start = Date.parse(`${utcDayKey(from)}T00:00:00.000Z`);
-  const end = Date.parse(`${utcDayKey(asOf)}T00:00:00.000Z`);
+export function daysBetweenOrgDays(from: string | Date, asOf: string | Date): number {
+  const start = Date.parse(`${orgDayKey(from)}T00:00:00.000Z`);
+  const end = Date.parse(`${orgDayKey(asOf)}T00:00:00.000Z`);
   return Math.round((end - start) / 86_400_000);
 }
 
@@ -145,7 +146,7 @@ export interface LocationAging extends AgingFigures {
 /** GET /api/customers/:id/aging - the customer's locations that carry anything, and their rollup. */
 export interface CustomerAging {
   customerId: string;
-  /** The UTC calendar day the ages were counted to (YYYY-MM-DD). */
+  /** The calendar day the ages were counted to (YYYY-MM-DD). */
   asOf: string;
   rollup: AgingFigures;
   /** Only locations with an aged balance or money on account; a location absent here has neither. Largest open balance first. */
@@ -206,7 +207,7 @@ export function ageInvoice(invoice: AgingInvoiceInput, asOf: string | Date): Age
   if (Number.isNaN(issuedAt.getTime())) {
     return null;
   }
-  const daysSinceInvoiced = daysBetweenUtcDays(issuedAt, asOf);
+  const daysSinceInvoiced = daysBetweenOrgDays(issuedAt, asOf);
   return {
     id: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
@@ -328,7 +329,7 @@ export function summarizeAgingByLocation(
   return entries.sort(compareLocationAging);
 }
 
-/** The UTC calendar day a read counts ages to. */
+/** The calendar day a read counts ages to. */
 export function agingAsOf(now: Date = new Date()): string {
-  return utcDayKey(now);
+  return orgDayKey(now);
 }

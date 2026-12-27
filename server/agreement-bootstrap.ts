@@ -1,3 +1,4 @@
+import { orgToday } from "@shared/org-time";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 import { initialChargeSkipsFirstPeriod, resolveInitialChargeCents } from "@shared/initial-charge";
@@ -1058,7 +1059,7 @@ async function attachRequiredBillingPlans(): Promise<void> {
     ORDER BY a.agreement_name, (a.status = 'CANCELLED'), a.start_date, a.id
   `);
   const rows = planless.rows as unknown as PlanlessAgreementRow[];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = orgToday();
 
   if (rows.length) {
     console.log(

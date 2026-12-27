@@ -29,6 +29,7 @@ import { bootstrapPayments } from "./payments-bootstrap";
 import { bootstrapTax } from "./tax-bootstrap";
 import { bootstrapBillingRun } from "./billing-run-bootstrap";
 import { scheduleBillingRun } from "./jobs/billing-run";
+import { loadOrgTimeZone } from "./org-time-zone";
 import { bootstrapDocuments } from "./document-bootstrap";
 import { bootstrapProductionValueLedger } from "./production-value-ledger-bootstrap";
 
@@ -107,6 +108,8 @@ app.use((req, res, next) => {
   // exists with org_id NOT NULL, and the org-unaware seed inserts below need
   // its Heritage default before they run. No-op on an established database.
   await bootstrapTenancy().catch((e) => console.error("Tenancy bootstrap (early) error:", e));
+  // Pass 58 (C5.5): the organization's time zone, before anything asks what day it is.
+  await loadOrgTimeZone().catch((e) => console.error("Time zone load error:", e));
   await bootstrapAuth().catch((e) => console.error("Auth bootstrap error:", e));
   // Pass 38 (C5.7): technicians are users - the one-time merge of the
   // technicians table into users (mint / remap, the five FKs re-pointed, the

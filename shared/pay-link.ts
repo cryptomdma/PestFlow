@@ -185,6 +185,8 @@ export interface PublicPayView {
   /** Pass 53 (C6.3g): the organization may send a refund's notice to the address typed here, so the field says so. */
   receiptEmailUsedForRefund: boolean;
   expiresAt: string | Date;
+  /** Pass 58 (C5.5): the company's time zone - the page prints its days, not the reader's. */
+  timeZone: string;
 }
 
 /** POST /public/pay/:token/intent body. The amount is what the page showed - the server charges its own figure and refuses a mismatch. */

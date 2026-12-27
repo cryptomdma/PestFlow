@@ -1,3 +1,5 @@
+import { addDays } from "@shared/agreement-schedule";
+import { orgDayKey, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -14,8 +16,7 @@ import { can, PERMISSIONS } from "@shared/permissions";
 import {
   describeBatchTicketBilling,
   groupBatchInvoicePreview,
-  toUtcDay,
-  type BatchGenerateResult,
+    type BatchGenerateResult,
   type BatchInvoicePreview,
   type BatchInvoicePreviewTicket,
   batchChargeKey,
@@ -86,8 +87,8 @@ export function BatchInvoiceDialog({
 
   // The last 30 days of postings by default - a batch cadence, not a rule;
   // both dates are editable.
-  const [dateFrom, setDateFrom] = useState(() => formatDateInputValue(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)));
-  const [dateTo, setDateTo] = useState(() => formatDateInputValue(new Date()));
+  const [dateFrom, setDateFrom] = useState(() => addDays(orgToday(), -30));
+  const [dateTo, setDateTo] = useState(() => orgToday());
   const [technicianId, setTechnicianId] = useState("ALL");
   const [result, setResult] = useState<BatchGenerateResult | null>(null);
   // The preview as it stood when Generate was pressed, so the result rows can
@@ -295,7 +296,7 @@ export function BatchInvoiceDialog({
                                 {visit.tickets.map((ticket) => {
                                   const billing = describeBatchTicketBilling(ticket);
                                   const serviceType = serviceTypeById.get(ticket.serviceTypeId || "");
-                                  const ticketDay = toUtcDay(ticket.serviceDate);
+                                  const ticketDay = orgDayKey(ticket.serviceDate);
                                   return (
                                     <div key={ticket.id} className="flex items-center justify-between gap-3 pl-3 text-xs text-muted-foreground" data-testid={`batch-ticket-${ticket.id}`}>
                                       <span className="min-w-0 truncate">

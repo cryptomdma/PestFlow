@@ -84,6 +84,13 @@ The user should not be forced to think in terms of hidden architecture.
 
 Creating a new customer should feel like **adding a location**. The grouping/account logic should happen in the background.
 
+### 7. A day is the organization's day
+
+Timestamps are stored in UTC. A **day** - today, the day a payment or an invoice falls on, a due date, a range, how old a balance is - is
+read in the organization's time zone (Settings -> Time Zone, US Central by default; Pass 58, C5.5), on the server, on every screen and on
+every document. Code asks `shared/org-time.ts`; it never cuts a day out of a UTC timestamp. A due date is noon of its day. A time of day
+sent to the server carries its zone.
+
 ---
 
 ## Canonical Entity Model
@@ -1680,7 +1687,7 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
 
 Accounts-receivable aging is computed at read time from the ledger's stored rollups and is never
 stored. An issued Invoice with a balance ages from its **invoice date** - `issuedAt`, the moment it
-became a receivable - in whole UTC calendar days, into **Current (0-30) / 31-60 / 61-90 / Over 90
+became a receivable - in whole calendar days, into **Current (0-30) / 31-60 / 61-90 / Over 90
 days since invoiced**. A DRAFT or VOID owes nothing and does not age; a paid Invoice drops out; a
 partially paid one ages its balance. This is not days past due: `dueDate` decides "overdue" on the
 Invoices screen and nowhere else, and a later Settings toggle may age Net-terms commercial accounts
@@ -1697,7 +1704,7 @@ A **statement** is a customer-facing document generated on request from the ledg
 and stored like an invoice's PDF (`documents`, kind STATEMENT, one row per generation, never
 re-rendered in place; a scheduled monthly statement is a later Settings toggle - C6.3e - and since
 Pass 47 a stored statement can be emailed, the rule in §13 "emailing a statement or a service report"). Three variants: a **location statement** rolls up one Location's ledger over two inclusive
-UTC days - the opening balance (invoices issued before the period less the confirmed applications
+days - the opening balance (invoices issued before the period less the confirmed applications
 and credits made before it), the period's invoices, applications and money received in date
 order, the closing balance, and the aging strip as of the period's end; an **account statement**
 is the same for every Location of the customer, one section each and a rollup - the property
@@ -1723,7 +1730,7 @@ application and a payment recorded in error do not appear. The arithmetic is one
   DRAFT, a VOID Invoice and a no-charge (agreement-covered) Invoice print none of these.
 * **The date is the Invoice's last ledger activity, never today's date**: the last time a payment or credit memo was
   applied to it, a payment applied to it was confirmed, or an application was released from it (by hand, or by a void,
-  a refund or a return) - the UTC day the ledger recorded it, not a typed business date - and the issue date when
+  a refund or a return) - the day the ledger recorded it, not a typed business date - and the issue date when
   there has been none. Nothing in the render reads the clock, so an Invoice that has not changed renders byte for byte
   the same on any day.
 * **A copy is kept only for what goes to a customer, and only when it differs.** At each send - an Invoice's email, a
@@ -1966,7 +1973,7 @@ application and a payment recorded in error do not appear. The arithmetic is one
   that night. A decline the bank calls final, and a charge the bank would approve only with the cardholder present,
   are never tried again. After the last try the job leaves the Invoice to the office: it stays on "Charge cards on
   file", marked Declined and unchecked.
-* **Once a night.** One Invoice is charged at most once per UTC day whatever runs - the schedule, "Run automatic
+* **Once a night.** One Invoice is charged at most once per day whatever runs - the schedule, "Run automatic
   charges now" (`MANAGE_SETTINGS`), two servers - and the whole night runs under one lock. A server that was down
   does not catch up when it starts: a boot never charges, and a job that was not run within hours of its run, or
   after the switch went off, charges nothing. The switch is the only stop.
@@ -2141,9 +2148,9 @@ event's id, so a job that already wrote its Payment answers that Payment.
 
 **The nightly auto-charge (Pass 51, C6.6).** `server/jobs/billing-run.ts` `runNightlyJob` holds one database advisory
 lock for the night: the billing run, then one `runAutoCharge` per organization whose switch is on. A run is one
-transaction under a per-organization lock: an `auto_charge_runs` row (trigger `schedule` | `manual`, the UTC day, the
+transaction under a per-organization lock: an `auto_charge_runs` row (trigger `schedule` | `manual`, the day, the
 provider and mode, who started it, how many were queued, and the held invoices with their reasons as they stood) and one
-`charge_invoice` outbox event per invoice, keyed `auto-charge:<invoiceId>:<UTC day>` - the key is unique, which is what
+`charge_invoice` outbox event per invoice, keyed `auto-charge:<invoiceId>:<day>` - the key is unique, which is what
 makes a second run that night queue nothing for that invoice. The job is the batch charge's, with `collectedByLabel`
 "System (auto-charge)" and no user; its `payment_provider_charges` row carries `autoChargeRunId`, the mark of an
 automatic attempt, and the retry schedule is derived from those rows and their Payments - nothing is stored on the

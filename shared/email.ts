@@ -1,3 +1,4 @@
+import { getOrgTimeZone } from "./org-time";
 import { describeLoginLinkTtl, type LoginLinkPurpose } from "./user-login";
 
 // Pass 46 (PLAN_ROADMAP_V2.md C6.3): email delivery - the vocabulary the
@@ -108,7 +109,7 @@ export interface PaymentEmailSettings {
   declineNotices: boolean;
   /** Pass 52 (C6.3d): the nightly job emails the invoices its billing run issued, before it charges anything. */
   nightlyInvoices: boolean;
-  /** Only invoices issued on or after this UTC day are emailed by the night (YYYY-MM-DD); set to today when the switch is turned on. Null until then. */
+  /** Only invoices issued on or after this day are emailed by the night (YYYY-MM-DD); set to today when the switch is turned on. Null until then. */
   nightlyInvoicesStartDate: string | null;
   /** Pass 53 (C6.3g): which kinds of payment send the automatic receipt while `receipts` is on. */
   receiptKinds: Record<ReceiptPaymentKind, boolean>;
@@ -351,7 +352,7 @@ export interface UnsentInvoiceItem {
   invoiceNumber: string;
   customerName: string;
   locationName: string | null;
-  /** The UTC day it was issued (YYYY-MM-DD). */
+  /** The day it was issued (YYYY-MM-DD). */
   issuedOn: string;
   balanceDueCents: number;
   source: UnsentInvoiceSource;
@@ -866,7 +867,7 @@ export interface InvoiceEmailTemplateInput {
   payLinkExpiresAt: string | Date | null;
   remitToPhone: string | null;
   note: string | null;
-  /** Pass 52 (decision 5b): the nightly auto-charge will take this invoice - the message says so and carries no pay link. `on` is the UTC day (YYYY-MM-DD), null when a charge is already under way. */
+  /** Pass 52 (decision 5b): the nightly auto-charge will take this invoice - the message says so and carries no pay link. `on` is the day (YYYY-MM-DD), null when a charge is already under way. */
   autoCharge?: { cardLabel: string; on: string | null } | null;
   /** Pass 54: the organization's wording; absent or null = the built-in wording. */
   wording?: InvoiceEmailWording | null;
@@ -885,14 +886,15 @@ function money(cents: number): string {
   return `${sign}$${dollars}.${String(abs % 100).padStart(2, "0")}`;
 }
 
-// Date-only values are UTC everywhere in PestFlow; a timestamp (a link's
-// expiry) is printed as its UTC day too, so the same message reads the same
-// from any server.
+// A day (YYYY-MM-DD) is printed as it is; a timestamp (a link's expiry, a
+// payment's arrival) as the organization's day (Pass 58), so the same message
+// reads the same from any server.
 function day(value: string | Date | null): string | null {
   if (!value) return null;
-  const date = value instanceof Date ? value : new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value);
+  const isDay = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = new Date(isDay ? `${value}T00:00:00Z` : value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: isDay ? "UTC" : getOrgTimeZone() });
 }
 
 function escapeHtml(value: string): string {

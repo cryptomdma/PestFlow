@@ -1,3 +1,4 @@
+import { orgDayKey, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearch } from "wouter";
@@ -436,7 +437,7 @@ export default function ServiceTicketReview() {
       if (statusFilter === "FLAGGED_FOR_REVIEW" && record.ticketStatus !== "FLAGGED_FOR_REVIEW") return false;
       if (technicianFilter !== "ALL" && record.technicianId !== technicianFilter) return false;
       if (serviceTypeFilter !== "ALL" && (record.serviceTypeId || service?.serviceTypeId) !== serviceTypeFilter) return false;
-      const postedDate = (record.postedAt || record.serviceDate) ? new Date(record.postedAt || record.serviceDate).toISOString().slice(0, 10) : "";
+      const postedDate = (record.postedAt || record.serviceDate) ? orgDayKey(record.postedAt || record.serviceDate) : "";
       if (dateFrom && postedDate < dateFrom) return false;
       if (dateTo && postedDate > dateTo) return false;
       return true;
@@ -614,7 +615,7 @@ export default function ServiceTicketReview() {
             <Label>To</Label>
             <div className="flex gap-2">
               <Input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
-              <Button type="button" variant="outline" onClick={() => { const today = formatDateInputValue(new Date()); setDateFrom(today); setDateTo(today); }}>Today</Button>
+              <Button type="button" variant="outline" onClick={() => { const today = orgToday(); setDateFrom(today); setDateTo(today); }}>Today</Button>
             </div>
           </div>
         </CardContent>

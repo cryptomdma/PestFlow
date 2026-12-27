@@ -55,9 +55,9 @@ Pass 51b are merged (PR #123); Pass 52 (emailing the invoices nobody sent, C6.3d
 payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is merged (PR #125); Pass 54 (the invoice
 email's wording editable per organization, C6.3i part 1 - FB-031) is merged (PR #126); Pass 55 (a copy to the office on the
 emails that leave, C6.3i part 2, with the owner's FB-032 - every Send dialog opens minimized) is merged (PR #127); Pass 56
-(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is pushed on top of it, awaiting merge. Since 2026-12-24 the session decides and lists its choices in
-the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C5.5** (the
-organization's time zone). The roadmap
+(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is PR #130 on top of it; Pass 58 (the organization's time zone, C5.5) is pushed on top of that. Since 2026-12-24 the session decides and lists its choices in
+the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C3.8** (the
+ticket review screen, with four field notes). The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -69,13 +69,12 @@ review, invoices, payments and customer email are built. What still stands in th
 
 1. ~~C5.9 - people can be invited and set their own password~~ (Pass 56)
 2. ~~C5.10 - what each role may do~~ (Pass 57)
-3. **C5.5 - the organization's time zone.** "Today" is the UTC day: from 6 PM in Texas (7 PM in summer) a payment or an invoice is
-   dated tomorrow.
+3. ~~C5.5 - the organization's time zone~~ (Pass 58)
 4. **C3.8 with four of the owner's field notes** (`OWNER_FEEDBACK.md`): the ticket review screen (FB-002, FB-047, FB-048), which the
    office uses every day and which scrolls sideways today, and two fields worth having before real records are typed in, so nobody
    goes back to fill them (FB-041 construction type, FB-045 consumable).
 5. **C5.11 - a clean first production start.** No demo customers, a required session secret, the hosting checklist.
-6. **The owner's hands-on pass** over Passes 44 to 57, which no session has seen on a screen; what it finds comes first.
+6. **The owner's hands-on pass** over Passes 44 to 58, which no session has seen on a screen; what it finds comes first.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.6 to C4.8, C5.9b, Phases 7 to 9, and the other
 fifteen field notes of 2026-12-26 (roadmap Part C, "Owner's field notes of 2026-12-26"). First after MVP, as this session reads the
@@ -2563,10 +2562,23 @@ in jsdom as four roles with no refused request on any screen, Passes 55 and 56 r
 owner's database, the older smoke scripts on the owner's PC. The owner's test is `DEV_NOTES.md` "What each role may do - Pass 57
 (C5.10)". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27 for Pass 57".
 
-Next up: **C5.5, the organization's time zone** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
+Pass 58 (`feature/phase-5-org-timezone`, 2026-12-27, C5.5) pushed, awaiting merge; its branch starts from Pass 57's (PR #130).
+**A day is the organization's day.** Until this pass "today" was the UTC day, so from 6 PM in Texas a payment, an invoice, a due date or
+a billing run read tomorrow. **What changed:** one time zone per organization (Settings -> Time Zone; US Central until someone changes
+it), and every question about a day - today, the day a payment falls on, a range, aging, a statement's period, a technician's day, the
+dates on PDFs, emails and the pay page - asks `shared/org-time.ts`. Stored timestamps stay UTC. The nightly job runs at 3 AM there. **Also
+fixed:** a ticket's date and time left the browser without a zone and were read on the server's clock - right on the owner's PC, six
+hours off on a hosted server. **One small migration:** a due date typed on a fee invoice moves from midnight UTC to noon of the same
+day (one line, first restart only). No table, no column, no env. **Verified** in a cloud container on seeded data: check and build
+clean, double boot, 56 API assertions on servers in UTC, Tokyo and with the clock at 8:30 PM in Texas, 32 on the date functions (every
+day of two years in ten zones), 12 on the settings card, Passes 55 to 57 re-checked. **Not run:** a real browser, the owner's database.
+The owner's test is `DEV_NOTES.md` "What day it is - Pass 58 (C5.5)". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27
+for Pass 58".
+
+Next up: **C3.8, the ticket review screen, with FB-041, FB-045, FB-047 and FB-048** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
-none changed what Passes 56 and 57 built. Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
-surfaces, disputes, tap to pay) and the wording of the other email templates. Fourteen passes (44 to 57) have not been seen on a screen
+none changed what Passes 56 to 58 built. Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
+surfaces, disputes, tap to pay) and the wording of the other email templates. Fifteen passes (44 to 58) have not been seen on a screen
 by a session; the owner's hands-on findings, when there are any, come first.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
@@ -2824,16 +2836,16 @@ pointer and that prompt.
 ## Handoff prompt for the next session
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner pastes it to start the next
-session. Written 2026-12-27, after Pass 57 was pushed as `feature/phase-5-workflow-gates`. Its line numbers are from the finished
-Pass 57 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
+session. Written 2026-12-27, after Pass 58 was pushed as `feature/phase-5-org-timezone`. Its line numbers are from the finished
+Pass 58 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 58 — the organization's time zone (C5.5, PLAN_ROADMAP_V2.md Phase 5 table; number 3 under "The way to MVP" in
-CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and end). If my
-hands-on test of Passes 44 to 57 found defects they are in OWNER_FEEDBACK.md - fix those first.
+Start Pass 59 — the ticket review screen and two fields (C3.8 with FB-002, FB-047, FB-048, FB-041 and FB-045; number 4 under "The way to
+MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and
+end). If my hands-on test of Passes 44 to 58 found defects they are in OWNER_FEEDBACK.md - fix those first.
 
-Branch feature/phase-5-org-timezone from origin/main. Confirm main contains the Pass 56 merge (PR #129) and the Pass 57 merge
-(feature/phase-5-workflow-gates). If one is still open, branch from it, say so in the PR and carry on.
+Branch feature/phase-3-ticket-review from origin/main. Confirm main contains Passes 56 (PR #129), 57 (PR #130) and 58
+(feature/phase-5-org-timezone). If one is still open, branch from the last, say so in the PR and carry on.
 
 How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Make the pass's product and design decisions yourself, the way I have decided before (roadmap Part E, OWNER_FEEDBACK.md). Do not send
@@ -2843,15 +2855,16 @@ How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - I control payment methods and Stripe's own customer emails in the Stripe dashboard, and the sender domain at Resend.
 - The CRM's purpose is an intuitive UI: build the feature without crowding a screen.
 - Keep the pass to its row. One pass, one branch, one PR. I merge.
-- My field notes of 2026-12-26 are FB-033 to FB-051; four of them are the pass after this one ("The way to MVP", number 4).
+- My field notes of 2026-12-26 are FB-033 to FB-051; four of them are this pass.
 
-What to build: "today" is the UTC day everywhere the server or a screen needs a date without a time, so from 6 PM in Texas (7 PM in
-summer) a payment, an invoice, a due date, the billing run, the nightly job's day, the collections and batch ranges and aging all read
-tomorrow. Give the organization one time zone, use it for every date-only "today", and leave stored timestamps in UTC.
+What to build: the notes themselves say it, in OWNER_FEEDBACK.md. The review modal fits its content with no sideways scroll and has fewer
+footer buttons (no "Open location"; icons with hover text; Finalize and the money keep their words); on a queue row only the name and the
+location text are links; a location has an optional construction type (slab, pier & beam, partial); a material has a "Consumable" box, on
+by default.
 
-Ground truth: grep for toISOString().slice(0, 10), T00:00:00, getUTC and "UTC day" in server/, shared/ and client/src - each is a place
-that decides a day. The nightly job runs at 08:00 UTC. shared/aging.ts, shared/statements.ts, shared/auto-charge.ts and
-server/storage.ts hold most of them. Aging and statements already say "UTC days since invoiced" in their comments.
+Ground truth: client/src/pages/service-ticket-review.tsx (row-review-ticket-*, the review modal), VisitBillingTable and the materials rows
+inside it; the location form in client/src/pages/customer-detail.tsx and POST/PATCH /api/locations; material_products in shared/schema.ts
+and its Settings card. A day is orgToday() / orgDayKey() from shared/org-time.ts since Pass 58, never toISOString().slice(0, 10).
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
 only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). The kit of Passes 49 to 55 is in Pass 55's
@@ -2901,7 +2914,7 @@ has no due date; email_messages.to_addresses and bcc_addresses are jsonb (two ad
 request log prints the Process card intent's answer (a vendor id, by design of Pass 43) - leave that line out of a log
 check; make fixtures before a "wrote nothing" count; a partly refunded
 payment cannot be voided; a PENDING cash / check payment cannot be refunded (confirm it first) and a refund of applied
-money must name the invoice; the UTC day rolls over in the evening here, so read "today" as a UTC day; the dev data's
+money must name the invoice; since Pass 58 "today" is the day in Settings -> Time Zone, not the UTC day the older scripts expect after 6 PM; the dev data's
 own unsent run invoices are swept in by any check that turns the nightly send on, moves its floor date back or lists
 unsent invoices - count them first and expect them; before smoke52, on the COPY, bring any agreement that is a billing
 period behind up to date AND move any unsent invoice issued today back a day; before smoke49, on the COPY, delete the
@@ -2910,11 +2923,11 @@ prints nothing at either boot. My own `npm run dev:full` holds port 5000 when it
 
 In a cloud session there is no copy of my database: use db:push and the seed on a local PostgreSQL, and say what that leaves untested.
 
-Verify as every pass: npm run check; double boot (boot 1 prints the grants, boot 2 only the serving line with every count unchanged); an
-API smoke test with the clock set to an evening in Texas and to both sides of a daylight-saving change; the screens that print or pick a
-day. State plainly what was not seen on a screen. Docs to carry: the C5.5 row, a "Shipped in Pass 58" record, Part E (your decisions),
-the canon's date rules, PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md, CURRENT_FOCUS.md's Pass 58 entry and "The way to MVP".
+Verify as every pass: npm run check; double boot (boot 1 prints the new columns, boot 2 only the serving line with every count
+unchanged); an API smoke test of the two fields; the modal rendered at the widths the office uses, or say plainly that no screen was
+seen. Docs to carry: the C3.8 row, a "Shipped in Pass 59" record, Part E (your decisions), the canon's Location and material rules,
+PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md (five entries), CURRENT_FOCUS.md's Pass 59 entry and "The way to MVP".
 
-Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (C3.8 with FB-041, FB-045,
-FB-047 and FB-048, unless something I found comes first), push, open the PR and stop. I merge.
+Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (C5.11, a clean
+first production start, unless something I found comes first), push, open the PR and stop. I merge.
 ```

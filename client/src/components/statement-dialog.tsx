@@ -13,7 +13,7 @@ import { AGING_BASIS_LABEL, AGING_BUCKET_LABELS, AGING_BUCKETS } from "@shared/a
 import {
   defaultStatementPeriod,
   describeStatementPeriod,
-  isUtcDay,
+  isCalendarDay,
   LOCATION_HAS_BALANCE,
   STATEMENT_VARIANT_LABELS,
   type AccountStatement,
@@ -78,7 +78,7 @@ export function StatementDialog({
     }
   }, [open, scope.kind]);
 
-  const periodValid = isUtcDay(period.from) && isUtcDay(period.to) && period.from <= period.to;
+  const periodValid = isCalendarDay(period.from) && isCalendarDay(period.to) && period.from <= period.to;
   const needsPeriod = variant !== "ZERO_BALANCE_LETTER";
 
   const mutation = useMutation({
@@ -227,7 +227,7 @@ export function StatementDialog({
                   </div>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Inclusive calendar days (UTC), like every other date in PestFlow; month to date by default. Balances are as the ledger stands now - pending payments show, confirmed payments count.
+                  Both days are included; month to date by default. Balances are as the ledger stands now - pending payments show, confirmed payments count.
                 </p>
                 {!periodValid ? <p className="text-xs text-destructive">From must be a day on or before To.</p> : null}
               </div>

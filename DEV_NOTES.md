@@ -370,7 +370,7 @@ Due $0.00" after it reopened. It is rendered at every request now (next section)
 `SELECT invoice_id, count(*) FROM documents WHERE kind = 'INVOICE' GROUP BY invoice_id HAVING count(*) > 1` lists the
 invoices with more than one kept copy; `SELECT m.id, m.kind, d.invoice_id, d.content_hash FROM email_message_documents e
 JOIN email_messages m ON m.id = e.message_id JOIN documents d ON d.id = e.document_id` the copies a notice carried. The
-dates are UTC days until the org timezone exists (C5.5).
+dates are days in the time zone of Settings -> Time Zone (Pass 58).
 
 ### The nightly auto-charge - Pass 51 (C6.6)
 
@@ -406,8 +406,8 @@ restart: the switch is off, and no card has an authorization on record.
 auto_charge_runs r ORDER BY r.created_at DESC` lists the runs; `SELECT c.invoice_id, p.status, p.failure_code, p.created_at
 FROM payment_provider_charges c JOIN payments p ON p.id = c.payment_id WHERE c.auto_charge_run_id IS NOT NULL ORDER BY
 p.created_at` every automatic try; `SELECT brand, last4, auto_charge_authorized_at, auto_charge_authorized_by_label,
-auto_charge_authorization_method FROM payment_methods WHERE status = 'active'` the authorizations. The job runs at 02:00
-server time and "today", the due date and the retry days are UTC days until the org timezone exists (C5.5).
+auto_charge_authorization_method FROM payment_methods WHERE status = 'active'` the authorizations. The job runs at 3 AM
+in the time zone of Settings -> Time Zone, and "today", the due date and the retry days are days there (Pass 58).
 
 **Routing failed payments to the AR person** (the owner's review of Pass 51, B7 - no code, a rule you add): Settings →
 Opportunities → Assignment rules → add a rule with category **Billing**, any work type, any zone, any source, and the
@@ -568,6 +568,20 @@ password (`APP_BASE_URL` must be set). Then change that user's email from `admin
 
 `SELECT p.key, x.permission FROM role_profile_permissions x JOIN role_profiles p ON p.id = x.profile_id WHERE x.permission IN
 ('edit_customers','schedule_work','manage_agreements','view_billing') ORDER BY 1, 2` shows who holds what.
+
+### What day it is - Pass 58 (C5.5)
+
+**Restart `npm run dev:full` after the merge.** The first restart may print one line - `[invoice-bootstrap] Pass 58: N invoice due
+date(s) moved ...` - and nothing after that. No new env, no new table.
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- **Settings -> Time Zone** says Central.
+- After 6 PM: record a payment. On Payments and on the customer it carries today's date, and Collections for today counts it.
+- After 6 PM: issue an invoice. The invoice, its PDF and Reports -> aging say today.
+- Post a ticket: the date and time on it are the ones you saw while posting.
+
+`SELECT value FROM app_settings WHERE key = 'org_time_zone'` answers no row until someone changes the zone. To test a day from code,
+import `orgToday` / `orgDayKey` from `shared/org-time.ts`; `toISOString().slice(0, 10)` is the UTC day and wrong after 6 PM.
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

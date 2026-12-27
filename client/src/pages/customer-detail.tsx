@@ -1,3 +1,4 @@
+import { orgToday } from "@shared/org-time";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRoute, Link, useSearch, useLocation } from "wouter";
@@ -573,7 +574,7 @@ function formatDateInputValue(date: Date) {
 }
 
 function getTodayDateInputValue() {
-  return formatDateInputValue(new Date());
+  return orgToday();
 }
 
 function addAgreementInterval(dateOnly: string, unit: string | null | undefined, interval: number | null | undefined) {

@@ -1,3 +1,4 @@
+import { orgDayStart } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
@@ -245,7 +246,7 @@ export function InvoiceDetailDialog({
       // (Pass 8) sees exactly the edit that was made.
       const body: { notes?: string | null; dueDate?: string | null } = {};
       if (notesChanged) body.notes = notesDraft.trim() ? notesDraft : null;
-      if (dueDateChanged) body.dueDate = dueDateDraft ? new Date(`${dueDateDraft}T12:00:00`).toISOString() : null;
+      if (dueDateChanged) body.dueDate = dueDateDraft ? new Date(orgDayStart(dueDateDraft).getTime() + 12 * 3_600_000).toISOString() : null;
       const response = await apiRequest("PATCH", `/api/invoices/${invoice!.id}`, body);
       return (await response.json()) as Invoice;
     },

@@ -45,9 +45,11 @@ import type { Appointment, Customer, Service, ServiceRecord, ProductApplication,
 
 function toDateTimeLocalValue(value?: string | Date | null) {
   if (!value) return "";
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return `${value}T12:00`;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toISOString().slice(0, 16);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function serviceSummary(service: Service, serviceTypes?: ServiceType[]) {
@@ -136,7 +138,7 @@ function ServiceRecordForm({ onClose }: { onClose: () => void }) {
     serviceId: "",
     appointmentId: "",
     serviceTypeId: "",
-    serviceDate: new Date().toISOString().slice(0, 16),
+    serviceDate: toDateTimeLocalValue(new Date()),
     technicianId: "",
     technicianName: "",
     technicianLicenseNumber: "",

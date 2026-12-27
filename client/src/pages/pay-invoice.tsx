@@ -75,12 +75,12 @@ function getStripe(publishableKey: string): Promise<Stripe | null> {
   return loader;
 }
 
-/** Date-only values are UTC calendar days everywhere in PestFlow. */
-function formatDay(value: string | Date | null): string | null {
+/** The company's calendar day (Pass 58): the view carries its time zone. */
+function formatDay(value: string | Date | null, timeZone: string): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+  return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone });
 }
 
 function formatMoment(value: string | Date | null): string | null {
@@ -209,8 +209,8 @@ function PayInvoiceBody({
 }) {
   const { company, invoice } = view;
   const [logoFailed, setLogoFailed] = useState(false);
-  const issued = formatDay(invoice.issuedAt);
-  const due = formatDay(invoice.dueDate);
+  const issued = formatDay(invoice.issuedAt, view.timeZone);
+  const due = formatDay(invoice.dueDate, view.timeZone);
   const settled = result && (result.outcome === "captured" || result.outcome === "pending") ? result : null;
   const isStripe = view.payment?.provider === "stripe";
   const stripePromise = useMemo(

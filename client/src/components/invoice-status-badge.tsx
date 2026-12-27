@@ -1,3 +1,4 @@
+import { orgDayKey, orgToday } from "@shared/org-time";
 import { Badge } from "@/components/ui/badge";
 import type { Invoice } from "@shared/schema";
 import { AlertCircle, Ban, CheckCircle, Clock, FileText } from "lucide-react";
@@ -11,7 +12,7 @@ import { AlertCircle, Ban, CheckCircle, Clock, FileText } from "lucide-react";
 type InvoiceStatusFields = Pick<Invoice, "status" | "dueDate">;
 
 export function isInvoiceOverdue(invoice: InvoiceStatusFields) {
-  return invoice.status === "OPEN" && !!invoice.dueDate && new Date(invoice.dueDate).getTime() < Date.now();
+  return invoice.status === "OPEN" && !!invoice.dueDate && orgDayKey(invoice.dueDate) < orgToday();
 }
 
 export function invoiceStatusLabel(invoice: InvoiceStatusFields) {

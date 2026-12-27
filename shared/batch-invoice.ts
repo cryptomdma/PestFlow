@@ -6,12 +6,13 @@
 // groups and adds. A "route" is a technician on a day - appointments carry no
 // route columns - so the preview groups by technician, then by service date.
 
+import { orgDayKey } from "./org-time";
 import type { ServiceRecord } from "./schema";
 
 /**
  * What the batch reads. `dateFrom` / `dateTo` (YYYY-MM-DD, inclusive) are a
  * POSTING window: the server keeps a ticket whose `postedAt`, falling back to
- * `serviceDate`, lands on a UTC calendar day inside it - which is why the
+ * `serviceDate`, lands on a calendar day inside it - which is why the
  * dialog says "posted between". `technicianId` narrows to one technician's
  * tickets (service_records.technicianId); absent, every technician's are in.
  * Preview and generate read the same object, so the two can never disagree
@@ -92,17 +93,12 @@ function chargeVisitKey(charge: Pick<BatchInvoicePreviewCharge, "appointmentId" 
   return charge.appointmentId ? `appointment:${charge.appointmentId}` : `serviceRecord:${charge.serviceRecordId ?? ""}`;
 }
 
-/** The UTC calendar day of a timestamp, YYYY-MM-DD - the convention every date-only value in this repo uses. */
-export function toUtcDay(value: Date | string): string {
-  return new Date(value).toISOString().slice(0, 10);
-}
-
 export interface BatchPreviewVisit {
   key: string;
   appointmentId: string | null;
   customerId: string;
   locationId: string | null;
-  /** The earliest UTC service day among this group's tickets on the visit. */
+  /** The earliest service day among this group's tickets on the visit. */
   serviceDate: string;
   tickets: BatchInvoicePreviewTicket[];
   /** The visit's down payment and surcharge lines; attached to the first group the visit appears in, empty elsewhere. */
@@ -168,7 +164,7 @@ export function groupBatchInvoicePreview(
     };
     byTechnician.set(technicianKey, group);
     const visitKey = batchVisitKey(ticket);
-    const day = toUtcDay(ticket.serviceDate);
+    const day = orgDayKey(ticket.serviceDate);
     const visit = group.visits.get(visitKey) ?? {
       key: visitKey,
       appointmentId: ticket.appointmentId ?? null,

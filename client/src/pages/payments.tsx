@@ -1,3 +1,5 @@
+import { addDays } from "@shared/agreement-schedule";
+import { orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
@@ -31,7 +33,6 @@ import {
   paymentNetCents,
   isPartiallyRefunded,
   paymentListSearchParams,
-  utcDayKey,
   type BatchConfirmResult,
   type CollectionsBucket,
   type CollectionsReport,
@@ -104,7 +105,7 @@ function localDateKey(instant: string) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** A UTC day key with its weekday, for the collections report. */
+/** A day key with its weekday, for the collections report. */
 function formatReportDay(key: string) {
   return new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
@@ -509,14 +510,8 @@ function BucketTable({ title, column, buckets, totals, labelFor, testId }: {
   );
 }
 
-function shiftUtcDays(key: string, days: number) {
-  const date = new Date(`${key}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return utcDayKey(date);
-}
-
 function CollectionsReportView() {
-  const today = utcDayKey(new Date());
+  const today = orgToday();
   const [range, setRange] = useState({ receivedFrom: today, receivedTo: today });
   const valid = DATE_KEY.test(range.receivedFrom) && DATE_KEY.test(range.receivedTo) && range.receivedFrom <= range.receivedTo;
   const { data, isLoading, isError, error } = useQuery<CollectionsReport>({
@@ -526,7 +521,7 @@ function CollectionsReportView() {
 
   const quickRanges = [
     { label: "Today", from: today, to: today },
-    { label: "Last 7 days", from: shiftUtcDays(today, -6), to: today },
+    { label: "Last 7 days", from: addDays(today, -6), to: today },
     { label: "This month", from: `${today.slice(0, 8)}01`, to: today },
   ];
 
@@ -558,7 +553,7 @@ function CollectionsReportView() {
             </div>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Days are UTC calendar days, the same clock the billing run and every other date in PestFlow keep. Pending money is listed against confirmed; voided, refunded and returned payments are counted as excluded and never summed. A payment refunded in part counts for what is left of it, on the day it was received. Payments the bank returned are also counted on their own line, by the day they came back.
+            Days follow the time zone in Settings. Pending money is listed against confirmed; voided, refunded and returned payments are counted as excluded and never summed. A payment refunded in part counts for what is left of it, on the day it was received. Payments the bank returned are also counted on their own line, by the day they came back.
           </p>
         </CardContent>
       </Card>
