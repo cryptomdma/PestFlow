@@ -583,6 +583,17 @@ date(s) moved ...` - and nothing after that. No new env, no new table.
 `SELECT value FROM app_settings WHERE key = 'org_time_zone'` answers no row until someone changes the zone. To test a day from code,
 import `orgToday` / `orgDayKey` from `shared/org-time.ts`; `toISOString().slice(0, 10)` is the UTC day and wrong after 6 PM.
 
+### The ticket review screen - Pass 59 (C3.8)
+
+**Restart `npm run dev:full` after the merge.** Two columns are added without a line in the log. No new env.
+
+**What to check by hand** (nobody has seen it on a screen, and the width is the point of it):
+- **Ticket Review**: open a posted ticket. Nothing scrolls sideways, at the window size you work at. The bottom row is five icons and
+  Finalize; hover each icon.
+- In the queue, clicking beside a customer's name opens the ticket; clicking the name opens the customer.
+- **A location -> Edit**: Construction, beside Sq Ft. It shows on the location once set.
+- **Settings -> Material Products -> Edit**: Consumable is ticked. Untick it on a trap; the list says "Not consumable".
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

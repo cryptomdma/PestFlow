@@ -403,7 +403,7 @@ so every field action is a route and every screen is data from a read — no pag
 | C3.5 (**Pass 22**) — **done** (`feature/phase-3-service-report-document`, 2026-09-27; see "Shipped in Pass 22" at the end of Part D) | **Service report document** — customer-facing summary of a posted/finalized ticket (technician + license, date, services, pests, materials, notes, recommendations, signature placeholder) through the document renderer, stored like invoices; Open / Download on the review modal and the Services tab, Preview in the collect step. **Settings toggle "Attach service report to visit invoices"** (B11): when on, a visit-anchored invoice's PDF appends the report(s) for its lines; schedule-driven and manual invoices have no visit and append nothing. Both documents stay separately openable. | "Preview/print/save/send service summary"; "sends invoice / service report" | — | — |
 | C3.6 (**Pass 23**) — **done** (`feature/phase-3-field-surcharge-line`, 2026-09-27; see "Shipped in Pass 23" at the end of Part D) | **Field surcharge line** — as specified in `CURRENT_FOCUS.md`: SURCHARGE line on the ticket → invoice line; allow/reject toggle moves from plan to template; `CLEANOUT_SURCHARGE` / `PREPAY_FULL` leave the initial-charge vocabulary; test-data defaults migrated; `ADD_FIELD_SURCHARGE` gets its UI. **Transitional credit rule until Phase 7:** a recorded SURCHARGE line always credits the posting technician, marked transitional (dev rule 4), replacing today's permission inference in `createSurchargeEntryIfConfigured()`. As built: the surcharge lives on the ticket (`service_records.surchargeCents` / `surchargeLabel`), audited as `surcharge_recorded`; the gate is `ADD_FIELD_SURCHARGE` plus the template's toggle for an agreement service (a non-agreement service: the permission alone); the migration decided each template's default from its agreements' plans (agree → that flag; none → its default plan's; disagree → off); the four unit-15 credit rows stand as history. | (owner-specified 2026-09-13) | — | — |
 | C3.7 (**Pass 24**) — **done** (`feature/phase-3-service-designation-callbacks`, 2026-09-27; see "Shipped in Pass 24" at the end of Part D) | **Service designation + callback attribution** — `ServiceType.category` (CALLBACK / PRODUCTION / SERVICE) in Settings, instance designation on Service defaulted from the type, a required "answers Service …" link on a CALLBACK chosen at scheduling; production basis and invoice $0 read the designation instead of the slot counter. Canon §10. Its urgency in `CURRENT_FOCUS.md` came from plan-less agreements billing per visit; that drops once Pass 12 lands, so it sequences after it (COD-plan callbacks remain the case it fixes). As built: the new thing is the **work kind** (`serviceTypes.workKind` / `services.workKind`, `shared/service-kind.ts`) - `category` already existed as free text and "designation" is the billing badge's word; the link is `services.answersServiceId` (same location, COMPLETED, not a callback); the override is the price's permission, frozen once the ticket is finalized or the visit invoiced, audited `work_kind_changed`; the slot counter is gone (an extra visit credits the per-visit value); an unpriced callback reads "warranty callback - no charge" on every plan and a priced one bills "callback" on every plan; the type routes' writes are MANAGE_SETTINGS. | (roadmap note in canon) | C2.2 | — |
-| C3.8 | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
+| C3.8 (**Pass 59**) — **done** (`feature/phase-3-ticket-review`, 2026-12-27; see "Shipped in Pass 59" at the end of Part D) | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
 
 ### Phase 4 — Scheduling and dispatch (D8's deferred scheduling pass, split)
 
@@ -512,10 +512,10 @@ FB-050, FB-051). A group-C item is a decision or a plan doc before it is a pass.
 
 | Item | What | Sits with | Before building |
 |---|---|---|---|
-| FB-047 | Ticket Review queue row: only the name and location TEXT are links, not the whole line. | C3.8 (FB-002) | — |
-| FB-048 | Ticket review modal: fewer footer buttons (remove "Open location", icons with hover text), and the modal fits its content - no sideways scroll. | C3.8 (FB-002) - it names the surface that row was waiting for | Which buttons keep a word. |
-| FB-041 | Construction type on a location: slab / pier & beam / partial. | Phase 5 (customer record) | The list of values; blank allowed. |
-| FB-045 | "Consumable" checkbox on a material, on by default; off = expected to be retrieved (traps). | Phase 5 (settings) | — (the "equipment still out" list is a later item). |
+| FB-047 (**built, Pass 59**) | Ticket Review queue row: only the name and location TEXT are links, not the whole line. | C3.8 (FB-002) | — |
+| FB-048 (**built, Pass 59**) | Ticket review modal: fewer footer buttons (remove "Open location", icons with hover text), and the modal fits its content - no sideways scroll. | C3.8 (FB-002) - it names the surface that row was waiting for | Which buttons keep a word. |
+| FB-041 (**built, Pass 59**) | Construction type on a location: slab / pier & beam / partial. | Phase 5 (customer record) | The list of values; blank allowed. |
+| FB-045 (**built, Pass 59**) | "Consumable" checkbox on a material, on by default; off = expected to be retrieved (traps). | Phase 5 (settings) | — (the "equipment still out" list is a later item). |
 | FB-044 | A card icon on a customer / an invoice line when a card is on file. | Phase 6 (cards on file, C6.1) | What the icon means on an invoice line. |
 | FB-049 | A salutation on a contact; more placeholder chips in the invoice email's wording. | Phase 5 (contacts) and C6.3i part 1 (Pass 54's placeholders) | Which placeholders; what prints when there is no salutation. |
 
@@ -6899,6 +6899,30 @@ clock. On a PC set to Texas time (the owner's) that reads right; a hosted server
 "record a completed service" form on the Service History page showed UTC time as local time.
 
 
+**Shipped in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27) — the C3.8 row as built, with FB-002, FB-041, FB-045, FB-047 and
+FB-048. Decisions in Part E, "Decisions of 2026-12-27 for Pass 59". Signatures:
+
+```ts
+// shared/construction-type.ts (new): CONSTRUCTION_TYPES slab | pier_and_beam | partial, CONSTRUCTION_TYPE_OPTIONS, describeConstructionType
+// shared/schema.ts: locations.construction_type text NULL (insertLocationSchema: the enum or null); material_products.is_consumable boolean NOT NULL DEFAULT true
+//   both added by server/service-scheduling-bootstrap.ts, ahead of the seed and the account bootstrap
+// client: ServiceReportActions and DocumentSendControl take iconOnly
+```
+
+Behavior. **Why it scrolled sideways** (read from the code, not seen): the footer's buttons do not wrap their words, and up to eight of
+them in two groups need more than the 720 pixels a `sm:max-w-3xl` dialog leaves; the dialog is a grid, whose children grow to their
+content. Now the dialog is as wide as the screen allows up to 896 pixels, its children may not outgrow it, long words break, and the footer is five
+icons and Finalize. **An icon's words** are its hover text and its name for a screen reader; a disabled Edit says why on hover. **The queue**:
+the customer and the location links are as wide as their text, the row around them opens the ticket, and the Follow-up badge sits under the status
+instead of taking a new line. **Construction** shows on the location's facts line and in both location forms; History records a change;
+nothing reads it yet. **Consumable** is on the material's form; the Settings list marks only the ones that are not.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16; a seeded database, NOT the owner's): `npm run check` and `npm run build`
+clean; boot 2 printed only the serving line with every count unchanged; 24 API assertions and 25 driving the real client in jsdom, 0
+failed; Pass 57's 466 and Pass 55's 36 re-run, 0 failed. **Not run**: a real browser - jsdom does not lay a page out, so the width is
+reasoned, not seen; the owner's database; the smoke scripts of Passes 49 to 54.
+
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7602,3 +7626,16 @@ The owner, 2026-12-27: "I'll let you manage the project to MVP." Each line below
 | 6 | The nightly billing and charges run at 3 AM there, not at 2 AM on the server | 2 AM is skipped once a year and doubled once |
 | 7 | The schedule board and times of day follow the computer in front of you | Everyone who uses it is in Texas; a traveling dispatcher is after MVP |
 | 8 | A PDF already sent keeps the dates it printed | It is the record of what the customer got |
+
+### Decisions of 2026-12-27 for Pass 59 (C3.8, the ticket review screen and two fields) - made by the session
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Icons: open, download and email the report, edit, reopen. Finalize keeps its word | FB-048 asks for icons; Finalize moves money |
+| 2 | "Close" leaves the footer with "Open Location" | The window's corner closes it, and the header links the location |
+| 3 | The window grows from 768 to 896 pixels and shrinks with the screen | It fits the office's laptop and a tablet |
+| 4 | The header's links end with their text too | FB-047's rule, same screen |
+| 5 | Construction: slab, pier & beam, partial, or not recorded; one choice | The owner's three; a fourth is one line of code |
+| 6 | Construction is never required and nothing is guessed for existing locations | Nobody should be stopped at the phone |
+| 7 | The materials list marks only what is not consumable | Most are |
+| 8 | No list of equipment still out | Its own item, with FB-035 |

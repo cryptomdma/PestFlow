@@ -55,9 +55,9 @@ Pass 51b are merged (PR #123); Pass 52 (emailing the invoices nobody sent, C6.3d
 payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is merged (PR #125); Pass 54 (the invoice
 email's wording editable per organization, C6.3i part 1 - FB-031) is merged (PR #126); Pass 55 (a copy to the office on the
 emails that leave, C6.3i part 2, with the owner's FB-032 - every Send dialog opens minimized) is merged (PR #127); Pass 56
-(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is PR #130 on top of it; Pass 58 (the organization's time zone, C5.5) is pushed on top of that. Since 2026-12-24 the session decides and lists its choices in
-the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C3.8** (the
-ticket review screen, with four field notes). The roadmap
+(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is PR #130 on top of it; Pass 58 (the organization's time zone, C5.5) is PR #131 on top of that; Pass 59 (the ticket review screen and two fields, C3.8) is pushed on top of 58. Since 2026-12-24 the session decides and lists its choices in
+the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C5.11** (a
+clean first production start). The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -70,11 +70,10 @@ review, invoices, payments and customer email are built. What still stands in th
 1. ~~C5.9 - people can be invited and set their own password~~ (Pass 56)
 2. ~~C5.10 - what each role may do~~ (Pass 57)
 3. ~~C5.5 - the organization's time zone~~ (Pass 58)
-4. **C3.8 with four of the owner's field notes** (`OWNER_FEEDBACK.md`): the ticket review screen (FB-002, FB-047, FB-048), which the
-   office uses every day and which scrolls sideways today, and two fields worth having before real records are typed in, so nobody
-   goes back to fill them (FB-041 construction type, FB-045 consumable).
+4. ~~C3.8 with four of the owner's field notes: the ticket review screen (FB-002, FB-047, FB-048), construction type (FB-041), consumable
+   (FB-045)~~ (Pass 59)
 5. **C5.11 - a clean first production start.** No demo customers, a required session secret, the hosting checklist.
-6. **The owner's hands-on pass** over Passes 44 to 58, which no session has seen on a screen; what it finds comes first.
+6. **The owner's hands-on pass** over Passes 44 to 59, which no session has seen on a screen; what it finds comes first.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.6 to C4.8, C5.9b, Phases 7 to 9, and the other
 fifteen field notes of 2026-12-26 (roadmap Part C, "Owner's field notes of 2026-12-26"). First after MVP, as this session reads the
@@ -2575,10 +2574,20 @@ day of two years in ten zones), 12 on the settings card, Passes 55 to 57 re-chec
 The owner's test is `DEV_NOTES.md` "What day it is - Pass 58 (C5.5)". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27
 for Pass 58".
 
-Next up: **C3.8, the ticket review screen, with FB-041, FB-045, FB-047 and FB-048** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
+Pass 59 (`feature/phase-3-ticket-review`, 2026-12-27, C3.8 with FB-002, FB-041, FB-045, FB-047 and FB-048) pushed, awaiting merge; its
+branch starts from Pass 58's (PR #131). **The review window fits its screen and has one short row of buttons.** Its footer was wider than
+the window: up to eight buttons in a 768-pixel box. It is now five icons that say what they do on hover - open, download and email the
+service report, edit, reopen - and Finalize; "Open Location" and "Close" are gone (the header links the location, the corner closes). In
+the queue, a link ends where its text ends. **Two fields:** a location's construction (slab, pier & beam, partial; blank allowed) and a
+material's "Consumable" box, on by default. Two columns added on the first restart, silently; no env. **Verified** in a cloud container on
+seeded data: check and build clean, double boot, 24 API assertions, 25 driving the real client in jsdom, Passes 55 and 57 re-checked.
+**Not run:** a real browser, so nobody has SEEN the window fit; the owner's database. The owner's test is `DEV_NOTES.md` "The ticket review
+screen - Pass 59 (C3.8)". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27 for Pass 59".
+
+Next up: **C5.11, a clean first production start** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
-none changed what Passes 56 to 58 built. Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
-surfaces, disputes, tap to pay) and the wording of the other email templates. Fifteen passes (44 to 58) have not been seen on a screen
+five of the open ones went in with Pass 59 (FB-002 with four of the nineteen). Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
+surfaces, disputes, tap to pay) and the wording of the other email templates. Sixteen passes (44 to 59) have not been seen on a screen
 by a session; the owner's hands-on findings, when there are any, come first.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
@@ -2836,16 +2845,16 @@ pointer and that prompt.
 ## Handoff prompt for the next session
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner pastes it to start the next
-session. Written 2026-12-27, after Pass 58 was pushed as `feature/phase-5-org-timezone`. Its line numbers are from the finished
-Pass 58 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
+session. Written 2026-12-27, after Pass 59 was pushed as `feature/phase-3-ticket-review`. Its line numbers are from the finished
+Pass 59 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 59 — the ticket review screen and two fields (C3.8 with FB-002, FB-047, FB-048, FB-041 and FB-045; number 4 under "The way to
-MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and
-end). If my hands-on test of Passes 44 to 58 found defects they are in OWNER_FEEDBACK.md - fix those first.
+Start Pass 60 — a clean first production start (C5.11; number 5 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in
+order first, then OWNER_FEEDBACK.md (its review process applies at the start and end). If my hands-on test of Passes 44 to 59 found
+defects they are in OWNER_FEEDBACK.md - fix those first.
 
-Branch feature/phase-3-ticket-review from origin/main. Confirm main contains Passes 56 (PR #129), 57 (PR #130) and 58
-(feature/phase-5-org-timezone). If one is still open, branch from the last, say so in the PR and carry on.
+Branch feature/phase-5-production-start from origin/main. Confirm main contains Passes 56 to 59 (PRs #129, #130, #131 and
+feature/phase-3-ticket-review). If one is still open, branch from the last, say so in the PR and carry on.
 
 How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Make the pass's product and design decisions yourself, the way I have decided before (roadmap Part E, OWNER_FEEDBACK.md). Do not send
@@ -2855,16 +2864,13 @@ How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - I control payment methods and Stripe's own customer emails in the Stripe dashboard, and the sender domain at Resend.
 - The CRM's purpose is an intuitive UI: build the feature without crowding a screen.
 - Keep the pass to its row. One pass, one branch, one PR. I merge.
-- My field notes of 2026-12-26 are FB-033 to FB-051; four of them are this pass.
+- My field notes of 2026-12-26 are FB-033 to FB-051; four of them went in with Pass 59; the rest wait for MVP.
 
-What to build: the notes themselves say it, in OWNER_FEEDBACK.md. The review modal fits its content with no sideways scroll and has fewer
-footer buttons (no "Open location"; icons with hover text; Finalize and the money keep their words); on a queue row only the name and the
-location text are links; a location has an optional construction type (slab, pier & beam, partial); a material has a "Consumable" box, on
-by default.
+What to build: the C5.11 row. Production seeds the settings lists and no people, customers or money; it refuses to start without its own
+SESSION_SECRET; what is left to run it for real is written down for me.
 
-Ground truth: client/src/pages/service-ticket-review.tsx (row-review-ticket-*, the review modal), VisitBillingTable and the materials rows
-inside it; the location form in client/src/pages/customer-detail.tsx and POST/PATCH /api/locations; material_products in shared/schema.ts
-and its Settings card. A day is orgToday() / orgDayKey() from shared/org-time.ts since Pass 58, never toISOString().slice(0, 10).
+Ground truth: server/seed.ts (fills any database with no customers), server/auth-bootstrap.ts (the four @heritage.local logins),
+server/user-login-bootstrap.ts printSetupLinks, server/auth.ts setupAuth, server/index.ts (boot order), .env.example.
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
 only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). The kit of Passes 49 to 55 is in Pass 55's
@@ -2923,11 +2929,11 @@ prints nothing at either boot. My own `npm run dev:full` holds port 5000 when it
 
 In a cloud session there is no copy of my database: use db:push and the seed on a local PostgreSQL, and say what that leaves untested.
 
-Verify as every pass: npm run check; double boot (boot 1 prints the new columns, boot 2 only the serving line with every count
-unchanged); an API smoke test of the two fields; the modal rendered at the widths the office uses, or say plainly that no screen was
-seen. Docs to carry: the C3.8 row, a "Shipped in Pass 59" record, Part E (your decisions), the canon's Location and material rules,
-PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md (five entries), CURRENT_FOCUS.md's Pass 59 entry and "The way to MVP".
+Verify as every pass: npm run check; double boot on a copy; an empty database started with NODE_ENV=production from the build, taken through
+its first sign-in, first technician, first customer, visit, ticket and invoice; a development start still gets its demo data. Docs to
+carry: the C5.11 row, a "Shipped in Pass 60" record, Part E, README.md, PROJECT_MAP.md, DEV_NOTES.md, CURRENT_FOCUS.md's Pass 60 entry and
+"The way to MVP".
 
-Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (C5.11, a clean
-first production start, unless something I found comes first), push, open the PR and stop. I merge.
+Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (what I
+found in my hands-on test), push, open the PR and stop. I merge.
 ```

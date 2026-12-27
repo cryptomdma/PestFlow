@@ -1,3 +1,4 @@
+import { CONSTRUCTION_TYPE_OPTIONS, describeConstructionType } from "@shared/construction-type";
 import { orgToday } from "@shared/org-time";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -108,8 +109,7 @@ import {
   ArrowLeft, Mail, Phone, MapPin, Plus, Calendar, FileText, MessageSquare,
   ClipboardList, Building2, User, ChevronDown, ArrowUpRight, StickyNote,
   Flag, History,
-  CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target,
-} from "lucide-react";
+  CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target, Layers } from "lucide-react";
 import type { Account, AuditLog, Customer, Contact, Location, Appointment, Invoice, Service, ServiceRecord, ProductApplication, Communication, CustomerNote, BillingPlan, BillingProfile, BillingProfileTemplate, NoteRevision, Agreement, AgreementCancellationPolicy, AgreementTemplate, AgreementType, ServiceType, Technician, Opportunity, OpportunityCategory, OpportunityDisposition } from "@shared/schema";
 
 interface CustomerDetailCompatResponse {
@@ -961,6 +961,22 @@ function CommunicationActionLink({
   );
 }
 
+/** Pass 59 (FB-041): the structure's construction, blank until somebody records it. */
+function ConstructionTypeField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>Construction</Label>
+      <Select value={value || "NONE"} onValueChange={(next) => onChange(next === "NONE" ? "" : next)}>
+        <SelectTrigger id={id} data-testid={`select-${id}`}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="NONE">Not recorded</SelectItem>
+          {CONSTRUCTION_TYPE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 function AddLocationDialog({
   customerId,
   customerType,
@@ -995,6 +1011,7 @@ function AddLocationDialog({
     isPrimary: false,
     gateCode: "",
     squareFootage: "",
+    constructionType: "",
   });
   // Pass 30 (C4.4; B14): technician preferences for the new location - drafts
   // until it exists, then one PUT each (scope LOCATION).
@@ -1016,6 +1033,7 @@ function AddLocationDialog({
           isPrimary: data.isPrimary,
           gateCode: data.gateCode.trim() || null,
           squareFootage: data.squareFootage.trim() ? parseInt(data.squareFootage, 10) : null,
+          constructionType: data.constructionType || null,
           source: data.source.trim() || null,
           notes: null,
         },
@@ -1167,8 +1185,9 @@ function AddLocationDialog({
         <div className="space-y-1.5"><Label htmlFor="add-location-state">State *</Label><Input id="add-location-state" data-testid="input-add-location-state" autoComplete="address-level1" value={form.state} onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))} /></div>
         <div className="space-y-1.5"><Label htmlFor="add-location-zip">ZIP *</Label><Input id="add-location-zip" data-testid="input-add-location-zip" autoComplete="postal-code" value={form.zip} onChange={(e) => setForm((p) => ({ ...p, zip: e.target.value }))} /></div>
       </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="space-y-1.5"><Label htmlFor="add-location-square-footage">Sq Ft</Label><Input id="add-location-square-footage" type="number" data-testid="input-add-location-square-footage" value={form.squareFootage} onChange={(e) => setForm((p) => ({ ...p, squareFootage: e.target.value }))} /></div>
+        <ConstructionTypeField id="add-location-construction-type" value={form.constructionType} onChange={(constructionType) => setForm((p) => ({ ...p, constructionType }))} />
         <div className="space-y-1.5"><Label htmlFor="add-location-gate-code">Gate Code</Label><Input id="add-location-gate-code" data-testid="input-add-location-gate-code" value={form.gateCode} onChange={(e) => setForm((p) => ({ ...p, gateCode: e.target.value }))} /></div>
       </div>
       <div className="space-y-1.5">
@@ -1269,6 +1288,7 @@ function EditLocationDialog({
     propertyType: location.propertyType || "residential",
     source: location.source || "",
     squareFootage: location.squareFootage ? String(location.squareFootage) : "",
+    constructionType: location.constructionType || "",
     gateCode: location.gateCode || "",
     setAsPrimary: !!location.isPrimary,
   });
@@ -1289,6 +1309,7 @@ function EditLocationDialog({
       propertyType: location.propertyType || "residential",
       source: location.source || "",
       squareFootage: location.squareFootage ? String(location.squareFootage) : "",
+      constructionType: location.constructionType || "",
       gateCode: location.gateCode || "",
       setAsPrimary: !!location.isPrimary,
     });
@@ -1309,6 +1330,7 @@ function EditLocationDialog({
         propertyType: isPrimaryLocation ? data.customerType : data.propertyType,
         source: data.source.trim() || null,
         squareFootage: data.squareFootage.trim() ? parseInt(data.squareFootage, 10) : null,
+        constructionType: data.constructionType || null,
         gateCode: data.gateCode.trim() || null,
       };
 
@@ -1517,8 +1539,9 @@ function EditLocationDialog({
         <div className="space-y-1.5"><Label>State</Label><Input data-testid="input-edit-state" value={form.state} onChange={(e) => setForm((prev) => ({ ...prev, state: e.target.value }))} /></div>
         <div className="space-y-1.5"><Label>ZIP</Label><Input data-testid="input-edit-zip" value={form.zip} onChange={(e) => setForm((prev) => ({ ...prev, zip: e.target.value }))} /></div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <div className="space-y-1.5"><Label>Sq Ft</Label><Input type="number" data-testid="input-edit-square-footage" value={form.squareFootage} onChange={(e) => setForm((prev) => ({ ...prev, squareFootage: e.target.value }))} /></div>
+        <ConstructionTypeField id="edit-location-construction-type" value={form.constructionType} onChange={(constructionType) => setForm((prev) => ({ ...prev, constructionType }))} />
         <div className="space-y-1.5"><Label>Gate Code</Label><Input data-testid="input-edit-gate-code" value={form.gateCode} onChange={(e) => setForm((prev) => ({ ...prev, gateCode: e.target.value }))} /></div>
       </div>
       {/* Pass 30 (C4.4; B14; D8): the location's technician preferences - a live editor, each add and
@@ -4807,6 +4830,7 @@ export default function CustomerDetail() {
                   <span className="flex items-center gap-1" data-testid="text-location-billing"><CreditCard className="h-3 w-3" /> {describeLocationBilling(locationBilling)}{locationBillingTerms ? ` · ${locationBillingTerms}` : ""}{locationBilling?.paymentMethod ? ` · ${describeStoredPaymentMethod(locationBilling.paymentMethod)}` : ""}</span>
                   {activeLocation.source && <span>Source: {activeLocation.source}</span>}
                   {activeLocation.squareFootage && <span className="flex items-center gap-1"><Ruler className="h-3 w-3" /> {activeLocation.squareFootage.toLocaleString()} sq ft</span>}
+                  {activeLocation.constructionType && <span className="flex items-center gap-1" title="Construction type" data-testid="text-location-construction-type"><Layers className="h-3 w-3" /> {describeConstructionType(activeLocation.constructionType)}</span>}
                   {activeLocation.gateCode && <span className="flex items-center gap-1"><KeyRound className="h-3 w-3" /> Gate: {activeLocation.gateCode}</span>}
                 </div>
                 {activeLocationPreferences?.effective.length ? (

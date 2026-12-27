@@ -177,7 +177,7 @@ export function LatestEmailText({ latest, prefix = "" }: { latest: EmailMessageI
   );
 }
 
-export function DocumentSendControl({ target, compact = false }: { target: DocumentSendTarget; compact?: boolean }) {
+export function DocumentSendControl({ target, compact = false, iconOnly = false }: { target: DocumentSendTarget; compact?: boolean; /** Pass 59 (FB-048): the icon alone, its words on hover. */ iconOnly?: boolean }) {
   const { toast } = useToast();
   const canSend = useCanSend();
   const [open, setOpen] = useState(false);
@@ -268,14 +268,15 @@ export function DocumentSendControl({ target, compact = false }: { target: Docum
       <Button
         type="button"
         variant="outline"
-        size="sm"
-        className={compact ? "h-6 gap-1 px-2 text-xs" : "gap-1"}
+        size={iconOnly ? "icon" : "sm"}
+        className={iconOnly ? undefined : compact ? "h-6 gap-1 px-2 text-xs" : "gap-1"}
         onClick={openDialog}
-        title={lazy ? `Email the customer a ${noun}` : `Email the ${noun} PDF to the customer`}
+        title={lazy ? `Email the customer a ${noun}` : `Email the ${noun} PDF to the customer${iconOnly && hasHistory ? " again" : ""}`}
+        aria-label={iconOnly ? `${label}: ${noun}` : undefined}
         data-testid={`button-send-${target.kind}-${testId}`}
       >
-        <Send className="h-3 w-3" />
-        {label}
+        <Send className={iconOnly ? "h-4 w-4" : "h-3 w-3"} />
+        {iconOnly ? null : label}
       </Button>
       {lazy ? null : latest && latest.status === "QUEUED" ? (
         <span className="text-xs text-muted-foreground" data-testid={`text-document-email-state-${testId}`}>Sending...</span>

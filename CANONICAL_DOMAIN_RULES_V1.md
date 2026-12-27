@@ -175,6 +175,7 @@ The canonical customer and service-site record.
 * latitude nullable
 * longitude nullable
 * sqft nullable
+* constructionType nullable (`slab` | `pier_and_beam` | `partial`; Pass 59, FB-041)
 * linearFt nullable
 * source nullable
 
@@ -1309,7 +1310,7 @@ it keys off the recorded line, never off who collected (D4 item 3).
 
 Materials should be modeled as child records, not stuffed into one field.
 
-Material Products are reusable compliance-aware definitions. They should support product identity, EPA number, manufacturer, formulation, active ingredient percentage, restricted-use flag, allowed dilution options, allowed methods, allowed equipment/devices, allowed application areas, defaults, and technician override settings.
+Material Products are reusable compliance-aware definitions. They should support product identity, EPA number, manufacturer, formulation, active ingredient percentage, restricted-use flag, allowed dilution options, allowed methods, allowed equipment/devices, allowed application areas, defaults, and technician override settings. Since Pass 59 (FB-045) a material is consumable unless the office says otherwise; one that is not (live traps, snap traps, tin cats) is equipment expected back.
 
 Product Application rows should be product-driven and capture product, EPA number, dilution, amount/unit, application method, equipment/device, application area, notes, and active ingredient amount.
 

@@ -79,7 +79,7 @@ Mechanical reference only — stack, entry points, directories, environment. For
   Pass 56). Which screens a role may open is `client/src/lib/page-access.ts` (Pass 57): the sidebar, the Operations Home and
   the router read it; `useCan(permission)` in `hooks/use-auth.ts` is a button's check. `org-time.ts` (Pass 58) answers every question
   about a day - today, the day of a timestamp, a range - in the organization's time zone, loaded at boot by `server/org-time-zone.ts`
-  and carried to the client with the login
+  and carried to the client with the login. `construction-type.ts` (Pass 59) - the three values of a location's construction
 - `script/` — build/util scripts
 
 ## Migration convention

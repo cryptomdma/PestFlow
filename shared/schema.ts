@@ -1,4 +1,5 @@
 ﻿import { sql } from "drizzle-orm";
+import { CONSTRUCTION_TYPES } from "./construction-type";
 import { pgTable, text, varchar, integer, boolean, timestamp, decimal, jsonb, date, primaryKey, uniqueIndex, index, foreignKey, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
@@ -66,6 +67,7 @@ export const locations = pgTable("locations", {
   isPrimary: boolean("is_primary").default(false),
   propertyType: text("property_type").default("residential"),
   squareFootage: integer("square_footage"),
+  constructionType: text("construction_type"), // slab | pier_and_beam | partial; null = not recorded (Pass 59, FB-041)
   lotSize: text("lot_size"),
   gateCode: text("gate_code"),
   // Transitional legacy note field. Canonical notes now live in customer_notes at location scope.
@@ -1081,6 +1083,8 @@ export const materialProducts = pgTable("material_products", {
   defaultUnit: text("default_unit"),
   defaultApplicationArea: text("default_application_area"),
   allowTechnicianOverride: boolean("allow_technician_override").notNull().default(false),
+  // Pass 59 (FB-045): used up where it is applied. false = equipment expected back (live traps, snap traps, tin cats).
+  isConsumable: boolean("is_consumable").notNull().default(true),
   isActive: boolean("is_active").notNull().default(true),
   notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -1981,7 +1985,7 @@ export const emailMessageDocuments = pgTable("email_message_documents", {
 export const insertCustomerSchema = createInsertSchema(customers).omit({ orgId: true, id: true, createdAt: true });
 export const insertAccountSchema = createInsertSchema(accounts).omit({ orgId: true, id: true, createdAt: true, updatedAt: true });
 export const insertContactSchema = createInsertSchema(contacts).omit({ orgId: true, id: true });
-export const insertLocationSchema = createInsertSchema(locations).omit({ orgId: true, id: true });
+export const insertLocationSchema = createInsertSchema(locations).omit({ orgId: true, id: true }).extend({ constructionType: z.enum(CONSTRUCTION_TYPES).nullable().optional() });
 export const insertBillingProfileTemplateSchema = createInsertSchema(billingProfileTemplates).omit({ orgId: true, id: true, createdAt: true, updatedAt: true });
 export const insertBillingProfileSchema = createInsertSchema(billingProfiles).omit({ orgId: true, id: true, createdAt: true, updatedAt: true });
 export const insertCustomerNoteSchema = createInsertSchema(customerNotes).omit({ orgId: true, id: true, createdAt: true, updatedAt: true });

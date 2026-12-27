@@ -339,6 +339,7 @@ function MaterialProductForm({ product, onClose, units, areas }: { product?: Mat
     formulationType: product?.formulationType ?? "",
     activeIngredientPercent: product?.activeIngredientPercent ?? "",
     restrictedUse: product?.restrictedUse ?? false,
+    isConsumable: product?.isConsumable ?? true,
     dilutionOptions: stringifyDilutions(product?.dilutionOptions),
     allowedApplicationMethods: (product?.allowedApplicationMethods ?? []).join(", "),
     allowedEquipment: (product?.allowedEquipment ?? []).join(", "),
@@ -438,7 +439,8 @@ function MaterialProductForm({ product, onClose, units, areas }: { product?: Mat
           </Select>
         </div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="flex items-center gap-2 text-sm" title="Used up where it is applied. Untick it for equipment you expect back, such as live traps, snap traps and tin cats."><input type="checkbox" checked={form.isConsumable} onChange={(e) => setForm((p) => ({ ...p, isConsumable: e.target.checked }))} data-testid="checkbox-material-consumable" /> Consumable</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.restrictedUse} onChange={(e) => setForm((p) => ({ ...p, restrictedUse: e.target.checked }))} /> Restricted use</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.allowTechnicianOverride} onChange={(e) => setForm((p) => ({ ...p, allowTechnicianOverride: e.target.checked }))} /> Allow tech overrides</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isActive} onChange={(e) => setForm((p) => ({ ...p, isActive: e.target.checked }))} /> Active</label>
@@ -2949,6 +2951,7 @@ export default function Settings() {
                       <span className="text-sm font-medium">{product.name}</span>
                       <Badge variant={product.isActive ? "secondary" : "outline"}>{product.isActive ? "Active" : "Inactive"}</Badge>
                       {product.restrictedUse ? <Badge variant="outline">Restricted</Badge> : null}
+                      {product.isConsumable ? null : <Badge variant="outline" title="Equipment expected back">Not consumable</Badge>}
                       {product.epaRegNumber ? <Badge variant="outline">EPA {product.epaRegNumber}</Badge> : null}
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
