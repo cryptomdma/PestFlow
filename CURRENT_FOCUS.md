@@ -55,9 +55,9 @@ Pass 51b are merged (PR #123); Pass 52 (emailing the invoices nobody sent, C6.3d
 payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is merged (PR #125); Pass 54 (the invoice
 email's wording editable per organization, C6.3i part 1 - FB-031) is merged (PR #126); Pass 55 (a copy to the office on the
 emails that leave, C6.3i part 2, with the owner's FB-032 - every Send dialog opens minimized) is merged (PR #127); Pass 56
-(passwords and invites, C5.9) is ready, awaiting merge. Since 2026-12-24 the session decides and lists its choices in
-the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C5.10** (what each role
-may do). The roadmap
+(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is pushed on top of it, awaiting merge. Since 2026-12-24 the session decides and lists its choices in
+the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is C5.5** (the
+organization's time zone). The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
 section, the handoff prompt that starts the next session.
 
@@ -68,15 +68,14 @@ business on PestFlow, with every person signed in as themselves.** Customers, ag
 review, invoices, payments and customer email are built. What still stands in the way, in order:
 
 1. ~~C5.9 - people can be invited and set their own password~~ (Pass 56)
-2. **C5.10 - what each role may do.** Today a technician's login can edit any customer, agreement or appointment and read every
-   invoice and balance.
+2. ~~C5.10 - what each role may do~~ (Pass 57)
 3. **C5.5 - the organization's time zone.** "Today" is the UTC day: from 6 PM in Texas (7 PM in summer) a payment or an invoice is
    dated tomorrow.
 4. **C3.8 with four of the owner's field notes** (`OWNER_FEEDBACK.md`): the ticket review screen (FB-002, FB-047, FB-048), which the
    office uses every day and which scrolls sideways today, and two fields worth having before real records are typed in, so nobody
    goes back to fill them (FB-041 construction type, FB-045 consumable).
 5. **C5.11 - a clean first production start.** No demo customers, a required session secret, the hosting checklist.
-6. **The owner's hands-on pass** over Passes 44 to 56, which no session has seen on a screen; what it finds comes first.
+6. **The owner's hands-on pass** over Passes 44 to 57, which no session has seen on a screen; what it finds comes first.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.6 to C4.8, C5.9b, Phases 7 to 9, and the other
 fifteen field notes of 2026-12-26 (roadmap Part C, "Owner's field notes of 2026-12-26"). First after MVP, as this session reads the
@@ -2552,10 +2551,22 @@ counts, 108 API assertions, 31 assertions driving the real client in jsdom, 36 r
 invites - Pass 56 (C5.9)". **Restart `npm run dev:full` after the merge.** Findings F18 to F21 under "Shipped in Pass 56"; new roadmap
 rows C5.9b and C5.11. `OWNER_FEEDBACK.md`: FB022 reviewed, its home address still open.
 
-Next up: **C5.10, what each role may do** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
+Pass 57 (`feature/phase-5-workflow-gates`, 2026-12-27, C5.10) pushed, awaiting merge; its branch starts from Pass 56's (PR #129).
+**A technician's login works its own visits and nothing else.** Until this pass every signed-in role could edit any customer, agreement
+or appointment and read every invoice. **What changed:** four new permissions - Edit customers, Schedule work, Manage agreements, View
+invoices and balances - held by Support, Manager and Admin, not by Technician, and given to or taken from any role in Settings -> Roles.
+The field's own routes accept the visit's lead or support technician only. A role sees only the screens it may open; a technician starts
+on the Tech View and still opens a customer to read it. **No table, no column, no env**; the first restart prints four lines (the
+grants). 33 -> 37 permissions. **Verified** in a cloud container on seeded data: check and build clean, double boot with unchanged counts,
+466 API assertions (every newly gated route as seven logins, a technician's whole day, support's), 124 assertions driving the real client
+in jsdom as four roles with no refused request on any screen, Passes 55 and 56 re-checked (36 and 108). **Not run:** a real browser, the
+owner's database, the older smoke scripts on the owner's PC. The owner's test is `DEV_NOTES.md` "What each role may do - Pass 57
+(C5.10)". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27 for Pass 57".
+
+Next up: **C5.5, the organization's time zone** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
-none changed what Pass 56 built. Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
-surfaces, disputes, tap to pay) and the wording of the other email templates. Thirteen passes (44 to 56) have not been seen on a screen
+none changed what Passes 56 and 57 built. Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
+surfaces, disputes, tap to pay) and the wording of the other email templates. Fourteen passes (44 to 57) have not been seen on a screen
 by a session; the owner's hands-on findings, when there are any, come first.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
@@ -2813,16 +2824,16 @@ pointer and that prompt.
 ## Handoff prompt for the next session
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner pastes it to start the next
-session. Written 2026-12-24, after Pass 56 was pushed as `feature/phase-5-password-and-invites`. Its line numbers are from the finished
-Pass 56 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
+session. Written 2026-12-27, after Pass 57 was pushed as `feature/phase-5-workflow-gates`. Its line numbers are from the finished
+Pass 57 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 57 — what each role may do (C5.10, PLAN_ROADMAP_V2.md Phase 5 table; number 2 under "The way to MVP" in CURRENT_FOCUS.md).
-Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and end). If my hands-on test
-of Passes 44 to 56 found defects they are in OWNER_FEEDBACK.md - fix those first.
+Start Pass 58 — the organization's time zone (C5.5, PLAN_ROADMAP_V2.md Phase 5 table; number 3 under "The way to MVP" in
+CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first, then OWNER_FEEDBACK.md (its review process applies at the start and end). If my
+hands-on test of Passes 44 to 57 found defects they are in OWNER_FEEDBACK.md - fix those first.
 
-Branch feature/phase-5-workflow-gates from origin/main. Confirm main contains the Pass 55 merge (PR #127) and the Pass 56 merge
-(feature/phase-5-password-and-invites). If one is still open, branch from it, say so in the PR and carry on.
+Branch feature/phase-5-org-timezone from origin/main. Confirm main contains the Pass 56 merge (PR #129) and the Pass 57 merge
+(feature/phase-5-workflow-gates). If one is still open, branch from it, say so in the PR and carry on.
 
 How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Make the pass's product and design decisions yourself, the way I have decided before (roadmap Part E, OWNER_FEEDBACK.md). Do not send
@@ -2832,48 +2843,15 @@ How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - I control payment methods and Stripe's own customer emails in the Stripe dashboard, and the sender domain at Resend.
 - The CRM's purpose is an intuitive UI: build the feature without crowding a screen.
 - Keep the pass to its row. One pass, one branch, one PR. I merge.
-- My field notes of 2026-12-26 are FB-033 to FB-051. FB-040 (one permission to ask for a refund, another to approve it) is its own later
-  pass: leave REFUND_PAYMENT as it is, and do not name anything here in a way that blocks splitting it.
+- My field notes of 2026-12-26 are FB-033 to FB-051; four of them are the pass after this one ("The way to MVP", number 4).
 
-What to build: today every signed-in role can do everything that no earlier pass gated, so a technician's login can edit any customer,
-location, agreement, service or appointment and read every invoice, payment and balance. Give the ungated writes a permission each
-group of work can share (a few, not one per route), and decide which money reads a technician's role loses. The office gives any of them
-to any role in Settings -> Roles, so the defaults only have to be sensible.
+What to build: "today" is the UTC day everywhere the server or a screen needs a date without a time, so from 6 PM in Texas (7 PM in
+summer) a payment, an invoice, a due date, the billing run, the nightly job's day, the collections and batch ranges and aging all read
+tomorrow. Give the organization one time zone, use it for every date-only "today", and leave stored timestamps in UTC.
 
-My past answers that bear on it (do not reverse them):
-- A technician may add a service in the field, flagged for review (C4.3b); edit instructions only on what they added; request a cancel or
-  reschedule, which goes to the office (C4.2); start and stop time; post a ticket; collect at the visit; see the visit's price, what is
-  due today and the card's last four (B18, Pass 41). A posted ticket is locked to them (D9).
-- A technician reads only their own day (Pass 38, VIEW_OTHER_TECHNICIAN_WORK). Sold-by is the seller's own unless ASSIGN_SALE_CREDIT.
-- Support runs the office's daily work; money corrections are manager and admin; Settings is Manage Settings.
-- A later-added permission is granted to the seeded built-in roles once, through SEEDED_PROFILE_GRANTS
-  (server/role-profile-bootstrap.ts); a role the office made or edited is never widened behind its back.
-
-Ground truth (Pass 56's tree):
-- shared/permissions.ts: PERMISSIONS (33), ROLE_PERMISSIONS (the seed), can(). server/auth.ts requirePermission. Settings -> Roles lists
-  every permission by itself.
-- server/routes.ts, the writes with no requirePermission (some check inside; read each before gating it):
-POST /api/customers :1052; POST /api/customers/create-with-primary-location :1075; PATCH /api/customers/:id :1177; POST
-  /api/contacts :1212; PATCH /api/contacts/:id :1234; POST /api/contacts/:id/set-primary :1264; POST /api/locations :1285; PATCH
-  /api/locations/:id :1340; PATCH /api/customers/:customerId/locations/:locationId/profile :1352; POST /api/locations/:id/set-primary
-  :1445; POST /api/billing-profiles :1521; PATCH /api/billing-profiles/:id :1536; PUT /api/notes/scoped :1838; PUT
-  /api/locations/:id/technician-preferences :2217; DELETE /api/locations/:id/technician-preferences/:preferenceId :2237; PATCH
-  /api/opportunities/:id :2509; POST /api/opportunities/:id/disposition :2528; POST /api/opportunities/:id/convert :2547; POST
-  /api/services :2565; PATCH /api/services/:id :2577; POST /api/services/:id/cancel :2602; DELETE /api/services/:id :2638; POST
-  /api/agreements :2844; PATCH /api/agreements/:id :2871; POST /api/agreements/:id/cancel :2895; POST
-  /api/agreements/:id/link-initial-appointment :2921; POST /api/appointments :3016; PATCH /api/appointments/:id :3042; POST
-  /api/appointments/:id/crew :3081; DELETE /api/appointments/:id/crew/:technicianId :3114; POST /api/appointments/:id/services :3145;
-  POST /api/appointments/:id/services/:serviceId/remove :3166; PATCH /api/appointments/:id/services/:serviceId :3180; POST
-  /api/appointments/:id/time-in :3199; POST /api/appointments/:id/time-out :3209; POST /api/appointments/:id/disposition :3224; POST
-  /api/appointments/:id/cancel-reschedule :3254; POST /api/service-records/preview-report :3390; POST /api/product-applications :3808;
-  POST /api/communications :5171.
-  108 GETs under /api have no permission either; most are reference data. The money ones are the invoice, payment, credit memo, statement,
-  aging, balance and tax reads, and /api/audit-logs. VIEW_COST_MARGIN_LTV is read by nothing.
-- The Tech View and the ticket read some of the same routes as the office (GET /api/appointments/:id/billing-summary, the location's
-  notes and contacts): a technician must keep what the visit needs.
-- Every button behind a new gate is hidden or disabled with the reason, never left to fail (dev rule 6). The Settings cards already
-  gated on the server that still show working buttons to everyone (Tax Rates, Tax Rules, Organization Branding Save, Company Settings)
-  are on this row too.
+Ground truth: grep for toISOString().slice(0, 10), T00:00:00, getUTC and "UTC day" in server/, shared/ and client/src - each is a place
+that decides a day. The nightly job runs at 08:00 UTC. shared/aging.ts, shared/statements.ts, shared/auto-charge.ts and
+server/storage.ts hold most of them. Aging and statements already say "UTC days since invoiced" in their comments.
 
 Environment: my SECOND dev machine unless I say otherwise - C:\dev\PestFlow-main, Node 26.13.1, PowerShell 5.1
 only (no Bash tool; write .ps1 / .cjs / .mts files with the Write tool and run them). The kit of Passes 49 to 55 is in Pass 55's
@@ -2933,12 +2911,10 @@ prints nothing at either boot. My own `npm run dev:full` holds port 5000 when it
 In a cloud session there is no copy of my database: use db:push and the seed on a local PostgreSQL, and say what that leaves untested.
 
 Verify as every pass: npm run check; double boot (boot 1 prints the grants, boot 2 only the serving line with every count unchanged); an
-API smoke test that walks every gated route as all four roles and a role of the office's own; the Tech View's whole day as a technician
-(open the visit, time in, post, collect, add a service, request a reschedule) and the office's as support, so nothing a role needs was
-taken away; the client's buttons for each role. State plainly what was not seen on a screen. Docs to carry: the C5.10 row, a "Shipped in
-Pass 57" record, Part E (your decisions), canon §16 "Role profile", PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md, CURRENT_FOCUS.md's
-Pass 57 entry and "The way to MVP".
+API smoke test with the clock set to an evening in Texas and to both sides of a daylight-saving change; the screens that print or pick a
+day. State plainly what was not seen on a screen. Docs to carry: the C5.5 row, a "Shipped in Pass 58" record, Part E (your decisions),
+the canon's date rules, PROJECT_MAP.md, DEV_NOTES.md, OWNER_FEEDBACK.md, CURRENT_FOCUS.md's Pass 58 entry and "The way to MVP".
 
-Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (C5.5, the organization's time zone,
-unless something I found comes first), push, open the PR and stop. I merge.
+Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's (C3.8 with FB-041, FB-045,
+FB-047 and FB-048, unless something I found comes first), push, open the PR and stop. I merge.
 ```

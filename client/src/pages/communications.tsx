@@ -1,3 +1,5 @@
+import { useCan } from "@/hooks/use-auth";
+import { PERMISSIONS } from "@shared/permissions";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useSearch } from "wouter";
@@ -144,6 +146,7 @@ function CommunicationForm({
 }
 
 export default function Communications() {
+  const canLog = useCan(PERMISSIONS.EDIT_CUSTOMERS);
   const routeSearch = useSearch();
   const searchParams = new URLSearchParams(routeSearch);
   const initialValues = {
@@ -202,6 +205,7 @@ export default function Communications() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-page-title">Communications</h1>
           <p className="text-muted-foreground text-sm mt-0.5">Track all customer interactions</p>
         </div>
+        {canLog ? (
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
             <Button data-testid="button-new-communication"><Plus className="h-4 w-4 mr-2" /> Log Communication</Button>
@@ -211,6 +215,7 @@ export default function Communications() {
             <CommunicationForm onClose={() => setDialogOpen(false)} initialValues={initialValues} />
           </DialogContent>
         </Dialog>
+        ) : null}
       </div>
 
       <div className="flex items-center gap-3 flex-wrap">
@@ -239,7 +244,7 @@ export default function Communications() {
             <MessageSquare className="h-12 w-12 mx-auto text-muted-foreground/30 mb-4" />
             <h3 className="text-lg font-semibold mb-1">No communications</h3>
             <p className="text-sm text-muted-foreground mb-4">Log your first customer interaction</p>
-            <Button onClick={() => setDialogOpen(true)}><Plus className="h-4 w-4 mr-2" /> Log Communication</Button>
+            {canLog ? <Button onClick={() => setDialogOpen(true)}><Plus className="h-4 w-4 mr-2" /> Log Communication</Button> : null}
           </CardContent>
         </Card>
       ) : (

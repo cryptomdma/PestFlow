@@ -1,3 +1,5 @@
+import { useCan } from "@/hooks/use-auth";
+import { PERMISSIONS } from "@shared/permissions";
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -244,6 +246,7 @@ function CustomerForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: 
 }
 
 export default function Customers() {
+  const canEditCustomers = useCan(PERMISSIONS.EDIT_CUSTOMERS);
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState("all");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -285,6 +288,7 @@ export default function Customers() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-page-title">Customers</h1>
           <p className="text-muted-foreground text-sm mt-0.5">Manage your customer database</p>
         </div>
+        {canEditCustomers ? (
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
             <Button data-testid="button-add-customer">
@@ -299,6 +303,7 @@ export default function Customers() {
             <CustomerForm onSuccess={() => {}} onClose={() => setDialogOpen(false)} />
           </DialogContent>
         </Dialog>
+        ) : null}
       </div>
 
       <div className="flex items-center gap-3 flex-wrap">
@@ -337,9 +342,9 @@ export default function Customers() {
             <Users className="h-12 w-12 mx-auto text-muted-foreground/30 mb-4" />
             <h3 className="text-lg font-semibold mb-1">No customers found</h3>
             <p className="text-sm text-muted-foreground mb-4">
-              {search ? "Try adjusting your search" : "Get started by adding your first customer"}
+              {search ? "Try adjusting your search" : canEditCustomers ? "Get started by adding your first customer" : "No customers yet"}
             </p>
-            {!search && (
+            {!search && canEditCustomers && (
               <Button onClick={() => setDialogOpen(true)} data-testid="button-add-first-customer">
                 <Plus className="h-4 w-4 mr-2" />
                 Add Customer

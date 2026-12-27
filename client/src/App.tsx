@@ -1,4 +1,4 @@
-import { Switch, Route, useLocation } from "wouter";
+import { Redirect, Switch, Route, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -16,6 +16,8 @@ import Customers from "@/pages/customers";
 import CustomerDetail from "@/pages/customer-detail";
 import Schedule from "@/pages/schedule";
 import TechnicianWork from "@/pages/technician-work";
+import NoAccess from "@/pages/no-access";
+import { canOpenPage, opensOnTechView } from "@/lib/page-access";
 import ServiceTicketReview from "@/pages/service-ticket-review";
 import Services from "@/pages/services";
 import Opportunities from "@/pages/opportunities";
@@ -30,9 +32,13 @@ import { PAY_LINK_PAGE_PREFIX } from "@shared/pay-link";
 import { SET_PASSWORD_PAGE_PREFIX } from "@shared/user-login";
 
 function Router() {
+  const { user } = useAuth();
+  const [location] = useLocation();
+  // Pass 57 (C5.10): a bookmark or a link to a screen this role may not open says so instead of showing an empty one.
+  if (!canOpenPage(user?.role, location)) return <NoAccess />;
   return (
     <Switch>
-      <Route path="/" component={Dashboard} />
+      <Route path="/">{opensOnTechView(user?.role) ? <Redirect to="/tech" replace /> : <Dashboard />}</Route>
       <Route path="/mobile-dashboard" component={MobileDashboard} />
       <Route path="/customers" component={Customers} />
       <Route path="/customers/:id" component={CustomerDetail} />

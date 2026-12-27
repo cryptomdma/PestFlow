@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, getQueryFn } from "@/lib/queryClient";
 import type { User } from "@shared/schema";
-import { setPermissionMatrix, type PermissionMatrixEntry } from "@shared/permissions";
+import { can, setPermissionMatrix, type Permission, type PermissionMatrixEntry } from "@shared/permissions";
 
 const AUTH_QUERY_KEY = ["/api/auth/me"];
 
@@ -64,4 +64,10 @@ export function useAuth() {
     loginError: loginMutation.error as Error | null,
     logout: logoutMutation.mutateAsync,
   };
+}
+
+/** Whether the signed-in user's role holds a permission. */
+export function useCan(permission: Permission): boolean {
+  const { user } = useAuth();
+  return can(user?.role ?? "", permission);
 }

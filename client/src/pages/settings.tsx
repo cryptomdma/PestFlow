@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/hooks/use-auth";
+import { useAuth, useCan } from "@/hooks/use-auth";
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { dollarsToCents, centsToDollars, centsToDollarString, formatCents } from "@shared/money";
 import { describeBillingPlanBehavior } from "@shared/billing-plan";
@@ -122,6 +122,7 @@ function formatCancellationFee(policy: AgreementCancellationPolicy) {
 }
 
 function OrganizationBrandingCard() {
+  const canManageSettings = useCan(PERMISSIONS.MANAGE_SETTINGS);
   const { toast } = useToast();
   const { data: org } = useQuery<Organization>({ queryKey: ["/api/organization"] });
   const [form, setForm] = useState({
@@ -186,7 +187,7 @@ function OrganizationBrandingCard() {
             <div className="space-y-1.5"><Label>Remit To Address</Label><Textarea value={form.remitToAddress} onChange={(e) => setForm((p) => ({ ...p, remitToAddress: e.target.value }))} className="resize-none" /></div>
             <div className="space-y-1.5"><Label>Remit To Phone</Label><Input value={form.remitToPhone} onChange={(e) => setForm((p) => ({ ...p, remitToPhone: e.target.value }))} /></div>
           </div>
-          <div className="flex justify-end"><Button type="submit" disabled={mutation.isPending}>{mutation.isPending ? "Saving..." : "Save Branding"}</Button></div>
+          <div className="flex justify-end"><Button type="submit" disabled={mutation.isPending || !canManageSettings} title={canManageSettings ? undefined : `Changing the branding needs ${describePermissionHolders(PERMISSIONS.MANAGE_SETTINGS)} (Manage Settings)`}>{mutation.isPending ? "Saving..." : "Save Branding"}</Button></div>
         </form>
       </CardContent>
     </Card>
@@ -2670,7 +2671,7 @@ export default function Settings() {
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><Percent className="h-4 w-4" /> Tax Rates</CardTitle>
           <Dialog open={taxRateDialogOpen} onOpenChange={(open) => { setTaxRateDialogOpen(open); if (!open) setEditingTaxRate(null); }}>
-            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRate(null)}><Plus className="h-3 w-3 mr-1" /> Add Rate</Button></DialogTrigger>
+            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRate(null)} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}><Plus className="h-3 w-3 mr-1" /> Add Rate</Button></DialogTrigger>
             <DialogContent>
               <DialogHeader><DialogTitle>{editingTaxRate ? "Edit Tax Rate" : "New Tax Rate"}</DialogTitle></DialogHeader>
               <TaxRateForm rate={editingTaxRate} onClose={() => { setTaxRateDialogOpen(false); setEditingTaxRate(null); }} />
@@ -2700,7 +2701,7 @@ export default function Settings() {
                       {rate.jurisdiction ? `${rate.jurisdiction} • ` : ""}Effective {rate.effectiveFrom}{rate.effectiveTo ? ` – ${rate.effectiveTo}` : ""}
                     </p>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRate(rate); setTaxRateDialogOpen(true); }}>Edit</Button>
+                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRate(rate); setTaxRateDialogOpen(true); }} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}>Edit</Button>
                 </div>
               ))}
             </div>
@@ -2712,7 +2713,7 @@ export default function Settings() {
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><Scale className="h-4 w-4" /> Tax Rules</CardTitle>
           <Dialog open={taxRuleDialogOpen} onOpenChange={(open) => { setTaxRuleDialogOpen(open); if (!open) setEditingTaxRule(null); }}>
-            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRule(null)}><Plus className="h-3 w-3 mr-1" /> Add Rule</Button></DialogTrigger>
+            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRule(null)} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}><Plus className="h-3 w-3 mr-1" /> Add Rule</Button></DialogTrigger>
             <DialogContent>
               <DialogHeader><DialogTitle>{editingTaxRule ? "Edit Tax Rule" : "New Tax Rule"}</DialogTitle></DialogHeader>
               <TaxRuleForm rule={editingTaxRule} onClose={() => { setTaxRuleDialogOpen(false); setEditingTaxRule(null); }} />
@@ -2741,7 +2742,7 @@ export default function Settings() {
                       <Badge variant={rule.isActive ? "secondary" : "outline"}>{rule.isActive ? "Active" : "Inactive"}</Badge>
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRule(rule); setTaxRuleDialogOpen(true); }}>Edit</Button>
+                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRule(rule); setTaxRuleDialogOpen(true); }} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}>Edit</Button>
                 </div>
               ))}
             </div>
@@ -3660,23 +3661,6 @@ export default function Settings() {
         </CardHeader>
         <CardContent>
           <RecentSettingsChanges />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Company Settings</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5"><Label>Company Name</Label><Input placeholder="Your Pest Control Co." data-testid="input-company-name-settings" /></div>
-            <div className="space-y-1.5"><Label>License Number</Label><Input placeholder="PCO-XXXXX" /></div>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5"><Label>Phone</Label><Input placeholder="(555) 123-4567" /></div>
-            <div className="space-y-1.5"><Label>Email</Label><Input placeholder="office@pestcontrol.com" /></div>
-          </div>
-          <p className="text-xs text-muted-foreground">Company settings will be used in reports and invoices. (Save functionality coming soon)</p>
         </CardContent>
       </Card>
     </div>

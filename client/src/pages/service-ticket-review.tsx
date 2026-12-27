@@ -98,11 +98,11 @@ function VisitCollectionsBlock({ appointmentId, locationId }: { appointmentId: s
 
   const { data: visitPayments, isLoading, isError } = useQuery<Payment[]>({
     queryKey: ["/api/payments/by-appointment", appointmentId ?? ""],
-    enabled: !!appointmentId,
+    enabled: !!appointmentId && can(role, PERMISSIONS.VIEW_BILLING),
   });
   const { data: ledger } = useQuery<LocationLedgerSummary>({
     queryKey: ["/api/locations", locationId ?? "", "ledger-summary"],
-    enabled: !!locationId,
+    enabled: !!locationId && can(role, PERMISSIONS.VIEW_BILLING),
   });
 
   const unappliedById = useMemo(() => new Map((ledger?.sources ?? []).map((source) => [source.id, source.unappliedCents])), [ledger]);
@@ -420,6 +420,7 @@ export default function ServiceTicketReview() {
   // finalized ticket - any of the three signals, the lockdown's own read -
   // it is disabled with "reopen first", never hidden (dev rule 6).
   const canEditTicket = can(user?.role ?? "", PERMISSIONS.EDIT_TICKET);
+  const canViewBilling = can(user?.role ?? "", PERMISSIONS.VIEW_BILLING);
   const selectedTicketFinalized = selectedRecord ? isTicketFinalized(selectedRecord) : false;
   // D6's figures for the visit under review - the same read the ticket, the
   // appointment details and the collect dialog show, so the reviewer
@@ -735,7 +736,7 @@ export default function ServiceTicketReview() {
                     {/* Pass 29 (C4.3b): the ticket of a service added from the field is the office's review moment. */}
                     {selectedService ? <FieldAddedBadge service={selectedService} className="w-fit text-[10px]" /> : null}
                     {selectedService ? <MarkFieldReviewedButton service={selectedService} className="h-7 px-2 text-xs" /> : null}
-                    <VisitInvoiceBlock appointmentId={selectedAppointment?.id ?? null} serviceRecordId={selectedRecord.id} onOpenInvoice={setOpenInvoiceId} />
+                    {canViewBilling ? <VisitInvoiceBlock appointmentId={selectedAppointment?.id ?? null} serviceRecordId={selectedRecord.id} onOpenInvoice={setOpenInvoiceId} /> : null}
                   </div>
                 </div>
               </div>
@@ -763,7 +764,7 @@ export default function ServiceTicketReview() {
                   <p className="mt-1 text-sm text-muted-foreground">Not on an appointment - there is no visit to price.</p>
                 )}
               </div>
-              <VisitCollectionsBlock appointmentId={selectedAppointment?.id ?? null} locationId={selectedLocation?.id ?? null} />
+              {canViewBilling ? <VisitCollectionsBlock appointmentId={selectedAppointment?.id ?? null} locationId={selectedLocation?.id ?? null} /> : null}
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="rounded-md border p-3">
                   <p className="text-xs uppercase tracking-wide text-muted-foreground">Technician</p>

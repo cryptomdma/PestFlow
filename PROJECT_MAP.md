@@ -76,7 +76,8 @@ Mechanical reference only — stack, entry points, directories, environment. For
   since Pass 55 the office copy - its kinds, setting keys and defaults, the address validation, and the two functions
   that decide which tick a message falls under and who is copied (`officeCopyKindOf`, `resolveOfficeCopy`); `user-login.ts` -
   invites, password resets and the password rules: the page's paths, how long a link lives, the limits, the Users card's login badge,
-  Pass 56)
+  Pass 56). Which screens a role may open is `client/src/lib/page-access.ts` (Pass 57): the sidebar, the Operations Home and
+  the router read it; `useCan(permission)` in `hooks/use-auth.ts` is a button's check
 - `script/` — build/util scripts
 
 ## Migration convention

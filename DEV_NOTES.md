@@ -553,6 +553,22 @@ password (`APP_BASE_URL` must be set). Then change that user's email from `admin
 
 `SELECT email, status, password_set_at FROM users` shows where each login stands (no date = no login yet).
 
+### What each role may do - Pass 57 (C5.10)
+
+**Restart `npm run dev:full` after the merge.** The first restart prints four lines - `[role-profile-bootstrap] Pass 57: ... granted to
+...` - and nothing after that. No new env, no new table.
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- Sign in as `tech@heritage.local`: you land on the Tech View. The menu has Customers, Tech View, Service History, Communications and
+  Settings. Open a customer: no Edit, Add or Invoices tab, no balances; a phone number dials.
+- Work a visit as the technician: time in, add a service, post, collect, ask to reschedule. All as before.
+- Sign in as `support@heritage.local`: everything as before.
+- **Settings -> Roles**: four new boxes - Edit customers, Schedule work, Manage agreements, View invoices and balances. Tick one for
+  Technician, sign in again as the technician, and that work is there. Tick Manage agreements for technicians who sell.
+
+`SELECT p.key, x.permission FROM role_profile_permissions x JOIN role_profiles p ON p.id = x.profile_id WHERE x.permission IN
+('edit_customers','schedule_work','manage_agreements','view_billing') ORDER BY 1, 2` shows who holds what.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

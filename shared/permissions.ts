@@ -89,7 +89,7 @@ export const PERMISSIONS = {
   // with a technician the customer EXCLUDED (technician_preferences). Manager+,
   // the ISSUE_INVOICE_PREFINALIZATION pattern: a manager's override, with a
   // typed reason, recorded as placement_exclusion_overridden. Setting the
-  // preferences themselves is customer data, open to every role.
+  // preferences themselves is customer data (EDIT_CUSTOMERS since Pass 57).
   OVERRIDE_TECHNICIAN_EXCLUSION: "override_technician_exclusion",
   // PLAN_ROADMAP_V2.md C5.1b (Pass 33; D7, B21, Part E answer 8): revert a
   // History row - put the fields an earlier change moved back to what they
@@ -154,6 +154,26 @@ export const PERMISSIONS = {
   // at the door); the office removes it from a profile in Settings -> Roles.
   // The customer screen's billing chip and Cards on file list stay open (B18).
   VIEW_CARD_ON_FILE: "view_card_on_file",
+  // Pass 57 (C5.10): the office's everyday work, open to every signed-in role
+  // until this pass. Four permissions, one per kind of work, held by support,
+  // manager and admin by default and not by the technician, whose own visit
+  // needs none of them: the field routes accept the visit's own technician
+  // (server/routes.ts requireOwnVisit).
+  // Customers, locations, contacts, billing profiles, notes, technician
+  // preferences and logged communications.
+  EDIT_CUSTOMERS: "edit_customers",
+  // The board, the service queue, a visit's crew and services, cancels and
+  // reschedules, and working an opportunity (ASSIGN_OPPORTUNITY still
+  // decides who may hand one to somebody).
+  SCHEDULE_WORK: "schedule_work",
+  // Create, change and cancel an agreement (its price, sale credit and
+  // cancellation fee keep their own permissions).
+  MANAGE_AGREEMENTS: "manage_agreements",
+  // READ the money: invoices, payments, credits, statements, balances, aging
+  // and their History. A visit's own price and what is due today stay with
+  // the visit (GET /api/appointments/:id/billing-summary), and the card's
+  // last four with VIEW_CARD_ON_FILE.
+  VIEW_BILLING: "view_billing",
   MANAGE_SETTINGS: "manage_settings",
 } as const;
 
@@ -202,6 +222,10 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   manage_payment_methods: "Manage cards on file",
   charge_card: "Charge card on file",
   view_card_on_file: "View card on file",
+  edit_customers: "Edit customers",
+  schedule_work: "Schedule work",
+  manage_agreements: "Manage agreements",
+  view_billing: "View invoices and balances",
   manage_settings: "Manage Settings",
 };
 
@@ -231,13 +255,17 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   void_payment: "Void a recorded payment.",
   refund_payment: "Refund a payment - a card charge is returned through the payment provider, a cash or check refund is recorded.",
   waive_cancellation_fee: "Waive the fee an agreement's cancellation policy charges.",
-  view_cost_margin_ltv: "Read cost, margin and lifetime value figures (not checked by any route or screen yet - the money reads are listed under PLAN_ROADMAP_V2.md C5.10).",
+  view_cost_margin_ltv: "Read cost, margin and lifetime value figures (not checked by any route or screen yet).",
   view_production_value: "Read the production value ledger.",
   edit_any_service_instructions: "Change a service's instructions whoever added it; without it, only on a service you added in the field.",
   view_other_technician_work: "Open any technician's day on the Tech View; without it, only your own.",
   manage_payment_methods: "Add a card on file for an account, make one the default or remove one (the last four is visible to everyone).",
   charge_card: "Charge an invoice to a card on file from the invoice, or key a card in for one payment from the location's Invoices tab (the charge counts as paid at once).",
   view_card_on_file: "Open the card behind the card icon on a ticket, the dispatch sheet and the technician's appointment details - last four, expiry, nickname.",
+  edit_customers: "Add and change customers, locations, contacts, billing profiles, notes and preferred technicians, and log communications.",
+  schedule_work: "Use the dispatch board: place, move, crew and cancel visits, add and change services, and work opportunities. A technician works their own visit without it.",
+  manage_agreements: "Create, change and cancel agreements.",
+  view_billing: "See invoices, payments, credits, statements, balances and aging. A technician sees their visit's price and what is due today without it.",
   manage_settings: "Every Settings card - reference lists, templates, zones, rules, role profiles, users and technicians, the payment provider.",
 };
 
@@ -343,6 +371,10 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.MANAGE_PAYMENT_METHODS,
     PERMISSIONS.CHARGE_CARD,
     PERMISSIONS.VIEW_CARD_ON_FILE,
+    PERMISSIONS.EDIT_CUSTOMERS,
+    PERMISSIONS.SCHEDULE_WORK,
+    PERMISSIONS.MANAGE_AGREEMENTS,
+    PERMISSIONS.VIEW_BILLING,
   ]),
   manager: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -377,6 +409,10 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.MANAGE_PAYMENT_METHODS,
     PERMISSIONS.CHARGE_CARD,
     PERMISSIONS.VIEW_CARD_ON_FILE,
+    PERMISSIONS.EDIT_CUSTOMERS,
+    PERMISSIONS.SCHEDULE_WORK,
+    PERMISSIONS.MANAGE_AGREEMENTS,
+    PERMISSIONS.VIEW_BILLING,
   ]),
   admin: new Set<Permission>(Object.values(PERMISSIONS)),
 };
@@ -403,14 +439,14 @@ export const BUILT_IN_ROLE_PROFILES: ReadonlyArray<PermissionMatrixEntry & { key
   {
     key: "technician",
     name: "Technician",
-    description: "Field work: posts tickets, prices one-time services, adds surcharges and records payments at the visit.",
+    description: "Field work on their own visits: posts tickets, prices one-time services, adds surcharges and records payments at the visit.",
     sortOrder: 10,
     permissions: sortPermissions(ROLE_PERMISSIONS.technician),
   },
   {
     key: "support",
     name: "Support",
-    description: "Office review: finalizes, edits and reopens tickets, drafts and sends invoices, applies and confirms payments, assigns opportunities.",
+    description: "The office's daily work: customers, scheduling and agreements; finalizes, edits and reopens tickets, drafts and sends invoices, applies and confirms payments, assigns opportunities.",
     sortOrder: 20,
     permissions: sortPermissions(ROLE_PERMISSIONS.support),
   },

@@ -614,6 +614,13 @@ export const REVERTABLE_AUDIT_ACTIONS = ["update", "status_changed", "reverted"]
 
 export const FINANCIAL_AUDIT_ENTITY_TYPES = ["invoice", "invoice_line_item", "payment", "credit_memo", "service_record"] as const satisfies readonly AuditEntityType[];
 
+// Pass 57 (C5.10): the History rows only a role with VIEW_BILLING reads - money, not work. A ticket's rows stay with the work.
+export const BILLING_AUDIT_ENTITY_TYPES = ["invoice", "invoice_line_item", "payment", "credit_memo"] as const satisfies readonly AuditEntityType[];
+
+export function isBillingAuditEntityType(entityType: string): boolean {
+  return (BILLING_AUDIT_ENTITY_TYPES as readonly string[]).includes(entityType);
+}
+
 export const HISTORY_REVERT_CODES = {
   ROW_NOT_FOUND: "HISTORY_ROW_NOT_FOUND",
   CREATED_NOT_REVERTABLE: "HISTORY_CREATED_NOT_REVERTABLE",

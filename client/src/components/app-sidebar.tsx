@@ -30,6 +30,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ChangePasswordButton } from "@/components/change-password-dialog";
 import { useAuth } from "@/hooks/use-auth";
+import { canOpenPage, opensOnTechView } from "@/lib/page-access";
 import { useDeclinedChargeAlertCount, useReturnedPaymentAlerts } from "@/lib/returned-payments";
 
 const mainNav = [
@@ -67,6 +68,9 @@ export function AppSidebar() {
     declinedCount ? `${declinedCount} declined automatic ${declinedCount === 1 ? "charge" : "charges"}` : null,
   ].filter(Boolean).join(" and ");
 
+  // Pass 57 (C5.10): only the screens this role may open; the Dashboard is the office's.
+  const visible = (item: { url: string }) => (item.url === "/" ? !opensOnTechView(user?.role) : canOpenPage(user?.role, item.url));
+
   const isActive = (url: string) => {
     if (url === "/") return location === "/";
     return location.startsWith(url);
@@ -92,7 +96,7 @@ export function AppSidebar() {
           <SidebarGroupLabel>Main</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {mainNav.map((item) => (
+              {mainNav.filter(visible).map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)}>
                     <Link href={item.url} data-testid={`link-nav-${item.title.toLowerCase()}`}>
@@ -112,7 +116,7 @@ export function AppSidebar() {
           <SidebarGroupLabel>Operations</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {operationsNav.map((item) => (
+              {operationsNav.filter(visible).map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)}>
                     <Link href={item.url} data-testid={`link-nav-${item.title.toLowerCase()}`}>

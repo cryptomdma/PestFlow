@@ -45,7 +45,7 @@ import { registerPublicPayRoutes } from "./public-pay-routes";
 import { registerPublicLoginRoutes } from "./public-login-routes";
 import { TECHNICIAN_STATUSES, USER_ERROR_CODES } from "@shared/technicians";
 import { USER_STATUSES } from "@shared/users";
-import { HISTORY_REVERT_CODES, type RevertableAuditEntityType } from "@shared/audit";
+import { HISTORY_REVERT_CODES, isBillingAuditEntityType, type RevertableAuditEntityType } from "@shared/audit";
 import {
   MAX_EXCLUSION_OVERRIDE_REASON_LENGTH,
   MAX_TECHNICIAN_PREFERENCE_NOTE_LENGTH,
@@ -121,6 +121,25 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
+  // Pass 57 (C5.10): the field's own routes (time in / out, the cancel or reschedule request, adding a service, its
+  // type). Schedule work opens every visit; a role that may open another technician's day may work it; anybody else
+  // works the visits they lead or support. 403 VISIT_NOT_YOURS.
+  const refuseVisitWork = (res: any) =>
+    res.status(403).json({
+      code: "VISIT_NOT_YOURS",
+      message: `You can only do this on your own visits - ${describePermissionHolders(PERMISSIONS.SCHEDULE_WORK)} can do it for you (Schedule work)`,
+    });
+  const requireOwnVisit: RequestHandler<any> = async (req, res, next) => {
+    try {
+      const role = req.user?.role ?? "";
+      if (can(role, PERMISSIONS.SCHEDULE_WORK) || can(role, PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK)) return next();
+      if (req.user && (await req.storage.isTechnicianOnVisit(req.params.id, req.user.id))) return next();
+      return refuseVisitWork(res);
+    } catch (error) {
+      next(error);
+    }
+  };
+
   // Pass 39 (C5.8): the two legacy billing pointers are gone from the schema
   // (and the columns from the DB), so no customer or location body can name
   // one - a `billingProfileId` / `defaultBillingProfileId` in a body is
@@ -1004,7 +1023,7 @@ export async function registerRoutes(
 
   // Transitional dev-only diagnostics for Phase 1 account/location hardening.
   // TODO(Phase2): gate behind auth/admin controls once user model exists.
-  app.get("/api/dev/account-invariants", async (req, res) => {
+  app.get("/api/dev/account-invariants", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {
     const data = await req.storage.getAccountInvariantSummary();
     res.json(data);
   });
@@ -1034,22 +1053,15 @@ export async function registerRoutes(
   // Pass 14 (PLAN_ROADMAP_V2.md C2.4, B20): the customer's aging - per
   // location plus the rollup, Current (0-30) / 31-60 / 61-90 / Over 90 UTC
   // days since invoiced, derived from the ledger's stored rollups at read
-  // time (shared/aging.ts), nothing stored. Open read like every other read
-  // in this file, and specifically like /api/location-balances/:customerId
-  // and /api/locations/:id/ledger-summary, which already hand any
-  // authenticated role the same open and on-account figures this rearranges:
-  // a gate here would 403 the header card while the location switcher one
-  // inch below still says "Open $X". Who may read money at all is a
-  // per-route decision the owner has not made: Pass 39 listed the money
-  // reads under PLAN_ROADMAP_V2.md C5.10 (VIEW_COST_MARGIN_LTV is read by
-  // nothing). 404 outside the org.
-  app.get("/api/customers/:id/aging", async (req, res) => {
+  // time (shared/aging.ts), nothing stored. VIEW_BILLING since Pass 57 (C5.10), like
+  // every money read in this file. 404 outside the org.
+  app.get("/api/customers/:id/aging", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getCustomerAging(req.params.id);
     if (!data) return res.status(404).json({ message: "Customer not found" });
     res.json(data);
   });
 
-  app.post("/api/customers", async (req, res) => {
+  app.post("/api/customers", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = insertCustomerSchema.parse(req.body);
       const customerNotesBody = validated.notes?.trim() || "";
@@ -1072,7 +1084,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/customers/create-with-primary-location", async (req, res) => {
+  app.post("/api/customers/create-with-primary-location", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = createCustomerWithLocationSchema.parse(req.body);
       const customerNotesBody = validated.customer.notes?.trim() || "";
@@ -1174,7 +1186,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/customers/:id", async (req, res) => {
+  app.patch("/api/customers/:id", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = insertCustomerSchema.partial().parse(req.body);
       const customerNotesBody = validated.notes !== undefined ? (validated.notes?.trim() || "") : undefined;
@@ -1209,7 +1221,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/contacts", async (req, res) => {
+  app.post("/api/contacts", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = insertContactSchema.parse(req.body);
       const phoneType = validated.phoneType?.trim().toLowerCase();
@@ -1231,7 +1243,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/contacts/:id", async (req, res) => {
+  app.patch("/api/contacts/:id", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = updateContactSchema.parse(req.body);
       const phoneType = validated.phoneType?.trim().toLowerCase();
@@ -1261,7 +1273,7 @@ export async function registerRoutes(
   // above, which demotes the siblings the same way). The route stays for API
   // callers - one call, the same audit rows - and promotes only, so the primary
   // rule above cannot be broken through it.
-  app.post("/api/contacts/:id/set-primary", async (req, res) => {
+  app.post("/api/contacts/:id/set-primary", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const data = await req.storage.setPrimaryContact(req.params.id, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Contact not found" });
@@ -1282,7 +1294,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/locations", async (req, res) => {
+  app.post("/api/locations", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = createLocationWithContactSchema.safeParse(req.body);
       const locationPayload = validated.success ? validated.data.location : createLocationSchema.parse(req.body);
@@ -1337,7 +1349,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/locations/:id", async (req, res) => {
+  app.patch("/api/locations/:id", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = insertLocationSchema.partial().parse(req.body);
       const data = await req.storage.updateLocation(req.params.id, validated, getAuditActor(req));
@@ -1349,7 +1361,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/customers/:customerId/locations/:locationId/profile", async (req, res) => {
+  app.patch("/api/customers/:customerId/locations/:locationId/profile", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = updateLocationProfileSchema.parse(req.body);
       const existingLocation = await req.storage.getLocation(req.params.locationId);
@@ -1442,7 +1454,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/locations/:id/set-primary", async (req, res) => {
+  app.post("/api/locations/:id/set-primary", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const loc = await req.storage.getLocation(req.params.id);
       if (!loc) return res.status(404).json({ message: "Location not found" });
@@ -1518,7 +1530,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/billing-profiles", async (req, res) => {
+  app.post("/api/billing-profiles", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = billingProfileWriteSchema.parse(req.body);
       const data = await req.storage.createBillingProfile(validated, getAuditActor(req));
@@ -1533,7 +1545,7 @@ export async function registerRoutes(
   // Retiring an override is PATCH { status: "inactive" } - never a DELETE:
   // invoices carry the profile's id in their snapshot, and the resolver
   // already filters on active.
-  app.patch("/api/billing-profiles/:id", async (req, res) => {
+  app.patch("/api/billing-profiles/:id", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = updateBillingProfileSchema.parse(req.body);
       const data = await req.storage.updateBillingProfile(req.params.id, validated, getAuditActor(req));
@@ -1835,7 +1847,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.put("/api/notes/scoped", async (req, res) => {
+  app.put("/api/notes/scoped", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = saveScopedNoteSchema.parse(req.body);
       const data = await req.storage.saveScopedNote({
@@ -1862,10 +1874,8 @@ export async function registerRoutes(
   // the account). Revert lives under /api/history below, not here: it never
   // writes this table directly.
   //
-  // Not permission-gated, matching every other read route in this file (only
-  // mutations carry requirePermission). Who may read financial history is a
-  // domain decision the decision record hasn't made - see the follow-ups in
-  // the Pass 2 summary.
+  // Open to every role, but the money's rows (invoice, line, payment, credit
+  // memo) come only to a role with VIEW_BILLING (Pass 57, C5.10).
   app.get("/api/audit-logs", async (req, res) => {
     try {
       const query = auditLogQuerySchema.parse(req.query);
@@ -1874,7 +1884,8 @@ export async function registerRoutes(
         : query.customerId
           ? await req.storage.getAuditLogsForCustomer(query.customerId, query.limit)
           : await req.storage.getAuditLogsForEntity(query.entityType!, query.entityId ?? null, query.limit);
-      res.json(data);
+      // Pass 57 (C5.10): the work's history is open, the money's needs VIEW_BILLING.
+      res.json(can(req.user!.role, PERMISSIONS.VIEW_BILLING) ? data : data.filter((row) => !isBillingAuditEntityType(row.entityType)));
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       res.status(400).json({ message: e.message });
@@ -1958,12 +1969,12 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.get("/api/invoices/by-location/:locationId", async (req, res) => {
+  app.get("/api/invoices/by-location/:locationId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getInvoicesByLocation(req.params.locationId);
     res.json(data);
   });
 
-  app.get("/api/location-balances/:customerId", async (req, res) => {
+  app.get("/api/location-balances/:customerId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getLocationBalancesByCustomer(req.params.customerId);
     res.json(data);
   });
@@ -2214,7 +2225,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.put("/api/locations/:id/technician-preferences", async (req, res) => {
+  app.put("/api/locations/:id/technician-preferences", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = technicianPreferenceSetSchema.parse(req.body);
       const data = await req.storage.setTechnicianPreference({
@@ -2234,7 +2245,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete("/api/locations/:id/technician-preferences/:preferenceId", async (req, res) => {
+  app.delete("/api/locations/:id/technician-preferences/:preferenceId", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const data = await req.storage.clearTechnicianPreference({
         locationId: req.params.id,
@@ -2506,7 +2517,7 @@ export async function registerRoutes(
   // ASSIGN_OPPORTUNITY (support+); an unchanged one sent back by a form is
   // not an assignment - the Pass 12 sold-by rule. Storage validates the user
   // and the category and writes the audit row when something actually moves.
-  app.patch("/api/opportunities/:id", async (req, res) => {
+  app.patch("/api/opportunities/:id", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const validated = opportunityUpdateSchema.parse(req.body);
       if (validated.assignedUserId !== undefined) {
@@ -2525,7 +2536,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/opportunities/:id/disposition", async (req, res) => {
+  app.post("/api/opportunities/:id/disposition", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const validated = applyOpportunityDispositionSchema.parse(req.body);
       const data = await req.storage.applyOpportunityDisposition({
@@ -2544,7 +2555,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/opportunities/:id/convert", async (req, res) => {
+  app.post("/api/opportunities/:id/convert", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const data = await req.storage.convertOpportunityToService(req.params.id, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Opportunity not found" });
@@ -2560,9 +2571,9 @@ export async function registerRoutes(
   // and, on a callback, the service it answers; storage refuses with a code
   // (400 the link, 403 WORK_KIND_FORBIDDEN, 409 SERVICE_KIND_LOCKED). The
   // session's role is the gate's input and the actor signs the audit row;
-  // the rest of the PATCH stays ungated as before (listed under
-  // PLAN_ROADMAP_V2.md C5.10 - a gate per route is the owner's call).
-  app.post("/api/services", async (req, res) => {
+  // the rest of the PATCH is SCHEDULE_WORK since Pass 57 (C5.10), except a
+  // technician's instructions on their own visit.
+  app.post("/api/services", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const validated = serviceSchema.parse(req.body);
       const data = await req.storage.createService(validated, { actorRole: req.user!.role as UserRole, actor: getAuditActor(req) });
@@ -2577,6 +2588,13 @@ export async function registerRoutes(
   app.patch("/api/services/:id", async (req, res) => {
     try {
       const validated = updateServiceSchema.parse(req.body);
+      // Pass 57 (C5.10): the Tech View saves a service's instructions here - all a role without Schedule work may
+      // change, on its own visit (whose service it added is storage's rule, SERVICE_INSTRUCTIONS_LOCKED).
+      if (!can(req.user!.role, PERMISSIONS.SCHEDULE_WORK)) {
+        const onlyInstructions = Object.keys(validated).every((key) => key === "notes");
+        const ownVisit = onlyInstructions && (can(req.user!.role, PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK) || await req.storage.isServiceOnTechnicianVisit(req.params.id, req.user!.id));
+        if (!ownVisit) return refuseVisitWork(res);
+      }
       const data = await req.storage.updateService(req.params.id, validated, { actorRole: req.user!.role as UserRole, actor: getAuditActor(req) });
       if (!data) return res.status(404).json({ message: "Service not found" });
       res.json(data);
@@ -2597,9 +2615,9 @@ export async function registerRoutes(
   // with its window reset from today, the opportunity choice, one
   // service_cancelled audit row. A COMPLETED / CANCELLED service, one with a
   // posted ticket and the last active service on a live visit are refused
-  // with their codes. Ungated like the disposition (who may cancel: listed
-  // under PLAN_ROADMAP_V2.md C5.10, undecided).
-  app.post("/api/services/:id/cancel", async (req, res) => {
+  // with their codes. SCHEDULE_WORK since Pass 57 (C5.10),
+  // like the disposition.
+  app.post("/api/services/:id/cancel", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const validated = serviceCancelSchema.parse(req.body);
       const data = await req.storage.cancelService({
@@ -2635,7 +2653,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete("/api/services/:id", async (req, res) => {
+  app.delete("/api/services/:id", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const deleted = await req.storage.deleteService(req.params.id, getAuditActor(req));
       if (!deleted) return res.status(404).json({ message: "Service not found" });
@@ -2841,7 +2859,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/agreements", async (req, res) => {
+  app.post("/api/agreements", requirePermission(PERMISSIONS.MANAGE_AGREEMENTS), async (req, res) => {
     try {
       const validated = createAgreementFromTemplateSchema.parse(req.body);
       // Pass 12: sale credit defaults to the session user (the storage fills
@@ -2868,7 +2886,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/agreements/:id", async (req, res) => {
+  app.patch("/api/agreements/:id", requirePermission(PERMISSIONS.MANAGE_AGREEMENTS), async (req, res) => {
     try {
       const validated = updateAgreementSchema.parse(req.body);
       // Pass 12: the form sends the whole row, so an unchanged sold-by is
@@ -2892,7 +2910,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/agreements/:id/cancel", async (req, res) => {
+  app.post("/api/agreements/:id/cancel", requirePermission(PERMISSIONS.MANAGE_AGREEMENTS), async (req, res) => {
     try {
       const validated = cancelAgreementSchema.parse(req.body);
       // The override path (overrideApplied + a caller-supplied
@@ -2918,7 +2936,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/agreements/:id/link-initial-appointment", async (req, res) => {
+  app.post("/api/agreements/:id/link-initial-appointment", requirePermission(PERMISSIONS.MANAGE_AGREEMENTS), async (req, res) => {
     try {
       const validated = linkAgreementInitialAppointmentSchema.parse(req.body);
       const data = await req.storage.linkAgreementInitialAppointment({
@@ -2940,7 +2958,7 @@ export async function registerRoutes(
   // a visit's or the standalone - or SETTLED_OUTSIDE_LEDGER. The POST is the
   // explicit up-front path: a standalone invoice now, refused once the charge
   // is live anywhere. Same permission as generating any invoice - it IS one.
-  app.get("/api/agreements/:id/initial-charge-status", async (req, res) => {
+  app.get("/api/agreements/:id/initial-charge-status", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getAgreementInitialChargeStatus(req.params.id);
     if (!data) return res.status(404).json({ message: "Agreement not found" });
     res.json(data);
@@ -3013,7 +3031,7 @@ export async function registerRoutes(
   });
 
 
-  app.post("/api/appointments", async (req, res) => {
+  app.post("/api/appointments", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const { overrideExclusion, acknowledgePreference, ...validated } = createAppointmentSchema.parse(req.body);
       const data = await req.storage.createAppointment({
@@ -3039,7 +3057,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/appointments/:id", async (req, res) => {
+  app.patch("/api/appointments/:id", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const { overrideExclusion, acknowledgePreference, ...validated } = updateAppointmentSchema.parse(req.body);
       // Pass 28: the actor signs the appointment_composition_changed row a
@@ -3069,7 +3087,7 @@ export async function registerRoutes(
   // Pass 30 (C4.4; CURRENT_FOCUS "Crew."): the visit's crew - the LEAD (the
   // visit's technician, moved by the PATCH above) and SUPPORT technicians
   // added and removed from the dispatch sheet, one appointment_crew_changed
-  // row each. Ungated like every appointment write (C5.10 lists it); a SUPPORT
+  // row each. SCHEDULE_WORK like every office write on a visit (Pass 57); a SUPPORT
   // technician the customer excluded is refused like a placement, with the
   // same manager override.
   app.get("/api/appointments/:id/crew", async (req, res) => {
@@ -3078,7 +3096,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/appointments/:id/crew", async (req, res) => {
+  app.post("/api/appointments/:id/crew", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const validated = appointmentCrewAddSchema.parse(req.body);
       const data = await req.storage.addAppointmentCrewMember({
@@ -3111,7 +3129,7 @@ export async function registerRoutes(
     res.json(await req.storage.getSupportAssignments(from, to));
   });
 
-  app.delete("/api/appointments/:id/crew/:technicianId", async (req, res) => {
+  app.delete("/api/appointments/:id/crew/:technicianId", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const data = await req.storage.removeAppointmentCrewMember({
         appointmentId: req.params.id,
@@ -3130,8 +3148,9 @@ export async function registerRoutes(
   // from the dispatch sheet - and the board's attach-from-queue and grouped
   // placement, which used to PATCH the service directly. Each is one
   // transaction through getLinkedServicesForAppointmentTx and one
-  // appointment_composition_changed row. Ungated like every appointment write
-  // (C5.10 lists it), except that an agreement service's type is ADJUST_PRICE_AGREEMENT
+  // appointment_composition_changed row. SCHEDULE_WORK for the office; the
+  // add and the type also open to the visit's own technician (Pass 57,
+  // requireOwnVisit), and an agreement service's type is ADJUST_PRICE_AGREEMENT
   // (403 SERVICE_TYPE_LOCKED) - the price's rule. Refusals carry a code:
   // LAST_SERVICE_ON_APPOINTMENT (the disposition owns taking a visit off the
   // board), SERVICE_HAS_TICKET, SERVICE_SETTLED, VISIT_INVOICED,
@@ -3140,16 +3159,17 @@ export async function registerRoutes(
   // Details) the add is one-time work only (400 FIELD_ADD_NEW_ONLY on a
   // queued service), stamped with the session user and flagged for office
   // review, and refused when the visit would run into the technician's next
-  // stop (409 NEXT_STOP_OVERLAP, the message naming both times). Open to
-  // every role like the rest; the flag is the control (a gate: C5.10).
-  app.post("/api/appointments/:id/services", async (req, res) => {
+  // stop (409 NEXT_STOP_OVERLAP, the message naming both times). Since
+  // Pass 57 a role without SCHEDULE_WORK always adds as FIELD.
+  app.post("/api/appointments/:id/services", requireOwnVisit, async (req, res) => {
     try {
       const validated = appointmentServiceAddSchema.parse(req.body);
       const data = await req.storage.addServiceToAppointment({
         appointmentId: req.params.id,
         serviceId: validated.serviceId ?? null,
         service: validated.service ?? null,
-        origin: validated.origin ?? "OFFICE",
+        // Pass 57 (C5.10): without Schedule work an add is always the field's - one-time, flagged for the office.
+        origin: can(req.user!.role, PERMISSIONS.SCHEDULE_WORK) ? validated.origin ?? "OFFICE" : "FIELD",
         actorRole: req.user!.role as UserRole,
         actor: getAuditActor(req),
       });
@@ -3163,7 +3183,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/appointments/:id/services/:serviceId/remove", async (req, res) => {
+  app.post("/api/appointments/:id/services/:serviceId/remove", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const data = await req.storage.removeServiceFromAppointment({
         appointmentId: req.params.id,
@@ -3177,7 +3197,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/appointments/:id/services/:serviceId", async (req, res) => {
+  app.patch("/api/appointments/:id/services/:serviceId", requireOwnVisit, async (req, res) => {
     try {
       const validated = appointmentServiceUpdateSchema.parse(req.body);
       const data = await req.storage.updateAppointmentService({
@@ -3196,7 +3216,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/appointments/:id/time-in", async (req, res) => {
+  app.post("/api/appointments/:id/time-in", requireOwnVisit, async (req, res) => {
     try {
       const data = await req.storage.timeInAppointment(req.params.id, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Appointment not found" });
@@ -3206,7 +3226,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/appointments/:id/time-out", async (req, res) => {
+  app.post("/api/appointments/:id/time-out", requireOwnVisit, async (req, res) => {
     try {
       const data = await req.storage.timeOutAppointment(req.params.id, getAuditActor(req));
       if (!data) return res.status(404).json({ message: "Appointment not found" });
@@ -3221,7 +3241,7 @@ export async function registerRoutes(
   // is an alias with origin FIELD. Ungated like the status PATCH it replaces
   // and every other appointment write; who may cancel is listed, undecided,
   // under PLAN_ROADMAP_V2.md C5.10.
-  app.post("/api/appointments/:id/disposition", async (req, res) => {
+  app.post("/api/appointments/:id/disposition", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
       const validated = appointmentDispositionSchema.parse(req.body);
       const data = await req.storage.dispositionAppointment({
@@ -3251,7 +3271,7 @@ export async function registerRoutes(
   // service is re-dated, or created when none is open. The dialog and its
   // body { reason, notes, rescheduleRequested, voidDraftInvoices } are
   // unchanged.
-  app.post("/api/appointments/:id/cancel-reschedule", async (req, res) => {
+  app.post("/api/appointments/:id/cancel-reschedule", requireOwnVisit, async (req, res) => {
     try {
       const validated = appointmentCancelRescheduleSchema.parse(req.body);
       const data = await req.storage.dispositionAppointment({
@@ -3805,7 +3825,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/product-applications", async (req, res) => {
+  app.post("/api/product-applications", requirePermission(PERMISSIONS.POST_SERVICE_TICKET), async (req, res) => {
     try {
       const validated = insertProductApplicationSchema.parse(req.body);
       const data = await req.storage.createProductApplication(validated);
@@ -3875,12 +3895,12 @@ export async function registerRoutes(
     notes: z.string().nullable().optional(),
   });
 
-  app.get("/api/invoices", async (req, res) => {
+  app.get("/api/invoices", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getInvoices();
     res.json(data);
   });
 
-  app.get("/api/invoices/ready-for-billing", async (req, res) => {
+  app.get("/api/invoices/ready-for-billing", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getServiceRecordsReadyForBilling();
     res.json(data);
   });
@@ -3890,13 +3910,13 @@ export async function registerRoutes(
   // Generate for a finalized, un-invoiced visit (the finalize prompt's
   // "Later"). Open read like every invoice read here; 404 outside the org.
   // A fixed path, kept with the other fixed paths above the bare :id reads.
-  app.get("/api/invoices/by-appointment/:appointmentId", async (req, res) => {
+  app.get("/api/invoices/by-appointment/:appointmentId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getAppointmentInvoiceStatus(req.params.appointmentId);
     if (!data) return res.status(404).json({ message: "Appointment not found" });
     res.json(data);
   });
 
-  app.get("/api/invoices/:id/line-items", async (req, res) => {
+  app.get("/api/invoices/:id/line-items", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getInvoiceLineItems(req.params.id);
     res.json(data);
   });
@@ -4450,20 +4470,20 @@ export async function registerRoutes(
   // batch-preview): Express matches in registration order, and a bare :id
   // registered above them would swallow both. Open read like every other
   // invoice read here; an id outside the org is a 404, like the ledger.
-  app.get("/api/invoices/:id", async (req, res) => {
+  app.get("/api/invoices/:id", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getInvoiceDetail(req.params.id);
     if (!data) return res.status(404).json({ message: "Invoice not found" });
     res.json(data);
   });
 
-  app.get("/api/invoices/:id/ledger", async (req, res) => {
+  app.get("/api/invoices/:id/ledger", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getInvoiceLedger(req.params.id);
     if (!data) return res.status(404).json({ message: "Invoice not found" });
     res.json(data);
   });
 
   // D4's "Apply $X location balance to this invoice?" - the numbers, then the act.
-  app.get("/api/invoices/:id/location-balance", async (req, res) => {
+  app.get("/api/invoices/:id/location-balance", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getInvoiceLocationBalance(req.params.id);
     if (!data) return res.status(404).json({ message: "Invoice not found" });
     res.json(data);
@@ -4603,7 +4623,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/payments/by-location/:locationId", async (req, res) => {
+  app.get("/api/payments/by-location/:locationId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getPaymentsByLocation(req.params.locationId);
     res.json(data);
   });
@@ -4612,7 +4632,7 @@ export async function registerRoutes(
   // "Collected in the field" list. Reads payments.appointmentId, never the
   // billing summary: once the visit is invoiced the summary reads
   // applications only, so an unapplied field collection would vanish from it.
-  app.get("/api/payments/by-appointment/:appointmentId", async (req, res) => {
+  app.get("/api/payments/by-appointment/:appointmentId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getPaymentsByAppointment(req.params.appointmentId);
     res.json(data);
   });
@@ -4647,7 +4667,7 @@ export async function registerRoutes(
     paymentIds: z.array(z.string().min(1)).min(1, "paymentIds is required").max(PAYMENT_BATCH_CONFIRM_MAX),
   });
 
-  app.get("/api/payments", async (req, res) => {
+  app.get("/api/payments", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     try {
       const filters = paymentListQuerySchema.parse(req.query);
       const data = await req.storage.listPayments(filters);
@@ -4660,7 +4680,7 @@ export async function registerRoutes(
 
   // The deposit-slip view: collections in a range by day / collector /
   // method, pending against confirmed. Derived, nothing stored.
-  app.get("/api/payments/collections", async (req, res) => {
+  app.get("/api/payments/collections", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     try {
       const range = collectionsRangeSchema.parse(req.query);
       const data = await req.storage.getCollectionsReport(range);
@@ -4680,17 +4700,17 @@ export async function registerRoutes(
   // RBAC matrix (PLAN_BILLING_V1.md 0.3) gates cost / margin / LTV and not
   // receivables, and a real read gate is a per-route decision listed under
   // PLAN_ROADMAP_V2.md C5.10 (Pass 39).
-  app.get("/api/reports/aging", async (req, res) => {
+  app.get("/api/reports/aging", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getAgingReport();
     res.json(data);
   });
 
-  app.get("/api/credit-memos/by-location/:locationId", async (req, res) => {
+  app.get("/api/credit-memos/by-location/:locationId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getCreditMemosByLocation(req.params.locationId);
     res.json(data);
   });
 
-  app.get("/api/locations/:locationId/ledger-summary", async (req, res) => {
+  app.get("/api/locations/:locationId/ledger-summary", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getLocationLedgerSummary(req.params.locationId);
     res.json(data);
   });
@@ -4772,17 +4792,17 @@ export async function registerRoutes(
   // Returning is VOID_PAYMENT (the owner: "manager/admin for now"); a fee is
   // an invoice, so it also needs GENERATE_INVOICE; resolving the follow-up by
   // hand is APPLY_PAYMENT, the office role that works the ledger.
-  app.get("/api/payments/returned", async (req, res) => {
+  app.get("/api/payments/returned", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const customerId = typeof req.query.customerId === "string" && req.query.customerId ? req.query.customerId : undefined;
     res.json(await req.storage.getReturnedPaymentAlerts(customerId));
   });
 
   // Pass 51b (6d): how many declined automatic charges still need follow-up - the sidebar's count. Open like the list above.
-  app.get("/api/payments/declined-alerts", async (req, res) => {
+  app.get("/api/payments/declined-alerts", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     res.json({ count: await req.storage.countOpenAutoChargeAlerts() });
   });
 
-  app.get("/api/payments/:id/details", async (req, res) => {
+  app.get("/api/payments/:id/details", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getPaymentDetails(req.params.id);
     if (!data) return res.status(404).json({ message: "Payment not found" });
     res.json(data);
@@ -4836,7 +4856,7 @@ export async function registerRoutes(
 
   // The completed refunds of a location's payments, listed under each
   // payment's row. Open like the payments read beside it.
-  app.get("/api/payment-refunds/by-location/:locationId", async (req, res) => {
+  app.get("/api/payment-refunds/by-location/:locationId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getPaymentRefundsByLocation(req.params.locationId);
     res.json(data);
   });
@@ -4939,7 +4959,7 @@ export async function registerRoutes(
   // browser shows it in a tab); ?download=1 asks for an attachment so the
   // Invoices screens' Download button saves it. A read, so no permission
   // gate beyond the session, like every other invoice read here.
-  app.get("/api/invoices/:id/document", async (req, res) => {
+  app.get("/api/invoices/:id/document", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     try {
       const rendered = await req.storage.renderInvoiceDocument(req.params.id);
       if (!rendered) return res.status(404).json({ message: "Invoice not found" });
@@ -4954,7 +4974,7 @@ export async function registerRoutes(
 
   // The checksum of the PDF as it would render now - nothing is stored and
   // no document id exists for it (Pass 50). balanceAsOf is the date it prints.
-  app.get("/api/invoices/:id/document-info", async (req, res) => {
+  app.get("/api/invoices/:id/document-info", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     try {
       const rendered = await req.storage.renderInvoiceDocument(req.params.id);
       if (!rendered) return res.status(404).json({ message: "Invoice not found" });
@@ -5034,17 +5054,17 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/locations/:locationId/statements", async (req, res) => {
+  app.get("/api/locations/:locationId/statements", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.listStatementsByLocation(req.params.locationId);
     res.json(data);
   });
 
-  app.get("/api/customers/:customerId/statements", async (req, res) => {
+  app.get("/api/customers/:customerId/statements", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.listStatementsByCustomer(req.params.customerId);
     res.json(data);
   });
 
-  app.get("/api/statements/:id", async (req, res) => {
+  app.get("/api/statements/:id", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     const data = await req.storage.getStatement(req.params.id);
     if (!data) return res.status(404).json({ message: "Statement not found" });
     res.json(data);
@@ -5052,7 +5072,7 @@ export async function registerRoutes(
 
   // The stored bytes, exactly as generated - inline by default, an
   // attachment with ?download=1, like the invoice's document read.
-  app.get("/api/statements/:id/document", async (req, res) => {
+  app.get("/api/statements/:id/document", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
     try {
       const document = await req.storage.getStatementDocument(req.params.id);
       if (!document) return res.status(404).json({ message: "Statement not found" });
@@ -5168,7 +5188,7 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.post("/api/communications", async (req, res) => {
+  app.post("/api/communications", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
     try {
       const validated = insertCommunicationSchema.parse(req.body);
       const data = await req.storage.createCommunication(validated);

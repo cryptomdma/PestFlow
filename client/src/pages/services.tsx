@@ -1,3 +1,6 @@
+import { useAuth, useCan } from "@/hooks/use-auth";
+import { canOpenPage } from "@/lib/page-access";
+import { PERMISSIONS } from "@shared/permissions";
 import { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -322,6 +325,9 @@ function ServiceRecordForm({ onClose }: { onClose: () => void }) {
 }
 
 export default function Services() {
+  const canPostTicket = useCan(PERMISSIONS.POST_SERVICE_TICKET);
+  const { user } = useAuth();
+  const canReviewTickets = canOpenPage(user?.role, "/service-ticket-review");
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
 
@@ -353,6 +359,7 @@ export default function Services() {
           <h1 className="text-2xl font-bold tracking-tight" data-testid="text-page-title">Service History</h1>
           <p className="text-muted-foreground text-sm mt-0.5">Complete service records with compliance documentation</p>
         </div>
+        {canPostTicket ? (
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
             <Button data-testid="button-new-service-record">
@@ -365,6 +372,7 @@ export default function Services() {
             <ServiceRecordForm onClose={() => setDialogOpen(false)} />
           </DialogContent>
         </Dialog>
+        ) : null}
       </div>
 
       <div className="relative max-w-sm">
@@ -380,7 +388,7 @@ export default function Services() {
             <ClipboardList className="h-12 w-12 mx-auto text-muted-foreground/30 mb-4" />
             <h3 className="text-lg font-semibold mb-1">No service records</h3>
             <p className="text-sm text-muted-foreground mb-4">Document your first service</p>
-            <Button onClick={() => setDialogOpen(true)}><Plus className="h-4 w-4 mr-2" /> New Service Record</Button>
+            {canPostTicket ? <Button onClick={() => setDialogOpen(true)}><Plus className="h-4 w-4 mr-2" /> New Service Record</Button> : null}
           </CardContent>
         </Card>
       ) : (
@@ -450,11 +458,13 @@ export default function Services() {
                           </div>
                         )}
                       </div>
+                      {canReviewTickets ? (
                       <Button variant="outline" size="sm" asChild>
                         <Link href={`/service-ticket-review?recordId=${encodeURIComponent(svc.id)}`} data-testid={`link-review-ticket-${svc.id}`}>
                           <ClipboardList className="h-3 w-3 mr-1" /> {isTicketFinalized(svc) ? "Open ticket" : "Review ticket"}
                         </Link>
                       </Button>
+                      ) : null}
                     </div>
                   </CardContent>
                 </Card>

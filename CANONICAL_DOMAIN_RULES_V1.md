@@ -2350,6 +2350,10 @@ back to the built-in defaults only while the registry is empty. Rules:
 * Every profile write and every assignment is recorded in the audit log (§17); none is revertable.
 * Where this document says "manager+" / "support+" / "admin", read: the built-in profile named holds
   the permission by default, and the office may give it to any profile.
+* Since Pass 57 (C5.10) the office's work is four permissions: Edit customers, Schedule work, Manage agreements, and
+  View invoices and balances. The built-in support, manager and admin profiles hold them; the technician's does not.
+  Without Schedule work a user works only the visits they lead or support. Reading a customer, a visit and its history
+  is open to every role; reading money is not, except the visit's own price and what is due on it today.
 * The registry is per process, not per org (exact with one organization); keying it by org is Phase 9.
 
 ---

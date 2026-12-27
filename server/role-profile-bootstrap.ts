@@ -27,6 +27,11 @@ const SEEDED_PROFILE_GRANTS: ReadonlyArray<{ permission: Permission; keys: reado
   { permission: PERMISSIONS.CHARGE_CARD, keys: ["support", "manager", "admin"], addedIn: "Pass 41" },
   // Pass 41 (C6.2a): open the card behind the card icon - every built-in, the technician included (owner, 2026-12-03).
   { permission: PERMISSIONS.VIEW_CARD_ON_FILE, keys: ["technician", "support", "manager", "admin"], addedIn: "Pass 41" },
+  // Pass 57 (C5.10): the office's everyday work, open to every role until then - everyone but the technician keeps it.
+  { permission: PERMISSIONS.EDIT_CUSTOMERS, keys: ["support", "manager", "admin"], addedIn: "Pass 57" },
+  { permission: PERMISSIONS.SCHEDULE_WORK, keys: ["support", "manager", "admin"], addedIn: "Pass 57" },
+  { permission: PERMISSIONS.MANAGE_AGREEMENTS, keys: ["support", "manager", "admin"], addedIn: "Pass 57" },
+  { permission: PERMISSIONS.VIEW_BILLING, keys: ["support", "manager", "admin"], addedIn: "Pass 57" },
 ];
 
 // Pass 37 (PLAN_ROADMAP_V2.md C5.6; B16): the role-profile tables and the
@@ -153,6 +158,26 @@ export async function bootstrapRoleProfiles(): Promise<void> {
           ON CONFLICT (profile_id, permission) DO NOTHING
         `);
         if (result.rowCount) granted.push(key);
+      }
+      // Pass 57 (C5.10): what every role could do until that pass is not taken from an office role the office made
+      // itself: one that opens another technician's day (the mark of an office role) keeps the four, once.
+      if (grant.addedIn === "Pass 57") {
+        const claimed = await db.execute(sql`
+          INSERT INTO role_profile_seeded_grants (org_id, profile_key, permission)
+          VALUES (${org.id}, '(office-made)', ${grant.permission})
+          ON CONFLICT (org_id, profile_key, permission) DO NOTHING
+        `);
+        if (claimed.rowCount) {
+          const result = await db.execute(sql`
+            INSERT INTO role_profile_permissions (org_id, profile_id, permission)
+            SELECT p.org_id, p.id, ${grant.permission} FROM role_profiles p
+            WHERE p.org_id = ${org.id} AND NOT p.is_built_in AND EXISTS (
+              SELECT 1 FROM role_profile_permissions held WHERE held.profile_id = p.id AND held.permission = ${PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK}
+            )
+            ON CONFLICT (profile_id, permission) DO NOTHING
+          `);
+          if (result.rowCount) granted.push(`${result.rowCount} office-made role(s)`);
+        }
       }
       if (granted.length) {
         seededAny = true;

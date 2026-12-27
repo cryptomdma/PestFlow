@@ -2397,6 +2397,8 @@ export interface IStorage {
   timeInAppointment(id: string, actor?: AuditActor | null): Promise<Appointment | undefined>;
   timeOutAppointment(id: string, actor?: AuditActor | null): Promise<Appointment | undefined>;
   getTechnicianWork(technicianId: string, date: string): Promise<TechnicianWorkVisit[]>;
+  isTechnicianOnVisit(appointmentId: string, technicianId: string): Promise<boolean>;
+  isServiceOnTechnicianVisit(serviceId: string, technicianId: string): Promise<boolean>;
   // Pass 30 (C4.4; B14): technician preferences - the location's and its
   // account's rows and the resolve rule; the effective map for the dispatch
   // board; set / clear, one audit row each.
@@ -9714,9 +9716,9 @@ export class DatabaseStorage implements IStorage {
   //       also skips CANCELLED like the billing group;
   //   (3) adding a service, or lengthening one, extends the planned end
   //       (scheduledEndDate) by that duration; nothing here ever shrinks it;
-  //   (6) add / remove / duration / notes are ungated like the disposition;
+  //   (6) add / remove / duration / notes are gated at the route (Pass 57);
   //       an agreement service's type is ADJUST_PRICE_AGREEMENT; the cancel
-  //       is ungated with the reason required;
+  //       needs a reason;
   //   (7) the type lock holds on the generic PATCH too (updateService);
   //   (8) a service added to a visit has its open reschedule / cancel-review
   //       opportunities converted exactly as a placement does.
@@ -10400,6 +10402,21 @@ export class DatabaseStorage implements IStorage {
       }
       return appointment;
     });
+  }
+
+  // Pass 57 (C5.10): the lead or a SUPPORT technician of the visit - who may work it without Schedule work.
+  async isTechnicianOnVisit(appointmentId: string, technicianId: string): Promise<boolean> {
+    const [lead] = await db.select({ id: appointments.id }).from(appointments)
+      .where(and(eq(appointments.orgId, this.orgId), eq(appointments.id, appointmentId), eq(appointments.assignedTechnicianId, technicianId)));
+    if (lead) return true;
+    const [support] = await db.select({ id: appointmentTechnicians.appointmentId }).from(appointmentTechnicians)
+      .where(and(eq(appointmentTechnicians.orgId, this.orgId), eq(appointmentTechnicians.appointmentId, appointmentId), eq(appointmentTechnicians.technicianId, technicianId)));
+    return !!support;
+  }
+
+  async isServiceOnTechnicianVisit(serviceId: string, technicianId: string): Promise<boolean> {
+    const [service] = await db.select({ appointmentId: services.appointmentId }).from(services).where(and(eq(services.orgId, this.orgId), eq(services.id, serviceId)));
+    return service?.appointmentId ? this.isTechnicianOnVisit(service.appointmentId, technicianId) : false;
   }
 
   async getTechnicianWork(technicianId: string, date: string): Promise<TechnicianWorkVisit[]> {
