@@ -1,4 +1,4 @@
-import { Switch, Route, useLocation } from "wouter";
+import { Redirect, Switch, Route, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -16,6 +16,8 @@ import Customers from "@/pages/customers";
 import CustomerDetail from "@/pages/customer-detail";
 import Schedule from "@/pages/schedule";
 import TechnicianWork from "@/pages/technician-work";
+import NoAccess from "@/pages/no-access";
+import { canOpenPage, opensOnTechView } from "@/lib/page-access";
 import ServiceTicketReview from "@/pages/service-ticket-review";
 import Services from "@/pages/services";
 import Opportunities from "@/pages/opportunities";
@@ -25,12 +27,18 @@ import Communications from "@/pages/communications";
 import Reports from "@/pages/reports";
 import Settings from "@/pages/settings";
 import PayInvoicePage from "@/pages/pay-invoice";
+import SetPasswordPage from "@/pages/set-password";
 import { PAY_LINK_PAGE_PREFIX } from "@shared/pay-link";
+import { SET_PASSWORD_PAGE_PREFIX } from "@shared/user-login";
 
 function Router() {
+  const { user } = useAuth();
+  const [location] = useLocation();
+  // Pass 57 (C5.10): a bookmark or a link to a screen this role may not open says so instead of showing an empty one.
+  if (!canOpenPage(user?.role, location)) return <NoAccess />;
   return (
     <Switch>
-      <Route path="/" component={Dashboard} />
+      <Route path="/">{opensOnTechView(user?.role) ? <Redirect to="/tech" replace /> : <Dashboard />}</Route>
       <Route path="/mobile-dashboard" component={MobileDashboard} />
       <Route path="/customers" component={Customers} />
       <Route path="/customers/:id" component={CustomerDetail} />
@@ -90,13 +98,17 @@ function AppLayout() {
 }
 
 function App() {
-  // Pass 44 (C6.2d): the "pay this invoice" page is the one screen outside
+  // Pass 44 (C6.2d): the "pay this invoice" page was the first screen outside
   // the login gate. It is decided HERE, before AppLayout, so the auth query
   // (and every query behind it) never runs for a customer holding a link -
   // the page talks only to the public /public/pay routes, by the token.
   const [location] = useLocation();
   if (location.startsWith(PAY_LINK_PAGE_PREFIX) && location.length > PAY_LINK_PAGE_PREFIX.length) {
     return <PayInvoicePage token={location.slice(PAY_LINK_PAGE_PREFIX.length).split("/")[0]} />;
+  }
+  // Pass 56 (C5.9): the page an invite or a password reset opens - outside the gate for the same reason.
+  if (location.startsWith(SET_PASSWORD_PAGE_PREFIX) && location.length > SET_PASSWORD_PAGE_PREFIX.length) {
+    return <SetPasswordPage token={location.slice(SET_PASSWORD_PAGE_PREFIX.length).split("/")[0]} />;
   }
   return (
     <QueryClientProvider client={queryClient}>

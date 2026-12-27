@@ -311,6 +311,20 @@ export type AuditAction =
   // message's own state does not move. The snapshot names the office address
   // and what happened - never a vendor id.
   | "email_office_copy_problem"
+  // Pass 56 (C5.9), all on the `user`. A link was made to copy or was emailed
+  // (who made it, its kind, until when - never the token or the address it
+  // opens); the live one was withdrawn; the message's other outcomes; the
+  // person set a password through a link (an invite also turns their login
+  // on: `status` before / after) or changed their own. Never a password or a
+  // hash.
+  | "login_link_created"
+  | "login_link_revoked"
+  | "login_link_emailed"
+  | "login_link_email_failed"
+  | "login_link_email_bounced"
+  | "login_link_email_complained"
+  | "password_set"
+  | "password_changed"
   | "price_overridden"
   | "ticket_reopened"
   | "ticket_edited"
@@ -413,6 +427,14 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   decline_notice_email_bounced: "Decline notice email bounced",
   decline_notice_email_complained: "Decline notice email marked as spam",
   email_office_copy_problem: "The office's copy of an email did not arrive",
+  login_link_created: "Sign-in link created",
+  login_link_revoked: "Sign-in link withdrawn",
+  login_link_emailed: "Sign-in link emailed",
+  login_link_email_failed: "Sign-in link email failed",
+  login_link_email_bounced: "Sign-in link email bounced",
+  login_link_email_complained: "Sign-in link email marked as spam",
+  password_set: "Password set",
+  password_changed: "Password changed",
   price_overridden: "Price overridden",
   ticket_reopened: "Ticket reopened",
   ticket_edited: "Ticket edited",
@@ -591,6 +613,13 @@ export type RevertableAuditEntityType = (typeof REVERTABLE_AUDIT_ENTITY_TYPES)[n
 export const REVERTABLE_AUDIT_ACTIONS = ["update", "status_changed", "reverted"] as const satisfies readonly AuditAction[];
 
 export const FINANCIAL_AUDIT_ENTITY_TYPES = ["invoice", "invoice_line_item", "payment", "credit_memo", "service_record"] as const satisfies readonly AuditEntityType[];
+
+// Pass 57 (C5.10): the History rows only a role with VIEW_BILLING reads - money, not work. A ticket's rows stay with the work.
+export const BILLING_AUDIT_ENTITY_TYPES = ["invoice", "invoice_line_item", "payment", "credit_memo"] as const satisfies readonly AuditEntityType[];
+
+export function isBillingAuditEntityType(entityType: string): boolean {
+  return (BILLING_AUDIT_ENTITY_TYPES as readonly string[]).includes(entityType);
+}
 
 export const HISTORY_REVERT_CODES = {
   ROW_NOT_FOUND: "HISTORY_ROW_NOT_FOUND",

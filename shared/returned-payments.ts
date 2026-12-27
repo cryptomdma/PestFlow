@@ -19,7 +19,8 @@
 //      buildReturnedPaymentNoticeEmail).
 //
 // Pure vocabulary, shared so the dialog and the server refuse the same things.
-import { utcDayKey, type PaymentRefundInfo } from "./payments";
+import { orgDayKey } from "./org-time";
+import { type PaymentRefundInfo } from "./payments";
 
 export const PAYMENT_RETURN_REASONS = ["INSUFFICIENT_FUNDS", "ACCOUNT_CLOSED", "STOP_PAYMENT", "REFUSED_BY_BANK", "OTHER"] as const;
 export type PaymentReturnReason = (typeof PAYMENT_RETURN_REASONS)[number];
@@ -103,10 +104,10 @@ export function describeReturnBlock(payment: { status: string; method: string },
   }
 }
 
-/** Why a return date is refused; null = fine. UTC calendar days, like every date-only value here. */
+/** Why a return date is refused; null = fine. calendar days, like every date-only value here. */
 export function describeReturnDateProblem(returnedOn: string, receivedAt: string | Date, now: Date = new Date()): string | null {
-  if (returnedOn > utcDayKey(now)) return "The return date is in the future";
-  if (returnedOn < utcDayKey(receivedAt)) return "The return date is before the payment was received";
+  if (returnedOn > orgDayKey(now)) return "The return date is in the future";
+  if (returnedOn < orgDayKey(receivedAt)) return "The return date is before the payment was received";
   return null;
 }
 

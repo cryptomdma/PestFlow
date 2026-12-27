@@ -1,3 +1,4 @@
+import { orgDayKey, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearch } from "wouter";
@@ -98,11 +99,11 @@ function VisitCollectionsBlock({ appointmentId, locationId }: { appointmentId: s
 
   const { data: visitPayments, isLoading, isError } = useQuery<Payment[]>({
     queryKey: ["/api/payments/by-appointment", appointmentId ?? ""],
-    enabled: !!appointmentId,
+    enabled: !!appointmentId && can(role, PERMISSIONS.VIEW_BILLING),
   });
   const { data: ledger } = useQuery<LocationLedgerSummary>({
     queryKey: ["/api/locations", locationId ?? "", "ledger-summary"],
-    enabled: !!locationId,
+    enabled: !!locationId && can(role, PERMISSIONS.VIEW_BILLING),
   });
 
   const unappliedById = useMemo(() => new Map((ledger?.sources ?? []).map((source) => [source.id, source.unappliedCents])), [ledger]);
@@ -420,6 +421,7 @@ export default function ServiceTicketReview() {
   // finalized ticket - any of the three signals, the lockdown's own read -
   // it is disabled with "reopen first", never hidden (dev rule 6).
   const canEditTicket = can(user?.role ?? "", PERMISSIONS.EDIT_TICKET);
+  const canViewBilling = can(user?.role ?? "", PERMISSIONS.VIEW_BILLING);
   const selectedTicketFinalized = selectedRecord ? isTicketFinalized(selectedRecord) : false;
   // D6's figures for the visit under review - the same read the ticket, the
   // appointment details and the collect dialog show, so the reviewer
@@ -435,7 +437,7 @@ export default function ServiceTicketReview() {
       if (statusFilter === "FLAGGED_FOR_REVIEW" && record.ticketStatus !== "FLAGGED_FOR_REVIEW") return false;
       if (technicianFilter !== "ALL" && record.technicianId !== technicianFilter) return false;
       if (serviceTypeFilter !== "ALL" && (record.serviceTypeId || service?.serviceTypeId) !== serviceTypeFilter) return false;
-      const postedDate = (record.postedAt || record.serviceDate) ? new Date(record.postedAt || record.serviceDate).toISOString().slice(0, 10) : "";
+      const postedDate = (record.postedAt || record.serviceDate) ? orgDayKey(record.postedAt || record.serviceDate) : "";
       if (dateFrom && postedDate < dateFrom) return false;
       if (dateTo && postedDate > dateTo) return false;
       return true;
@@ -613,7 +615,7 @@ export default function ServiceTicketReview() {
             <Label>To</Label>
             <div className="flex gap-2">
               <Input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
-              <Button type="button" variant="outline" onClick={() => { const today = formatDateInputValue(new Date()); setDateFrom(today); setDateTo(today); }}>Today</Button>
+              <Button type="button" variant="outline" onClick={() => { const today = orgToday(); setDateFrom(today); setDateTo(today); }}>Today</Button>
             </div>
           </div>
         </CardContent>
@@ -649,13 +651,14 @@ export default function ServiceTicketReview() {
                     openRecordFromQueue(record.id);
                   }
                 }}
-                className="grid w-full cursor-pointer gap-3 rounded-md border px-3 py-3 text-left transition-colors hover:bg-muted/20 md:grid-cols-[1.3fr_1fr_1fr_1fr_auto]"
+                className="grid w-full cursor-pointer gap-3 rounded-md border px-3 py-3 text-left transition-colors hover:bg-muted/20 [overflow-wrap:anywhere] md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]"
                 data-testid={`row-review-ticket-${record.id}`}
               >
+                {/* Pass 59 (FB-047): a link ends where its text ends; the rest of the line opens the ticket. */}
                 <div className="min-w-0">
-                  <Link href={customerPath(record.customerId)} className="block font-medium hover:underline" onClick={stopLinkPropagation} data-testid={`link-review-customer-${record.id}`}>{getCustomerLabel(customer, location)}</Link>
+                  <Link href={customerPath(record.customerId)} className="block w-fit max-w-full font-medium hover:underline" onClick={stopLinkPropagation} data-testid={`link-review-customer-${record.id}`}>{getCustomerLabel(customer, location)}</Link>
                   {location ? (
-                    <Link href={locationPath(record.customerId, location.id)} className="block text-xs text-muted-foreground hover:underline" onClick={stopLinkPropagation} data-testid={`link-review-location-${record.id}`}>{[location.address, location.city, location.state].filter(Boolean).join(", ")}</Link>
+                    <Link href={locationPath(record.customerId, location.id)} className="block w-fit max-w-full text-xs text-muted-foreground hover:underline" onClick={stopLinkPropagation} data-testid={`link-review-location-${record.id}`}>{[location.address, location.city, location.state].filter(Boolean).join(", ")}</Link>
                   ) : (
                     <p className="text-xs text-muted-foreground">Location unavailable</p>
                   )}
@@ -673,8 +676,10 @@ export default function ServiceTicketReview() {
                   <p className="text-sm">{record.postedAt ? new Date(record.postedAt).toLocaleString() : new Date(record.serviceDate).toLocaleString()}</p>
                   <p className="text-xs text-muted-foreground">Duration {formatDuration(appointment?.durationMinutes)}</p>
                 </div>
-                <Badge variant={statusBadgeVariant(record)}>{statusLabel(record)}</Badge>
-                {record.followUpRequired ? <Badge className="bg-red-600 text-white hover:bg-red-600">Follow-up</Badge> : null}
+                <div className="flex flex-wrap items-start gap-1.5 md:flex-col md:items-end">
+                  <Badge variant={statusBadgeVariant(record)}>{statusLabel(record)}</Badge>
+                  {record.followUpRequired ? <Badge className="bg-red-600 text-white hover:bg-red-600">Follow-up</Badge> : null}
+                </div>
               </div>
             );
           })}
@@ -682,9 +687,11 @@ export default function ServiceTicketReview() {
       </Card>
 
       <Dialog open={!!selectedRecord} onOpenChange={(open) => { if (!open) closeReviewModal(); }}>
-        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+        {/* Pass 59 (C3.8; FB-002, FB-048): as wide as the screen allows up to 4xl, and nothing in it wider than it is -
+            a grid's children keep their content's width unless told not to, and a long word breaks. */}
+        <DialogContent className="max-h-[92vh] w-[calc(100vw-1rem)] overflow-y-auto [overflow-wrap:anywhere] sm:max-w-4xl [&>*]:min-w-0" data-testid="dialog-ticket-review">
           <DialogHeader>
-            <div className="flex items-center justify-between gap-3 pr-6">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pr-6">
               <DialogTitle>Service Ticket Review</DialogTitle>
               {/* Always rendered while a ticket from the queue is open, so the
                   run reads the same before and after Finalize; the ends
@@ -708,12 +715,12 @@ export default function ServiceTicketReview() {
                 {/* One row: who and what | where | ticket status. The address
                     sits beside the identity rather than under it, so the card
                     is three columns of content instead of one column and a badge. */}
-                <div className="grid gap-3 sm:grid-cols-[1.2fr_1fr_auto] sm:items-start">
+                <div className="grid gap-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,auto)] sm:items-start">
                   {/* Pass 36 (C5.4; B23): the customer, the service type (to the location's Services tab -
                       no per-service deep link exists) and the address block are links. */}
                   <div className="min-w-0">
-                    <Link href={customerPath(selectedRecord.customerId)} className="block font-medium hover:underline" data-testid="link-review-modal-customer">{getCustomerLabel(selectedCustomer ?? undefined, selectedLocation ?? undefined)}</Link>
-                    <Link href={locationPath(selectedRecord.customerId, selectedLocation?.id, "services")} className="block text-sm text-muted-foreground hover:underline" data-testid="link-review-modal-service">{serviceTypeById.get(selectedRecord.serviceTypeId || selectedService?.serviceTypeId || "")?.name || "Service"}</Link>
+                    <Link href={customerPath(selectedRecord.customerId)} className="block w-fit max-w-full font-medium hover:underline" data-testid="link-review-modal-customer">{getCustomerLabel(selectedCustomer ?? undefined, selectedLocation ?? undefined)}</Link>
+                    <Link href={locationPath(selectedRecord.customerId, selectedLocation?.id, "services")} className="block w-fit max-w-full text-sm text-muted-foreground hover:underline" data-testid="link-review-modal-service">{serviceTypeById.get(selectedRecord.serviceTypeId || selectedService?.serviceTypeId || "")?.name || "Service"}</Link>
                     <p className="text-xs text-muted-foreground">{selectedService?.agreementId ? "Agreement service" : "Non-agreement service"}</p>
                   </div>
                   <div className="flex items-start gap-2 text-sm" data-testid="block-review-address">
@@ -735,7 +742,7 @@ export default function ServiceTicketReview() {
                     {/* Pass 29 (C4.3b): the ticket of a service added from the field is the office's review moment. */}
                     {selectedService ? <FieldAddedBadge service={selectedService} className="w-fit text-[10px]" /> : null}
                     {selectedService ? <MarkFieldReviewedButton service={selectedService} className="h-7 px-2 text-xs" /> : null}
-                    <VisitInvoiceBlock appointmentId={selectedAppointment?.id ?? null} serviceRecordId={selectedRecord.id} onOpenInvoice={setOpenInvoiceId} />
+                    {canViewBilling ? <VisitInvoiceBlock appointmentId={selectedAppointment?.id ?? null} serviceRecordId={selectedRecord.id} onOpenInvoice={setOpenInvoiceId} /> : null}
                   </div>
                 </div>
               </div>
@@ -763,7 +770,7 @@ export default function ServiceTicketReview() {
                   <p className="mt-1 text-sm text-muted-foreground">Not on an appointment - there is no visit to price.</p>
                 )}
               </div>
-              <VisitCollectionsBlock appointmentId={selectedAppointment?.id ?? null} locationId={selectedLocation?.id ?? null} />
+              {canViewBilling ? <VisitCollectionsBlock appointmentId={selectedAppointment?.id ?? null} locationId={selectedLocation?.id ?? null} /> : null}
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="rounded-md border p-3">
                   <p className="text-xs uppercase tracking-wide text-muted-foreground">Technician</p>
@@ -834,49 +841,33 @@ export default function ServiceTicketReview() {
                   {!selectedReopen?.label && !selectedReopen?.text ? <p className="mt-1 text-muted-foreground">No reason recorded.</p> : null}
                 </div>
               ) : null}
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
-                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-                  {/* Pass 36 (C5.4): a real link (middle-click, a new tab) rather than a button calling
-                      setLocation, kept as the footer's action beside the header's links; disabled, and
-                      saying why, when the ticket has no location. */}
-                  {selectedLocation ? (
-                    <Button variant="outline" asChild>
-                      <Link href={locationPath(selectedRecord.customerId, selectedLocation.id)} data-testid="link-review-open-location">Open Location</Link>
-                    </Button>
-                  ) : (
-                    <Button type="button" variant="outline" disabled title="This ticket has no location">Open Location</Button>
-                  )}
+              {/* Pass 59 (FB-048): one short row. The location and the customer are links in the header and the dialog closes
+                  from its corner, so neither has a button here. An icon says what it does on hover, and a disabled one why;
+                  Finalize keeps its word. */}
+              <div className="flex flex-wrap items-center justify-between gap-2" data-testid="footer-ticket-review">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {/* Pass 22 (C3.5): the customer-facing report of this ticket -
-                      Open / Download, rendered on the first request and stored
-                      until the ticket's content is written again. */}
-                  <div className="flex items-center gap-1">
-                    <ServiceReportActions record={selectedRecord} locationName={selectedLocation?.name ?? null} />
-                  </div>
-                </div>
-                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                  <Button type="button" variant="outline" onClick={closeReviewModal}>Close</Button>
+                      rendered on the first request and stored until the
+                      ticket's content is written again. */}
+                  <ServiceReportActions record={selectedRecord} locationName={selectedLocation?.name ?? null} iconOnly />
                   {/* Pass 18 (C3.1b): the office edit - EDIT_TICKET holders only;
-                      a finalized ticket is disabled, not hidden, and says why. */}
+                      a finalized ticket is disabled, not hidden, and says why.
+                      The span carries the reason: a disabled button takes no hover. */}
                   {canEditTicket ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setEditDialogOpen(true)}
-                      disabled={selectedTicketFinalized || !selectedService}
-                      title={selectedTicketFinalized ? "This ticket is finalized. Reopen it before editing it." : !selectedService ? "The ticket's service could not be loaded." : "Edit the ticket's content, materials, price and type"}
-                      data-testid="button-edit-ticket"
-                    >
-                      <Pencil className="mr-1 h-4 w-4" /> {selectedTicketFinalized ? "Edit (reopen first)" : !selectedService ? "Edit (service unavailable)" : "Edit"}
-                    </Button>
+                    <span title={selectedTicketFinalized ? "This ticket is finalized. Reopen it before editing it." : !selectedService ? "The ticket's service could not be loaded." : "Edit the ticket's content, materials, price and type"}>
+                      <Button type="button" variant="outline" size="icon" onClick={() => setEditDialogOpen(true)} disabled={selectedTicketFinalized || !selectedService} aria-label="Edit the ticket" data-testid="button-edit-ticket">
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                    </span>
                   ) : null}
                   {/* Pass 17 (C3.2): the reason is asked in a pop-up, not typed inline. */}
-                  <Button type="button" variant="secondary" onClick={() => setReopenDialogOpen(true)} disabled={reopenMutation.isPending} data-testid="button-reopen-ticket">
-                    <RotateCcw className="mr-1 h-4 w-4" /> Reopen
-                  </Button>
-                  <Button type="button" onClick={() => finalizeMutation.mutate({ id: selectedRecord.id, closeWhenDone: !nextStep })} disabled={finalizeMutation.isPending || !!selectedRecord.confirmed} data-testid="button-finalize-ticket">
-                    <CheckCircle2 className="mr-1 h-4 w-4" /> Finalize
+                  <Button type="button" variant="outline" size="icon" onClick={() => setReopenDialogOpen(true)} disabled={reopenMutation.isPending} title="Reopen the ticket (asks for a reason)" aria-label="Reopen the ticket" data-testid="button-reopen-ticket">
+                    <RotateCcw className="h-4 w-4" />
                   </Button>
                 </div>
+                <Button type="button" onClick={() => finalizeMutation.mutate({ id: selectedRecord.id, closeWhenDone: !nextStep })} disabled={finalizeMutation.isPending || !!selectedRecord.confirmed} data-testid="button-finalize-ticket">
+                  <CheckCircle2 className="mr-1 h-4 w-4" /> Finalize
+                </Button>
               </div>
             </div>
           ) : null}

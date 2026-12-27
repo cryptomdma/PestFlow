@@ -24,16 +24,19 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 
 - [ ] **FB-001 — Finalize: move Apply Payment ahead of Generate Invoice prompt**
   - Prevents generating/sending invoices with unapplied payments.
-- [ ] **FB-002 — Widen viewport**
+- [x] **FB-002 — Widen viewport**
   - Currently requires horizontal scroll.
   > **Review (2026-10-07):** QUALIFIED — agreed in principle; not built in Pass 36, which touched this page for C5.4's links (the owner's word: build only FB-010). What exists today: the page is full width (`p-4 sm:p-6`, no max-width), the queue row is a five-column grid from `md` up (a `div[role=button]` since Pass 36), and the review modal is `sm:max-w-3xl` with vertical scroll only. Which element scrolls sideways has not been rendered by any session - the modal's billing table and the materials rows are the candidates - so the pass needs the surface named and your screen width. Roadmap: `PLAN_ROADMAP_V2.md` Phase 3 table, new row **C3.8**, unscheduled - you sequence it.
-- [ ] **FB-047 — Queue row: only the name and the location text should be links** (owner's field notes, 2026-12-26)
+  > **Built in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27): the review window is as wide as the screen allows (up to 896 px), nothing in it is wider than it is, and its footer - the likely cause, eight buttons in a 768 px window - is one short row. Nobody has seen it on a screen yet: say if anything still scrolls, and at what width.
+- [x] **FB-047 — Queue row: only the name and the location text should be links** (owner's field notes, 2026-12-26)
   - Today the name and location lines are clickable across the whole line. The clickable area should end where the text ends: the user must click the hyperlink text itself.
   > **Review (2026-12-26):** ACCEPTED — recorded, not built. Small and self-contained (the queue row's two link lines). Roadmap: `PLAN_ROADMAP_V2.md` Part C, "Owner's field notes of 2026-12-26", group A; it belongs with **C3.8** (FB-002) and FB-048 as one Ticket Review pass.
-- [ ] **FB-048 — Ticket review modal: fewer footer buttons, and fit the content** (owner's field notes, 2026-12-26)
+  > **Built in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27): the two links end with their text; the rest of the row opens the ticket.
+- [x] **FB-048 — Ticket review modal: fewer footer buttons, and fit the content** (owner's field notes, 2026-12-26)
   - Too many buttons on the bottom. Remove the "Open location" button. Use icons where possible, with the detail on hover.
   - Make the modal adapt to the size of its content; today it forces a manual horizontal scroll.
   > **Review (2026-12-26):** QUALIFIED — recorded, not built. The second bullet names the surface FB-002's review asked for: it is the review MODAL that scrolls sideways. Open before building: which footer buttons become icons and which keep their words (Finalize and anything that moves money should keep a word - to be put to you as a numbered decision). Roadmap: Part C, "Owner's field notes of 2026-12-26", group A, with **C3.8**.
+  > **Built in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27): "Open location" and "Close" are gone; open / download / email the report, Edit and Reopen are icons with hover text; Finalize keeps its word.
 
 ## Agreement Templates
 
@@ -140,7 +143,7 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   > **Review (2026-12-26):** ACCEPTED — recorded, not built. Not FB-020 (that is a visit's card spanning its duration). Open: whether a block refuses a placement or only warns (the conflict prompt of Pass 30b is the model); who may add one (the office only, or a technician for themselves); "this and following" as a third choice beside "this one" and "all". Roadmap: Part C, "Owner's field notes of 2026-12-26", group B (Phase 4); FB-035's availability search depends on it.
 - [ ] **FB-038 — Map view of a technician's workday** (owner's field notes, 2026-12-26)
   - The technician's home and their jobs (generated and scheduled) on a map.
-  > **Review (2026-12-26):** QUALIFIED — recorded, not built. It needs two things that do not exist: a home / starting address on a user (FB022, roadmap **C5.9**) and coordinates on a location (no latitude / longitude column today; "Confirm Address", FB-043, is where they would come from). A map also means a map vendor - its cost and key are yours to choose, put to you first. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C (Phase 9, beside Smart Schedule).
+  > **Review (2026-12-26):** QUALIFIED — recorded, not built. It needs two things that do not exist: a home / starting address on a user (FB022, roadmap **C5.9b**) and coordinates on a location (no latitude / longitude column today; "Confirm Address", FB-043, is where they would come from). A map also means a map vendor - its cost and key are yours to choose, put to you first. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C (Phase 9, beside Smart Schedule).
 - [ ] **FB-039 — Route mapping** (owner's field notes, 2026-12-26)
   > **Review (2026-12-26):** QUALIFIED — recorded, not built; the note is a heading only. Read as: a technician's day drawn as a route in visit order (and later re-ordered for drive time). The roadmap already holds Smart Schedule / route optimization in Phase 9 with its prerequisites (coordinates on locations, technician skills, time windows, zones); this is its first visible step and follows FB-038. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C.
 
@@ -152,6 +155,7 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   - User profiles should include personal and professional information
     - License # (technician) that is referenced automatically on service tickets; Home/starting address (all roles) ; other pertinent information
   > **Review (2026-10-08):** QUALIFIED — most of this exists since Pass 38 (PR #110, merged the day this was written): Settings → Users and technicians has Add / Edit for one person (name, email, phone, role, login status, the technician block) behind Manage Settings (`POST /api/users`, `PATCH /api/users/:id`), and the license number (`users.licenseId`) is copied onto every ticket the technician posts (the ticket's name / license snapshot, printed on the service report). Not built: a home / starting address on users (no column today; it is also Smart Schedule's prerequisite), and the login itself - a created user has no password until the invite / set-password flow lands. Both are roadmap **C5.9** (`PLAN_ROADMAP_V2.md` Phase 5 table), which now names the address; "other pertinent information" needs the fields named before it can be built. Not built in Pass 39 (C5.8, this session - a hygiene pass).
+  > **Review (2026-12-24, Pass 56):** ACCEPTED, the login half DONE — `feature/phase-5-password-and-invites` (roadmap C5.9): a user you add gets an invite and picks their own password; Reset password, Forgot password? and Change password exist. The home / starting address is still open, now on roadmap **C5.9b**, unscheduled (Smart Schedule's prerequisite, not MVP).
 
 ## Refunds
 
@@ -162,9 +166,10 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 
 ## Location
 
-- [ ] **FB-041 — Construction type on a location: slab / pier & beam / partial** (owner's field notes, 2026-12-26)
+- [x] **FB-041 — Construction type on a location: slab / pier & beam / partial** (owner's field notes, 2026-12-26)
   - A choice in the location's settings, used by the pricing calculator, reporting metrics, etc.
   > **Review (2026-12-26):** ACCEPTED — recorded, not built. One nullable field on the location and its form; nothing reads it until the pricing calculator or a report does. Open: one choice of three or more values later (crawl space, basement); blank allowed. Roadmap: Part C, "Owner's field notes of 2026-12-26", group A.
+  > **Built in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27): slab, pier & beam, partial or not recorded, on both location forms and the location's facts line. Nothing reads it yet.
 - [ ] **FB-042 — Square-footage look-up from an appraisal district or a data broker** (owner's field notes, 2026-12-26)
   - TAD or a similar source (a Zillow API; preferably another free option). Verify costs.
   > **Review (2026-12-26):** QUALIFIED — recorded, not built, and the first step is research, not code: which sources cover your service area, what each costs and what its terms allow (a county appraisal district covers one county; a national broker is paid per look-up). The location already has a square-footage field typed by hand. Nothing is chosen or signed up for without you. Roadmap: Part C, "Owner's field notes of 2026-12-26", group C - a research task first, then a vendor behind a port like payments and email.
@@ -180,10 +185,11 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 
 ## Material Settings
 
-- [ ] **FB-045 — "Consumable" checkbox on a material** (owner's field notes, 2026-12-26)
+- [x] **FB-045 — "Consumable" checkbox on a material** (owner's field notes, 2026-12-26)
   - Is the material able / expected to be retrieved? Live traps, snap traps, tin cats, etc. are not consumable.
   - On by default (consumable).
   > **Review (2026-12-26):** ACCEPTED — recorded, not built. One boolean on the material and its settings form, default on. By itself it changes nothing; what it is for comes after - a list of equipment left at a location and still to be retrieved (it pairs with FB-035's trap checks). That list is its own item when you want it. Roadmap: Part C, "Owner's field notes of 2026-12-26", group A.
+  > **Built in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27): a box on the material's form, on by default. The list of equipment still out is a later item.
 
 ## Compensation
 

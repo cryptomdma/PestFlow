@@ -13,6 +13,7 @@
 // fee or adjustment - has nothing to attach and appends nothing ("omit on
 // null"). One app_settings row, the invoice_on_finalize shape.
 
+import { orgDayKey } from "./org-time";
 export const ATTACH_SERVICE_REPORT_SETTING_KEY = "attach_service_report_to_invoices";
 
 /** B11's default: off until the office turns it on. */
@@ -46,10 +47,10 @@ export interface ServiceReportInfo {
   fileName: string;
 }
 
-/** The UTC day of a service date, the way every document in this repo prints a date. */
+/** The day of a service date, the way every document in this repo prints a date. */
 export function serviceReportDay(serviceDate: string | Date): string {
   const date = typeof serviceDate === "string" ? new Date(serviceDate) : serviceDate;
-  return Number.isNaN(date.getTime()) ? "undated" : date.toISOString().slice(0, 10);
+  return Number.isNaN(date.getTime()) ? "undated" : orgDayKey(date);
 }
 
 /** A location name as a file-name stem: lower-case, letters and digits, hyphens between words, at most 40 characters. */

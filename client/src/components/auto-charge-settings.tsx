@@ -1,3 +1,4 @@
+import { orgToday } from "@shared/org-time";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -39,10 +40,6 @@ export function invalidateAutoChargeViews() {
   queryClient.invalidateQueries({ queryKey: ["/api/invoices/auto-charge-candidates"] });
 }
 
-function utcToday(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 export function AutoChargePreviewLines({ preview, lead }: { preview: AutoChargePreview; lead: string }) {
   return (
     <div className="space-y-1 text-sm" data-testid="block-auto-charge-preview">
@@ -73,7 +70,7 @@ export function AutoChargeSettingsSection({ canManageSettings }: { canManageSett
   const [startDate, setStartDate] = useState("");
   const [cap, setCap] = useState("");
   const [confirming, setConfirming] = useState(false);
-  const [confirmDate, setConfirmDate] = useState(utcToday());
+  const [confirmDate, setConfirmDate] = useState(orgToday());
 
   useEffect(() => setStartDate(data?.settings.startDate ?? ""), [data?.settings.startDate]);
   useEffect(() => setCap(data?.settings.maxChargeCents ? centsToDollarString(data.settings.maxChargeCents) : ""), [data?.settings.maxChargeCents]);
@@ -118,7 +115,7 @@ export function AutoChargeSettingsSection({ canManageSettings }: { canManageSett
             onCheckedChange={(value) => {
               if (value) {
                 // Decision 2b: the floor date defaults to the day the switch is turned on, every time it is turned on.
-                setConfirmDate(utcToday());
+                setConfirmDate(orgToday());
                 setConfirming(true);
               } else {
                 save.mutate({ enabled: false });

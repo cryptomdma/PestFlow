@@ -84,6 +84,13 @@ The user should not be forced to think in terms of hidden architecture.
 
 Creating a new customer should feel like **adding a location**. The grouping/account logic should happen in the background.
 
+### 7. A day is the organization's day
+
+Timestamps are stored in UTC. A **day** - today, the day a payment or an invoice falls on, a due date, a range, how old a balance is - is
+read in the organization's time zone (Settings -> Time Zone, US Central by default; Pass 58, C5.5), on the server, on every screen and on
+every document. Code asks `shared/org-time.ts`; it never cuts a day out of a UTC timestamp. A due date is noon of its day. A time of day
+sent to the server carries its zone.
+
 ---
 
 ## Canonical Entity Model
@@ -168,6 +175,7 @@ The canonical customer and service-site record.
 * latitude nullable
 * longitude nullable
 * sqft nullable
+* constructionType nullable (`slab` | `pier_and_beam` | `partial`; Pass 59, FB-041)
 * linearFt nullable
 * source nullable
 
@@ -1302,7 +1310,7 @@ it keys off the recorded line, never off who collected (D4 item 3).
 
 Materials should be modeled as child records, not stuffed into one field.
 
-Material Products are reusable compliance-aware definitions. They should support product identity, EPA number, manufacturer, formulation, active ingredient percentage, restricted-use flag, allowed dilution options, allowed methods, allowed equipment/devices, allowed application areas, defaults, and technician override settings.
+Material Products are reusable compliance-aware definitions. They should support product identity, EPA number, manufacturer, formulation, active ingredient percentage, restricted-use flag, allowed dilution options, allowed methods, allowed equipment/devices, allowed application areas, defaults, and technician override settings. Since Pass 59 (FB-045) a material is consumable unless the office says otherwise; one that is not (live traps, snap traps, tin cats) is equipment expected back.
 
 Product Application rows should be product-driven and capture product, EPA number, dilution, amount/unit, application method, equipment/device, application area, notes, and active ingredient amount.
 
@@ -1680,7 +1688,7 @@ invoices only — agreement revenue on schedule-billed plans still comes solely 
 
 Accounts-receivable aging is computed at read time from the ledger's stored rollups and is never
 stored. An issued Invoice with a balance ages from its **invoice date** - `issuedAt`, the moment it
-became a receivable - in whole UTC calendar days, into **Current (0-30) / 31-60 / 61-90 / Over 90
+became a receivable - in whole calendar days, into **Current (0-30) / 31-60 / 61-90 / Over 90
 days since invoiced**. A DRAFT or VOID owes nothing and does not age; a paid Invoice drops out; a
 partially paid one ages its balance. This is not days past due: `dueDate` decides "overdue" on the
 Invoices screen and nowhere else, and a later Settings toggle may age Net-terms commercial accounts
@@ -1697,7 +1705,7 @@ A **statement** is a customer-facing document generated on request from the ledg
 and stored like an invoice's PDF (`documents`, kind STATEMENT, one row per generation, never
 re-rendered in place; a scheduled monthly statement is a later Settings toggle - C6.3e - and since
 Pass 47 a stored statement can be emailed, the rule in §13 "emailing a statement or a service report"). Three variants: a **location statement** rolls up one Location's ledger over two inclusive
-UTC days - the opening balance (invoices issued before the period less the confirmed applications
+days - the opening balance (invoices issued before the period less the confirmed applications
 and credits made before it), the period's invoices, applications and money received in date
 order, the closing balance, and the aging strip as of the period's end; an **account statement**
 is the same for every Location of the customer, one section each and a rollup - the property
@@ -1723,7 +1731,7 @@ application and a payment recorded in error do not appear. The arithmetic is one
   DRAFT, a VOID Invoice and a no-charge (agreement-covered) Invoice print none of these.
 * **The date is the Invoice's last ledger activity, never today's date**: the last time a payment or credit memo was
   applied to it, a payment applied to it was confirmed, or an application was released from it (by hand, or by a void,
-  a refund or a return) - the UTC day the ledger recorded it, not a typed business date - and the issue date when
+  a refund or a return) - the day the ledger recorded it, not a typed business date - and the issue date when
   there has been none. Nothing in the render reads the clock, so an Invoice that has not changed renders byte for byte
   the same on any day.
 * **A copy is kept only for what goes to a customer, and only when it differs.** At each send - an Invoice's email, a
@@ -1966,7 +1974,7 @@ application and a payment recorded in error do not appear. The arithmetic is one
   that night. A decline the bank calls final, and a charge the bank would approve only with the cardholder present,
   are never tried again. After the last try the job leaves the Invoice to the office: it stays on "Charge cards on
   file", marked Declined and unchecked.
-* **Once a night.** One Invoice is charged at most once per UTC day whatever runs - the schedule, "Run automatic
+* **Once a night.** One Invoice is charged at most once per day whatever runs - the schedule, "Run automatic
   charges now" (`MANAGE_SETTINGS`), two servers - and the whole night runs under one lock. A server that was down
   does not catch up when it starts: a boot never charges, and a job that was not run within hours of its run, or
   after the switch went off, charges nothing. The switch is the only stop.
@@ -2141,9 +2149,9 @@ event's id, so a job that already wrote its Payment answers that Payment.
 
 **The nightly auto-charge (Pass 51, C6.6).** `server/jobs/billing-run.ts` `runNightlyJob` holds one database advisory
 lock for the night: the billing run, then one `runAutoCharge` per organization whose switch is on. A run is one
-transaction under a per-organization lock: an `auto_charge_runs` row (trigger `schedule` | `manual`, the UTC day, the
+transaction under a per-organization lock: an `auto_charge_runs` row (trigger `schedule` | `manual`, the day, the
 provider and mode, who started it, how many were queued, and the held invoices with their reasons as they stood) and one
-`charge_invoice` outbox event per invoice, keyed `auto-charge:<invoiceId>:<UTC day>` - the key is unique, which is what
+`charge_invoice` outbox event per invoice, keyed `auto-charge:<invoiceId>:<day>` - the key is unique, which is what
 makes a second run that night queue nothing for that invoice. The job is the batch charge's, with `collectedByLabel`
 "System (auto-charge)" and no user; its `payment_provider_charges` row carries `autoChargeRunId`, the mark of an
 automatic attempt, and the retry schedule is derived from those rows and their Payments - nothing is stored on the
@@ -2267,10 +2275,11 @@ is set; there is no separate technicians table.
 * passwordHash - never leaves the storage: not in `GET /api/users`, `/api/auth/me` or an audit snapshot
 * role - the KEY of one of the org's role profiles (see "Role profile" below); the four built-in keys are
   `admin` | `manager` | `support` | `technician`, and the office's own profiles add theirs
-* status (`active` | `inactive`) - the **LOGIN flag**: only an `active` user may sign in
+* status (`active` | `inactive`) - the **LOGIN flag**: only an `active` user may sign in or stay signed in
   (`server/auth.ts`). A user created from Settings → Users, or minted by the Pass 38 migration, starts
-  `inactive` with an unusable password hash - no password flow exists yet (C5.9), and a field-only
+  `inactive` with an unusable password hash until they accept an invite (Pass 56, below); a field-only
   technician never needs one
+* passwordSetAt nullable (Pass 56) - when the person last set a password; NULL = never, so they have no login yet
 * phone nullable
 * **The technician block** (Pass 38): `technicianStatus` (`ACTIVE` | `INACTIVE` | `TERMINATED`,
   `shared/technicians.ts`; **NULL means "not a technician"** - the column is the marker, there is no
@@ -2285,7 +2294,22 @@ The two statuses are deliberately separate and never folded: a technician who ne
 ACTIVE; a retired technician is TERMINATED (and their login turned off if they had one). Not on the row,
 although earlier drafts of this section listed them: `hireDate`, `homeAddress`, `licenseNumber` (the
 column is `licenseId`, the ticket's copy `technicianLicenseNumber`), `trainingStatus`, `serviceArea`,
-`forcePasswordReset` and `skills` (Smart Schedule's inputs, Phase 9, when they are built).
+and `skills` (Smart Schedule's inputs, Phase 9, when they are built). `forcePasswordReset` was decided against in Pass 56:
+a reset link does its job.
+
+### Canonical rules - signing in (Pass 56, C5.9)
+
+* **A password is typed only by the person it belongs to.** The office sends a link (`MANAGE_SETTINGS`), by email or copied; nobody
+  types, sees or is told someone else's password, and none is ever in a message, an audit row or a log.
+* **An invite** is for a user who never had a password; setting it turns their login on. **A reset** is for one who has a password and
+  whose login is on. Which one a user gets follows from `passwordSetAt`, never from a choice.
+* **A link works once**, for 7 days (invite) or 24 hours (reset), and at most one per user is live: a new link, a password set or
+  changed, the login turned off and a changed email each withdraw it. Only the token's hash is stored (`user_login_links`).
+* **Forgot password** answers the same for every address and emails an active login only. **Changing one's own password** asks for the
+  current one. Either way every other session of that person ends; turning a login off ends all of them.
+* **The setup password is a dev convenience.** It is in the repository, so it can never be chosen, and in production it opens nothing,
+  no demo login is created, and the server's log carries the first admin's one-time link until somebody with Manage Settings has a
+  password of their own.
 
 ### Canonical rules - technicians are users (Pass 38, C5.7)
 
@@ -2334,6 +2358,10 @@ back to the built-in defaults only while the registry is empty. Rules:
 * Every profile write and every assignment is recorded in the audit log (§17); none is revertable.
 * Where this document says "manager+" / "support+" / "admin", read: the built-in profile named holds
   the permission by default, and the office may give it to any profile.
+* Since Pass 57 (C5.10) the office's work is four permissions: Edit customers, Schedule work, Manage agreements, and
+  View invoices and balances. The built-in support, manager and admin profiles hold them; the technician's does not.
+  Without Schedule work a user works only the visits they lead or support. Reading a customer, a visit and its history
+  is open to every role; reading money is not, except the visit's own price and what is due on it today.
 * The registry is per process, not per org (exact with one organization); keying it by org is Phase 9.
 
 ---
@@ -2374,7 +2402,9 @@ another - with one `update` per agreement and template that moved); it is the fi
 trail and is not revertable. Since Pass 37 (C5.6) the role profiles (`role_profile`: `created` - a clone's row
 naming its source under `clonedFrom` - and `update`, the permission list in both snapshots so the diff names what
 moved) and the users' profile assignments (`user`: `update` with `role` before and after, never the password
-hash) write theirs; neither is revertable. Since Pass 39 (C5.8) every `app_settings` write - the nine Settings
+hash) write theirs; neither is revertable. Since Pass 56 (C5.9) a user's sign-in links and passwords are on the `user` too:
+`login_link_created` / `_revoked` / `_emailed` / `_email_failed` / `_email_bounced` / `_email_complained`, `password_set` (through a
+link; the login flag before and after) and `password_changed` - never a token, a link or a password. Since Pass 39 (C5.8) every `app_settings` write - the nine Settings
 setters behind `PATCH /api/settings/*` - records `app_setting`: `update` on the setting's KEY with the stored value
 before and after (null for a row that did not exist or was deleted), nothing on an unchanged save, never
 revertable (a setting is put back by setting it); the Settings page lists the recent rows org-wide. Since Pass 40

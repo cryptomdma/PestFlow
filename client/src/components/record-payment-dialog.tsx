@@ -1,3 +1,4 @@
+import { orgDayStart, orgToday } from "@shared/org-time";
 import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -29,10 +30,13 @@ export interface RecordPaymentResponse {
   invoice: Invoice | null;
 }
 
+/** Noon of the picked day on the organization's clock - never the day before or after, wherever the browser is. */
+function receivedAtForDay(day: string) {
+  return new Date(orgDayStart(day).getTime() + 12 * 3_600_000).toISOString();
+}
+
 function todayDateInputValue() {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
+  return orgToday();
 }
 
 /**
@@ -106,7 +110,7 @@ export function RecordPaymentDialog({
         locationId,
         method: form.method,
         amountCents,
-        receivedAt: form.receivedAt ? new Date(`${form.receivedAt}T12:00:00`).toISOString() : null,
+        receivedAt: form.receivedAt ? receivedAtForDay(form.receivedAt) : null,
         checkNumber: form.method === "CHECK" ? form.checkNumber || null : null,
         referenceNumber: form.method === "OTHER" ? form.referenceNumber || null : null,
         memo: form.memo || null,

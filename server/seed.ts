@@ -1,18 +1,145 @@
 import { db } from "./db";
-import { customers, contacts, locations, serviceTypes, users, services, appointments, serviceRecords, productApplications, invoices, communications, customerNotes, agreementTemplates, agreementCancellationPolicies, billingProfileTemplates } from "@shared/schema";
+import { customers, contacts, locations, serviceTypes, users, services, appointments, serviceRecords, productApplications, invoices, communications, customerNotes, agreementTemplates, agreementCancellationPolicies, billingPlans, billingProfileTemplates } from "@shared/schema";
 import { and, eq } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { getHeritageOrgId } from "./org-bootstrap";
 import { hashPassword } from "./password";
 
+type SeedTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * The lists a new office starts from - service types, billing profile templates, agreement templates (the bootstraps
+ * write the rest: cancellation policies, billing plans, pests, a tax rate). All of it is Settings: starting points the
+ * office renames, prices and turns off. No person, customer or
+ * money is in here (Pass 60, C5.11). Answers the service types in the order they are written, for the demo data.
+ */
+async function seedSettingsLists(tx: SeedTransaction, orgId: string) {
+  const withOrg = <T extends object>(row: T): T & { orgId: string } => ({ ...row, orgId });
+
+  // Pass 24 (C3.7): each type carries its work kind (shared/service-kind.ts).
+  // The five service types are billable SERVICE work; "Warranty Callback" is
+  // the CALLBACK type - no default price (warranty work at no charge unless
+  // the office prices the instance), and a service created from it must name
+  // the completed service it answers.
+  const types = await tx.insert(serviceTypes).values([
+    { name: "General Pest Control", description: "Standard interior/exterior pest prevention treatment", defaultPriceCents: 12500, estimatedDuration: 45, category: "General", workKind: "SERVICE", opportunityLeadDays: 90, opportunityLabel: "General Pest Follow-up" },
+    { name: "Termite Inspection", description: "Comprehensive WDI/WDO inspection with report", defaultPriceCents: 20000, estimatedDuration: 60, category: "Termite", workKind: "SERVICE", opportunityLeadDays: 365, opportunityLabel: "Annual Termite Renewal" },
+    { name: "Termite Treatment", description: "Liquid or bait station termite treatment", defaultPriceCents: 150000, estimatedDuration: 240, category: "Termite", workKind: "SERVICE", opportunityLeadDays: 365, opportunityLabel: "Termite Renewal" },
+    { name: "Rodent Control", description: "Interior/exterior rodent baiting and exclusion", defaultPriceCents: 17500, estimatedDuration: 60, category: "Rodent", workKind: "SERVICE", opportunityLeadDays: 60, opportunityLabel: "Rodent Follow-up" },
+    { name: "Commercial Kitchen Service", description: "Monthly commercial pest management service", defaultPriceCents: 25000, estimatedDuration: 90, category: "Commercial", workKind: "SERVICE" },
+    { name: "Warranty Callback", description: "Re-treatment or warranty return answering an earlier service - no charge unless priced", defaultPriceCents: null, estimatedDuration: 30, category: "General", workKind: "CALLBACK" },
+  ].map(withOrg)).returning();
+
+  await tx.insert(billingProfileTemplates).values([
+    { name: "Card on File", description: "Recurring auto-charge to a saved card.", billingType: "card", sortOrder: 1 },
+    { name: "ACH Autopay", description: "Recurring auto-draft from a bank account.", billingType: "ach", sortOrder: 2 },
+    { name: "Net 30 Invoice", description: "Emailed invoice, due within 30 days.", billingType: "invoice_terms", defaultInvoiceTerms: "NET_30", sortOrder: 3 },
+    { name: "Due on Receipt", description: "Emailed invoice, due immediately.", billingType: "invoice_terms", defaultInvoiceTerms: "DUE_ON_RECEIPT", sortOrder: 4 },
+  ].map(withOrg));
+
+  // The cancellation policies and billing plans are the agreement bootstrap's, which has run by now; the templates name
+  // them. (The seed used to write its own second set of the policies, and left the plans to the next restart.)
+  const policies = await tx.select().from(agreementCancellationPolicies).where(eq(agreementCancellationPolicies.orgId, orgId));
+  const plans = await tx.select().from(billingPlans).where(eq(billingPlans.orgId, orgId));
+  const policyId = (name: string) => policies.find((policy) => policy.name === name)?.id ?? null;
+  const planId = (name: string) => plans.find((plan) => plan.name === name)?.id ?? null;
+
+  await tx.insert(agreementTemplates).values([
+    {
+      name: "Control Plus",
+      description: "Standard recurring residential pest prevention agreement.",
+      isActive: true,
+      cancellationPolicyId: policyId("Annual Agreement Cancellation"),
+      billingPlanId: planId("Quarterly Recurring"),
+      // Pass 35 (C5.3): the agreement type is a KEY of the org's agreement_types
+      // list (shared/agreement-types.ts AGREEMENT_TYPE_SEED), not free text -
+      // the seed names the seed keys so a fresh database's templates need no
+      // migration ("Residential Recurring" / "Termite Renewal" / "Seasonal
+      // Mosquito" were the labels before the list existed).
+      defaultAgreementType: "PEST_CONTROL",
+      defaultTermUnit: "YEAR",
+      defaultTermInterval: 1,
+      defaultRecurrenceUnit: "QUARTER",
+      defaultRecurrenceInterval: 1,
+      defaultGenerationLeadDays: 14,
+      defaultServiceWindowDays: 7,
+      defaultSchedulingMode: "AUTO_ELIGIBLE",
+      defaultServiceTypeId: types[0].id,
+      defaultServiceTemplateName: "General Pest Control Visit",
+      defaultDurationMinutes: 45,
+      defaultPriceCents: 12500,
+      defaultInstructions: "Exterior perimeter treatment, garage, and common interior touchpoints.",
+      sortOrder: 1,
+      internalCode: "CONTROL_PLUS",
+    },
+    {
+      name: "Sentricon Renewal",
+      description: "Annual termite monitoring and renewal agreement.",
+      isActive: true,
+      cancellationPolicyId: policyId("Termite Agreement Cancellation"),
+      billingPlanId: planId("Annual Prepaid"),
+      defaultAgreementType: "TERMITE",
+      defaultTermUnit: "YEAR",
+      defaultTermInterval: 1,
+      defaultRecurrenceUnit: "YEAR",
+      defaultRecurrenceInterval: 1,
+      defaultGenerationLeadDays: 30,
+      defaultServiceWindowDays: 14,
+      defaultSchedulingMode: "CONTACT_REQUIRED",
+      defaultServiceTypeId: types[1].id,
+      defaultServiceTemplateName: "Annual Termite Inspection",
+      defaultDurationMinutes: 60,
+      defaultPriceCents: 20000,
+      defaultInstructions: "Inspect stations, note activity, and document renewal status.",
+      sortOrder: 2,
+      internalCode: "SENTRICON_RENEWAL",
+    },
+    {
+      name: "Mosquito Seasonal",
+      description: "Warm-season mosquito reduction service template.",
+      isActive: true,
+      cancellationPolicyId: policyId("Seasonal Service Cancellation"),
+      billingPlanId: planId("Monthly Recurring"),
+      defaultAgreementType: "MOSQUITO",
+      defaultTermUnit: "YEAR",
+      defaultTermInterval: 1,
+      defaultRecurrenceUnit: "MONTH",
+      defaultRecurrenceInterval: 1,
+      defaultGenerationLeadDays: 7,
+      defaultServiceWindowDays: 5,
+      defaultSchedulingMode: "AUTO_ELIGIBLE",
+      defaultServiceTypeId: types[0].id,
+      defaultServiceTemplateName: "Mosquito Yard Treatment",
+      defaultDurationMinutes: 35,
+      defaultPriceCents: 9500,
+      defaultInstructions: "Treat harborage, standing water edges, and fence-line foliage.",
+      sortOrder: 3,
+      internalCode: "MOSQUITO_SEASONAL",
+    },
+  ].map(withOrg));
+
+  return types;
+}
+
+// An empty database gets the settings lists. A dev boot adds demo customers, technicians, visits and invoices to them;
+// a production boot adds nothing (Pass 60, C5.11 - it used to). Once: service types are never deleted, so a database
+// that has any has been here before.
 export async function seedDatabase() {
   const orgId = await getHeritageOrgId();
   const withOrg = <T extends object>(row: T): T & { orgId: string } => ({ ...row, orgId });
 
   const existingCustomers = await db.select().from(customers).where(eq(customers.orgId, orgId));
   if (existingCustomers.length > 0) return;
+  const [existingType] = await db.select({ id: serviceTypes.id }).from(serviceTypes).where(eq(serviceTypes.orgId, orgId)).limit(1);
+  if (existingType) return;
 
-  console.log("Seeding database...");
+  const [st1, st2, st3, st4, st5] = await db.transaction((tx) => seedSettingsLists(tx, orgId));
+  if (process.env.NODE_ENV === "production") {
+    console.log("Settings lists seeded: service types, billing profile templates and agreement templates. No customers - this is a production start.");
+    return;
+  }
+
+  console.log("Seeding demo data...");
 
   const [c1, c2, c3, c4, c5] = await db.insert(customers).values([
     { firstName: "James", lastName: "Peterson", companyName: null, email: "james.peterson@email.com", phone: "(555) 234-5678", customerType: "residential", status: "active", notes: "Monthly pest prevention plan. Has a dog - use pet-safe products." },
@@ -49,27 +176,6 @@ export async function seedDatabase() {
     { customerId: null, locationId: l1.id, scope: "LOCATION", pinned: false, body: "Check garage eaves for wasp nests in summer months.", createdBy: "Sam Torres" },
   ].map(withOrg));
 
-  // Pass 24 (C3.7): each type carries its work kind (shared/service-kind.ts).
-  // The five service types are billable SERVICE work; "Warranty Callback" is
-  // the CALLBACK type - no default price (warranty work at no charge unless
-  // the office prices the instance), and a service created from it must name
-  // the completed service it answers.
-  const [st1, st2, st3, st4, st5] = await db.insert(serviceTypes).values([
-    { name: "General Pest Control", description: "Standard interior/exterior pest prevention treatment", defaultPriceCents: 12500, estimatedDuration: 45, category: "General", workKind: "SERVICE", opportunityLeadDays: 90, opportunityLabel: "General Pest Follow-up" },
-    { name: "Termite Inspection", description: "Comprehensive WDI/WDO inspection with report", defaultPriceCents: 20000, estimatedDuration: 60, category: "Termite", workKind: "SERVICE", opportunityLeadDays: 365, opportunityLabel: "Annual Termite Renewal" },
-    { name: "Termite Treatment", description: "Liquid or bait station termite treatment", defaultPriceCents: 150000, estimatedDuration: 240, category: "Termite", workKind: "SERVICE", opportunityLeadDays: 365, opportunityLabel: "Termite Renewal" },
-    { name: "Rodent Control", description: "Interior/exterior rodent baiting and exclusion", defaultPriceCents: 17500, estimatedDuration: 60, category: "Rodent", workKind: "SERVICE", opportunityLeadDays: 60, opportunityLabel: "Rodent Follow-up" },
-    { name: "Commercial Kitchen Service", description: "Monthly commercial pest management service", defaultPriceCents: 25000, estimatedDuration: 90, category: "Commercial", workKind: "SERVICE" },
-    { name: "Warranty Callback", description: "Re-treatment or warranty return answering an earlier service - no charge unless priced", defaultPriceCents: null, estimatedDuration: 30, category: "General", workKind: "CALLBACK" },
-  ].map(withOrg)).returning();
-
-  await db.insert(billingProfileTemplates).values([
-    { name: "Card on File", description: "Recurring auto-charge to a saved card.", billingType: "card", sortOrder: 1 },
-    { name: "ACH Autopay", description: "Recurring auto-draft from a bank account.", billingType: "ach", sortOrder: 2 },
-    { name: "Net 30 Invoice", description: "Emailed invoice, due within 30 days.", billingType: "invoice_terms", defaultInvoiceTerms: "NET_30", sortOrder: 3 },
-    { name: "Due on Receipt", description: "Emailed invoice, due immediately.", billingType: "invoice_terms", defaultInvoiceTerms: "DUE_ON_RECEIPT", sortOrder: 4 },
-  ].map(withOrg));
-
   // Pass 38 (C5.7): the two demo technicians are users rows with a technician
   // status - field-only (login inactive, an unusable hash, no password) until
   // the office turns a login on; every placement and ticket below names them.
@@ -77,145 +183,6 @@ export async function seedDatabase() {
     { firstName: "Jake", lastName: "Miller", email: "jake@pestflow.local", passwordHash: await hashPassword(randomBytes(32).toString("hex")), role: "technician", status: "inactive", licenseId: "TX-PCO-1001", color: "#2563eb", technicianStatus: "ACTIVE" },
     { firstName: "Sam", lastName: "Torres", email: "sam@pestflow.local", passwordHash: await hashPassword(randomBytes(32).toString("hex")), role: "technician", status: "inactive", licenseId: "TX-PCO-1002", color: "#16a34a", technicianStatus: "ACTIVE" },
   ].map(withOrg)).returning();
-
-  const [noFeePolicy, annualPolicy, seasonalPolicy, termitePolicy] = await db.insert(agreementCancellationPolicies).values([
-    {
-      name: "No Fee Cancellation",
-      description: "No cancellation fee. Used for custom or goodwill cancellation handling.",
-      isActive: true,
-      cancellationFeeType: "NONE",
-      noticeDays: 0,
-      effectiveDateMode: "IMMEDIATE",
-      cancelPendingServicesDefault: true,
-      cancelScheduledAppointmentsDefault: false,
-      closeOpenOpportunitiesDefault: false,
-      createRetentionOpportunityDefault: false,
-      allowManagerOverride: true,
-      requiresOverrideReason: true,
-      termsSummary: "No fee is charged. Review pending services, scheduled appointments, and opportunities before confirming cancellation.",
-    },
-    {
-      name: "Annual Agreement Cancellation",
-      description: "Standard annual recurring service cancellation terms.",
-      isActive: true,
-      cancellationFeeType: "FLAT",
-      cancellationFeeAmountCents: 9900,
-      noticeDays: 30,
-      effectiveDateMode: "CUSTOM",
-      cancelPendingServicesDefault: true,
-      cancelScheduledAppointmentsDefault: true,
-      closeOpenOpportunitiesDefault: true,
-      createRetentionOpportunityDefault: true,
-      defaultRetentionFollowUpDays: 7,
-      allowManagerOverride: true,
-      requiresOverrideReason: true,
-      termsSummary: "Annual agreements require notice. Cancellation may include a flat fee and review of pending generated services and scheduled appointments.",
-    },
-    {
-      name: "Seasonal Service Cancellation",
-      description: "Seasonal agreement cancellation terms.",
-      isActive: true,
-      cancellationFeeType: "NONE",
-      noticeDays: 0,
-      effectiveDateMode: "IMMEDIATE",
-      cancelPendingServicesDefault: true,
-      cancelScheduledAppointmentsDefault: true,
-      closeOpenOpportunitiesDefault: true,
-      createRetentionOpportunityDefault: false,
-      allowManagerOverride: true,
-      requiresOverrideReason: true,
-      termsSummary: "Seasonal service can be cancelled immediately. Pending generated services and scheduled appointments should generally be cancelled.",
-    },
-    {
-      name: "Termite Agreement Cancellation",
-      description: "Termite monitoring and renewal cancellation terms.",
-      isActive: true,
-      cancellationFeeType: "MANUAL",
-      noticeDays: 30,
-      effectiveDateMode: "CUSTOM",
-      cancelPendingServicesDefault: true,
-      cancelScheduledAppointmentsDefault: false,
-      closeOpenOpportunitiesDefault: true,
-      createRetentionOpportunityDefault: true,
-      defaultRetentionFollowUpDays: 14,
-      allowManagerOverride: true,
-      requiresOverrideReason: true,
-      termsSummary: "Termite cancellations require review because monitoring, renewal status, and customer retention risk may vary by property.",
-    },
-  ].map(withOrg)).returning();
-
-  void noFeePolicy;
-
-  await db.insert(agreementTemplates).values([
-    {
-      name: "Control Plus",
-      description: "Standard recurring residential pest prevention agreement.",
-      isActive: true,
-      cancellationPolicyId: annualPolicy.id,
-      // Pass 35 (C5.3): the agreement type is a KEY of the org's agreement_types
-      // list (shared/agreement-types.ts AGREEMENT_TYPE_SEED), not free text -
-      // the seed names the seed keys so a fresh database's templates need no
-      // migration ("Residential Recurring" / "Termite Renewal" / "Seasonal
-      // Mosquito" were the labels before the list existed).
-      defaultAgreementType: "PEST_CONTROL",
-      defaultTermUnit: "YEAR",
-      defaultTermInterval: 1,
-      defaultRecurrenceUnit: "QUARTER",
-      defaultRecurrenceInterval: 1,
-      defaultGenerationLeadDays: 14,
-      defaultServiceWindowDays: 7,
-      defaultSchedulingMode: "AUTO_ELIGIBLE",
-      defaultServiceTypeId: st1.id,
-      defaultServiceTemplateName: "General Pest Control Visit",
-      defaultDurationMinutes: 45,
-      defaultPriceCents: 12500,
-      defaultInstructions: "Exterior perimeter treatment, garage, and common interior touchpoints.",
-      sortOrder: 1,
-      internalCode: "CONTROL_PLUS",
-    },
-    {
-      name: "Sentricon Renewal",
-      description: "Annual termite monitoring and renewal agreement.",
-      isActive: true,
-      cancellationPolicyId: termitePolicy.id,
-      defaultAgreementType: "TERMITE",
-      defaultTermUnit: "YEAR",
-      defaultTermInterval: 1,
-      defaultRecurrenceUnit: "YEAR",
-      defaultRecurrenceInterval: 1,
-      defaultGenerationLeadDays: 30,
-      defaultServiceWindowDays: 14,
-      defaultSchedulingMode: "CONTACT_REQUIRED",
-      defaultServiceTypeId: st2.id,
-      defaultServiceTemplateName: "Annual Termite Inspection",
-      defaultDurationMinutes: 60,
-      defaultPriceCents: 20000,
-      defaultInstructions: "Inspect stations, note activity, and document renewal status.",
-      sortOrder: 2,
-      internalCode: "SENTRICON_RENEWAL",
-    },
-    {
-      name: "Mosquito Seasonal",
-      description: "Warm-season mosquito reduction service template.",
-      isActive: true,
-      cancellationPolicyId: seasonalPolicy.id,
-      defaultAgreementType: "MOSQUITO",
-      defaultTermUnit: "YEAR",
-      defaultTermInterval: 1,
-      defaultRecurrenceUnit: "MONTH",
-      defaultRecurrenceInterval: 1,
-      defaultGenerationLeadDays: 7,
-      defaultServiceWindowDays: 5,
-      defaultSchedulingMode: "AUTO_ELIGIBLE",
-      defaultServiceTypeId: st1.id,
-      defaultServiceTemplateName: "Mosquito Yard Treatment",
-      defaultDurationMinutes: 35,
-      defaultPriceCents: 9500,
-      defaultInstructions: "Treat harborage, standing water edges, and fence-line foliage.",
-      sortOrder: 3,
-      internalCode: "MOSQUITO_SEASONAL",
-    },
-  ].map(withOrg));
 
   const now = new Date();
   const twoDaysAgo = new Date(now.getTime() - 2 * 86400000);

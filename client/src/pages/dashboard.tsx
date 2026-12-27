@@ -5,13 +5,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Calendar, ClipboardList, DollarSign, FileText, MessageSquare, Settings, Users, BarChart3 } from "lucide-react";
 import { formatCents } from "@shared/money";
+import { useAuth, useCan } from "@/hooks/use-auth";
+import { canOpenPage } from "@/lib/page-access";
+import { PERMISSIONS } from "@shared/permissions";
 import type { Appointment, Customer, Invoice, ServiceRecord, Communication } from "@shared/schema";
 
 export default function Dashboard() {
+  const { user } = useAuth();
+  const canViewBilling = useCan(PERMISSIONS.VIEW_BILLING);
   const { data: customers, isLoading: customersLoading } = useQuery<Customer[]>({ queryKey: ["/api/customers"] });
   const { data: appointments, isLoading: appointmentsLoading } = useQuery<Appointment[]>({ queryKey: ["/api/appointments"] });
   const { data: services, isLoading: servicesLoading } = useQuery<ServiceRecord[]>({ queryKey: ["/api/service-records"] });
-  const { data: invoices, isLoading: invoicesLoading } = useQuery<Invoice[]>({ queryKey: ["/api/invoices"] });
+  const { data: invoices, isLoading: invoicesLoading } = useQuery<Invoice[]>({ queryKey: ["/api/invoices"], enabled: canViewBilling });
   const { data: communications, isLoading: communicationsLoading } = useQuery<Communication[]>({ queryKey: ["/api/all-communications"] });
 
   const loading = customersLoading || appointmentsLoading || servicesLoading || invoicesLoading || communicationsLoading;
@@ -33,7 +38,7 @@ export default function Dashboard() {
     { title: "Communications", href: "/communications", icon: MessageSquare, stat: `${communicationsCount} logged` },
     { title: "Reports", href: "/reports", icon: BarChart3 },
     { title: "Settings", href: "/settings", icon: Settings },
-  ];
+  ].filter((item) => canOpenPage(user?.role, item.href));
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto">
@@ -61,12 +66,14 @@ export default function Dashboard() {
           </CardHeader>
           <CardContent>{loading ? <Skeleton className="h-8 w-20" /> : <p className="text-2xl font-bold">{completedServices}</p>}</CardContent>
         </Card>
+        {canViewBilling ? (
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium flex items-center gap-2"><DollarSign className="h-4 w-4" /> Paid Invoices</CardTitle>
           </CardHeader>
           <CardContent>{loading ? <Skeleton className="h-8 w-24" /> : <p className="text-2xl font-bold">{formatCents(paidRevenueCents)}</p>}</CardContent>
         </Card>
+        ) : null}
       </div>
 
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">

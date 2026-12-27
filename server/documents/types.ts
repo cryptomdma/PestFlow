@@ -47,7 +47,7 @@ export interface InvoiceDocumentContext {
   /** Money applied to the invoice and still awaiting confirmation - printed, never counted. */
   pendingAppliedCents: number;
   /**
-   * Pass 50 (C6.3h): the UTC day the paid / balance figures last changed in
+   * Pass 50 (C6.3h): the day the paid / balance figures last changed in
    * the ledger - the last application, confirmation or release on this
    * invoice, as the ledger recorded it; the issue date when there has been
    * none. Printed as "Balance as of <date>". NOT today's date, so an invoice
@@ -104,7 +104,7 @@ export interface StatementDocumentParty {
 }
 
 interface StatementDocumentBase {
-  /** The UTC day the statement was generated - printed as the statement date, and what the PDF's dates are pinned to. */
+  /** The day the statement was generated - printed as the statement date, and what the PDF's dates are pinned to. */
   statementDate: string;
   /** The customer's display name (company first). */
   customerName: string;
@@ -144,7 +144,7 @@ export interface ServiceReportMaterialLine {
 }
 
 export interface ServiceReportDocumentContext {
-  /** The UTC day of the service (YYYY-MM-DD) - printed, and what the PDF's dates are pinned to. */
+  /** The day of the service (YYYY-MM-DD) - printed, and what the PDF's dates are pinned to. */
   serviceDate: string;
   /** True for the render-only preview of an unposted ticket: the header says so and nothing is stored. */
   preview: boolean;

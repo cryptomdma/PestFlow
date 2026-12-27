@@ -1,3 +1,6 @@
+import { getOrgTimeZone } from "./org-time";
+import { describeLoginLinkTtl, type LoginLinkPurpose } from "./user-login";
+
 // Pass 46 (PLAN_ROADMAP_V2.md C6.3): email delivery - the vocabulary the
 // server, the port (server/integrations/email/) and the client share.
 //
@@ -86,7 +89,7 @@ export interface SendEmailJobResult {
 }
 
 /** What a message carries (email_messages.kind). */
-export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE", "CHARGE_DECLINE_NOTICE"] as const;
+export const EMAIL_MESSAGE_KINDS = ["INVOICE", "STATEMENT", "SERVICE_REPORT", "PAYMENT_RECEIPT", "REFUND_NOTICE", "PAYMENT_RETURN_NOTICE", "CHARGE_DECLINE_NOTICE", "USER_INVITE", "PASSWORD_RESET"] as const;
 export type EmailMessageKind = (typeof EMAIL_MESSAGE_KINDS)[number];
 
 /** app_settings keys of the automatic messages (Pass 48, decisions 2a / 5b; Pass 51, decision 6c - the decline notice of an AUTOMATIC charge). "on" | "off"; no row = off. */
@@ -106,7 +109,7 @@ export interface PaymentEmailSettings {
   declineNotices: boolean;
   /** Pass 52 (C6.3d): the nightly job emails the invoices its billing run issued, before it charges anything. */
   nightlyInvoices: boolean;
-  /** Only invoices issued on or after this UTC day are emailed by the night (YYYY-MM-DD); set to today when the switch is turned on. Null until then. */
+  /** Only invoices issued on or after this day are emailed by the night (YYYY-MM-DD); set to today when the switch is turned on. Null until then. */
   nightlyInvoicesStartDate: string | null;
   /** Pass 53 (C6.3g): which kinds of payment send the automatic receipt while `receipts` is on. */
   receiptKinds: Record<ReceiptPaymentKind, boolean>;
@@ -349,7 +352,7 @@ export interface UnsentInvoiceItem {
   invoiceNumber: string;
   customerName: string;
   locationName: string | null;
-  /** The UTC day it was issued (YYYY-MM-DD). */
+  /** The day it was issued (YYYY-MM-DD). */
   issuedOn: string;
   balanceDueCents: number;
   source: UnsentInvoiceSource;
@@ -864,7 +867,7 @@ export interface InvoiceEmailTemplateInput {
   payLinkExpiresAt: string | Date | null;
   remitToPhone: string | null;
   note: string | null;
-  /** Pass 52 (decision 5b): the nightly auto-charge will take this invoice - the message says so and carries no pay link. `on` is the UTC day (YYYY-MM-DD), null when a charge is already under way. */
+  /** Pass 52 (decision 5b): the nightly auto-charge will take this invoice - the message says so and carries no pay link. `on` is the day (YYYY-MM-DD), null when a charge is already under way. */
   autoCharge?: { cardLabel: string; on: string | null } | null;
   /** Pass 54: the organization's wording; absent or null = the built-in wording. */
   wording?: InvoiceEmailWording | null;
@@ -883,14 +886,15 @@ function money(cents: number): string {
   return `${sign}$${dollars}.${String(abs % 100).padStart(2, "0")}`;
 }
 
-// Date-only values are UTC everywhere in PestFlow; a timestamp (a link's
-// expiry) is printed as its UTC day too, so the same message reads the same
-// from any server.
+// A day (YYYY-MM-DD) is printed as it is; a timestamp (a link's expiry, a
+// payment's arrival) as the organization's day (Pass 58), so the same message
+// reads the same from any server.
 function day(value: string | Date | null): string | null {
   if (!value) return null;
-  const date = value instanceof Date ? value : new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value);
+  const isDay = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = new Date(isDay ? `${value}T00:00:00Z` : value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: isDay ? "UTC" : getOrgTimeZone() });
 }
 
 function escapeHtml(value: string): string {
@@ -1252,4 +1256,50 @@ export function buildChargeDeclineNoticeEmail(input: ChargeDeclineNoticeTemplate
   const linkText = `Pay online: ${input.payLinkUrl}${expires ? ` (good until ${expires})` : ""}`;
   const linkHtml = `<p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;"><a href="${escapeHtml(input.payLinkUrl)}" style="display:inline-block;padding:10px 18px;background:#1f2937;color:#ffffff;text-decoration:none;border-radius:6px;">Pay online</a>${expires ? ` <span style="color:#6b7280;">(good until ${escapeHtml(expires)})</span>` : ""}</p>`;
   return { subject, text: [head.text, linkText, tail.text].join("\n\n"), html: `${head.html}${linkHtml}${tail.html}` };
+}
+
+// ---------------------------------------------------------------------------
+// Pass 56 (C5.9): a sign-in invite and a password reset - the only messages to
+// the organization's own people. One link, no attachment, never a password.
+// They carry no office copy (officeCopyKindOf answers null): the link is the
+// person's own.
+// ---------------------------------------------------------------------------
+
+export function isLoginEmailKind(kind: string): boolean {
+  return kind === "USER_INVITE" || kind === "PASSWORD_RESET";
+}
+
+export function loginLinkEmailSubject(orgName: string, purpose: LoginLinkPurpose): string {
+  return purpose === "INVITE" ? `Set up your ${orgName} login` : `Set a new password for ${orgName}`;
+}
+
+export interface LoginLinkEmailTemplateInput {
+  orgName: string;
+  firstName: string;
+  purpose: LoginLinkPurpose;
+  /** The address they sign in with. */
+  email: string;
+  url: string;
+}
+
+export function buildLoginLinkEmail(input: LoginLinkEmailTemplateInput): BuiltEmail {
+  const invite = input.purpose === "INVITE";
+  const label = invite ? "Set your password" : "Set a new password";
+  const good = `The link works once and is good for ${describeLoginLinkTtl(input.purpose)}.`;
+  const before = [
+    input.firstName.trim() ? `Hello ${input.firstName.trim()},` : "Hello,",
+    invite
+      ? `${input.orgName} has set up a PestFlow login for you. You will sign in with this address, ${input.email}.`
+      : `Someone asked for a new password for your ${input.orgName} login, ${input.email}.`,
+  ];
+  const after = invite
+    ? [good, `If you were not expecting this, you can ignore it.`, `Thank you,\n${input.orgName}`]
+    : [good, "If you did not ask for this, you can ignore it. Your password stays as it is.", `Thank you,\n${input.orgName}`];
+  const subject = loginLinkEmailSubject(input.orgName, input.purpose);
+  const top = plainEmail(subject, before);
+  const bottom = plainEmail(subject, after);
+  const button =
+    `<p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;"><a href="${escapeHtml(input.url)}" style="display:inline-block;padding:10px 18px;background:#1f2937;color:#ffffff;text-decoration:none;border-radius:6px;">${label}</a></p>` +
+    `<p style="margin:0 0 14px 0;color:#6b7280;font-family:Arial,Helvetica,sans-serif;font-size:12px;">Or copy this address into your browser: ${escapeHtml(input.url)}</p>`;
+  return { subject, text: `${top.text}\n\n${label}: ${input.url}\n\n${bottom.text}`, html: `${top.html}${button}${bottom.html}` };
 }

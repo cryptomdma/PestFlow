@@ -34,11 +34,14 @@ export function ServiceReportActions({
   record,
   locationName = null,
   compact = false,
+  iconOnly = false,
 }: {
   record: Pick<ServiceRecord, "id" | "serviceDate">;
   /** Names the downloaded file (service-report-<date>-<location>.pdf); the route names it the same way when this is unknown. */
   locationName?: string | null;
   compact?: boolean;
+  /** Pass 59 (FB-048): full-size buttons with the icon alone; the words are the hover text. */
+  iconOnly?: boolean;
 }) {
   const sizeClass = compact ? "h-6 px-2 text-xs" : undefined;
   const iconClass = compact ? "h-3 w-3" : "h-3 w-3 mr-1";
@@ -47,27 +50,28 @@ export function ServiceReportActions({
       <Button
         type="button"
         variant="outline"
-        size="sm"
+        size={iconOnly ? "icon" : "sm"}
         className={sizeClass}
         onClick={() => window.open(serviceReportUrl(record), "_blank", "noopener")}
         title="Open the service report PDF in a new tab - the customer-facing summary of this ticket"
+        aria-label="Open the service report PDF"
         data-testid={`button-open-service-report-${record.id}`}
       >
-        <FileText className={iconClass} /> {compact ? "" : "Service Report"}
+        <FileText className={iconOnly ? "h-4 w-4" : iconClass} /> {compact || iconOnly ? "" : "Service Report"}
       </Button>
       <Button
         type="button"
-        variant="ghost"
-        size="sm"
-        className={compact ? "h-6 w-6 p-0" : "h-8 w-8 p-0"}
+        variant={iconOnly ? "outline" : "ghost"}
+        size={iconOnly ? "icon" : "sm"}
+        className={iconOnly ? undefined : compact ? "h-6 w-6 p-0" : "h-8 w-8 p-0"}
         onClick={() => downloadServiceReport(record, locationName)}
         title="Download the service report PDF"
         aria-label="Download the service report PDF"
         data-testid={`button-download-service-report-${record.id}`}
       >
-        <Download className="h-3 w-3" />
+        <Download className={iconOnly ? "h-4 w-4" : "h-3 w-3"} />
       </Button>
-      <DocumentSendControl target={{ kind: "serviceReport", serviceRecordId: record.id }} compact={compact} />
+      <DocumentSendControl target={{ kind: "serviceReport", serviceRecordId: record.id }} compact={compact} iconOnly={iconOnly} />
     </>
   );
 }
@@ -85,7 +89,7 @@ export interface ServiceReportPreviewBody {
   serviceId: string;
   appointmentId?: string | null;
   technicianId?: string | null;
-  /** The ticket's service date as the post sends it (a datetime-local string or an ISO instant). */
+  /** The ticket's service date as the post sends it (an ISO instant). */
   serviceDate: string;
   serviceTypeId?: string | null;
   notes?: string | null;

@@ -1,3 +1,4 @@
+import { getOrgTimeZone, orgToday } from "@shared/org-time";
 import cron from "node-cron";
 import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -7,10 +8,6 @@ import { NIGHTLY_INVOICE_EMAIL_SETTING_KEYS } from "@shared/email";
 import { kickOutboxWorker } from "./outbox-worker";
 import { isScheduleBilledPlan, resolveBillingPlanCharge } from "@shared/billing-plan";
 import { advanceAgreementDate, createOrgScopedStorage } from "../storage";
-
-function todayDateOnly(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export interface BillingRunResult {
   due: number;
@@ -27,7 +24,7 @@ export interface BillingRunResult {
 // in this function's own control flow, so a crash mid-run and a re-trigger
 // both resolve correctly on the next pass.
 export async function runBillingCycle(): Promise<BillingRunResult> {
-  const today = todayDateOnly();
+  const today = orgToday();
   const dueAgreements = await db
     .select()
     .from(agreements)
@@ -192,8 +189,13 @@ export async function runNightlyJob(): Promise<{ billing: BillingRunResult; invo
   });
 }
 
+let nightlyTask: ReturnType<typeof cron.schedule> | null = null;
+
+// Pass 58 (C5.5): 3 AM on the organization's clock, wherever the server runs - an hour that exists exactly once every
+// night, also when the clocks change (2 AM does not). Called again when Settings changes the zone.
 export function scheduleBillingRun(): void {
-  cron.schedule("0 2 * * *", () => {
+  void nightlyTask?.destroy();
+  nightlyTask = cron.schedule("0 3 * * *", () => {
     runNightlyJob()
       .then((result) => {
         if (!result) {
@@ -205,5 +207,5 @@ export function scheduleBillingRun(): void {
         if (result.autoCharge.orgs > 0) console.log(`Auto-charge run complete: ${JSON.stringify(result.autoCharge)}`);
       })
       .catch((err) => console.error("Nightly job failed:", err));
-  });
+  }, { timezone: getOrgTimeZone() });
 }

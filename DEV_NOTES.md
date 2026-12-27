@@ -370,7 +370,7 @@ Due $0.00" after it reopened. It is rendered at every request now (next section)
 `SELECT invoice_id, count(*) FROM documents WHERE kind = 'INVOICE' GROUP BY invoice_id HAVING count(*) > 1` lists the
 invoices with more than one kept copy; `SELECT m.id, m.kind, d.invoice_id, d.content_hash FROM email_message_documents e
 JOIN email_messages m ON m.id = e.message_id JOIN documents d ON d.id = e.document_id` the copies a notice carried. The
-dates are UTC days until the org timezone exists (C5.5).
+dates are days in the time zone of Settings -> Time Zone (Pass 58).
 
 ### The nightly auto-charge - Pass 51 (C6.6)
 
@@ -406,8 +406,8 @@ restart: the switch is off, and no card has an authorization on record.
 auto_charge_runs r ORDER BY r.created_at DESC` lists the runs; `SELECT c.invoice_id, p.status, p.failure_code, p.created_at
 FROM payment_provider_charges c JOIN payments p ON p.id = c.payment_id WHERE c.auto_charge_run_id IS NOT NULL ORDER BY
 p.created_at` every automatic try; `SELECT brand, last4, auto_charge_authorized_at, auto_charge_authorized_by_label,
-auto_charge_authorization_method FROM payment_methods WHERE status = 'active'` the authorizations. The job runs at 02:00
-server time and "today", the due date and the retry days are UTC days until the org timezone exists (C5.5).
+auto_charge_authorization_method FROM payment_methods WHERE status = 'active'` the authorizations. The job runs at 3 AM
+in the time zone of Settings -> Time Zone, and "today", the due date and the retry days are days there (Pass 58).
 
 **Routing failed payments to the AR person** (the owner's review of Pass 51, B7 - no code, a rule you add): Settings →
 Opportunities → Assignment rules → add a rule with category **Billing**, any work type, any zone, any source, and the
@@ -529,6 +529,80 @@ It was verified against the test double only: whether Resend names the bounced r
 not in its documentation, so the first real bounce of an office address is worth a look (Settings → Email, recent
 messages: the customer's message should still read Sent / Delivered, with a History row "The office's copy of an email
 did not arrive").
+
+### Passwords and invites - Pass 56 (C5.9)
+
+**Restart `npm run dev:full` after the merge.** The first restart prints three lines - `[auth-bootstrap] Pass 56: added column
+users.password_set_at ...`, `[user-login-bootstrap] created table user_login_links`, `[email-bootstrap] added column
+email_messages.user_id` - and nothing after that. The four demo logins keep `ChangeMe123!` on your machine. `APP_BASE_URL` must be in
+`.env` (it is, since Pass 44).
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- **Settings → Users and technicians**: each row says "Login on", "Login off", "Invited" or "No login yet", with **Invite** or **Reset
+  password** beside Edit (not on your own row).
+- **Add User** with your own second address, role Technician. The invite box opens by itself: **Email it** or **Copy link**; **Not now**
+  leaves them without a login. With the test redirect on, an emailed link goes to that address, and the box says so.
+- Open the copied link in a private window (in your own window it signs you out of admin and in as them): the company, the name, two
+  password boxes. Save and you are in, as them. Open the same link again: it says it was already used.
+- Turn their login off (Edit): their window is signed out at its next click.
+- The key beside your name, bottom left: **Change password**. Do this for the admin login before anyone else can reach the server.
+- Sign out, **Forgot password?**, type an address: the same answer for any address; the mail comes only to a login that is on.
+
+**In production** no demo login exists and `ChangeMe123!` opens nothing. The server's log prints one link to set the first admin's
+password (`APP_BASE_URL` must be set). Then change that user's email from `admin@heritage.local` to yours in Settings → Users.
+
+`SELECT email, status, password_set_at FROM users` shows where each login stands (no date = no login yet).
+
+### What each role may do - Pass 57 (C5.10)
+
+**Restart `npm run dev:full` after the merge.** The first restart prints four lines - `[role-profile-bootstrap] Pass 57: ... granted to
+...` - and nothing after that. No new env, no new table.
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- Sign in as `tech@heritage.local`: you land on the Tech View. The menu has Customers, Tech View, Service History, Communications and
+  Settings. Open a customer: no Edit, Add or Invoices tab, no balances; a phone number dials.
+- Work a visit as the technician: time in, add a service, post, collect, ask to reschedule. All as before.
+- Sign in as `support@heritage.local`: everything as before.
+- **Settings -> Roles**: four new boxes - Edit customers, Schedule work, Manage agreements, View invoices and balances. Tick one for
+  Technician, sign in again as the technician, and that work is there. Tick Manage agreements for technicians who sell.
+
+`SELECT p.key, x.permission FROM role_profile_permissions x JOIN role_profiles p ON p.id = x.profile_id WHERE x.permission IN
+('edit_customers','schedule_work','manage_agreements','view_billing') ORDER BY 1, 2` shows who holds what.
+
+### What day it is - Pass 58 (C5.5)
+
+**Restart `npm run dev:full` after the merge.** The first restart may print one line - `[invoice-bootstrap] Pass 58: N invoice due
+date(s) moved ...` - and nothing after that. No new env, no new table.
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- **Settings -> Time Zone** says Central.
+- After 6 PM: record a payment. On Payments and on the customer it carries today's date, and Collections for today counts it.
+- After 6 PM: issue an invoice. The invoice, its PDF and Reports -> aging say today.
+- Post a ticket: the date and time on it are the ones you saw while posting.
+
+`SELECT value FROM app_settings WHERE key = 'org_time_zone'` answers no row until someone changes the zone. To test a day from code,
+import `orgToday` / `orgDayKey` from `shared/org-time.ts`; `toISOString().slice(0, 10)` is the UTC day and wrong after 6 PM.
+
+### The ticket review screen - Pass 59 (C3.8)
+
+**Restart `npm run dev:full` after the merge.** Two columns are added without a line in the log. No new env.
+
+**What to check by hand** (nobody has seen it on a screen, and the width is the point of it):
+- **Ticket Review**: open a posted ticket. Nothing scrolls sideways, at the window size you work at. The bottom row is five icons and
+  Finalize; hover each icon.
+- In the queue, clicking beside a customer's name opens the ticket; clicking the name opens the customer.
+- **A location -> Edit**: Construction, beside Sq Ft. It shows on the location once set.
+- **Settings -> Material Products -> Edit**: Consumable is ticked. Untick it on a trap; the list says "Not consumable".
+
+### A clean first production start - Pass 60 (C5.11)
+
+**Restart `npm run dev:full` after the merge.** Nothing prints and nothing changes on a development database. `GOING_LIVE.md` is the list to
+follow, part 1 for the test on screen.
+
+- To see a production start on this machine: create an empty database, `npm run db:push` against it, `npm run build`, then `npm run start` with
+  `DATABASE_URL`, `SESSION_SECRET` and `APP_BASE_URL` set. Signing in needs HTTPS, so on localhost the page opens and the sign-in does not hold.
+- The demo data goes into a development database that has no service types and no customers.
+- The server's `/api` log lines carry the answers in development only.
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

@@ -12,6 +12,7 @@
 export const APP_SETTING_AUDIT_ENTITY_TYPE = "app_setting";
 
 export const APP_SETTING_KEY_LABELS: Record<string, string> = {
+  org_time_zone: "Time zone",
   service_time_tracking_mode: "Service time tracking",
   appointment_cancel_reschedule_reasons: "Appointment cancel / reschedule reasons",
   ticket_reopen_reasons: "Ticket reopen reasons",

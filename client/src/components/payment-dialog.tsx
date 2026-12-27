@@ -1,3 +1,4 @@
+import { orgDayKey } from "@shared/org-time";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +19,7 @@ import { RefundPaymentDialog } from "@/components/refund-payment-dialog";
 import { centsToDollarString, dollarsToCents, formatCents } from "@shared/money";
 
 import { can, PERMISSIONS } from "@shared/permissions";
-import { formatPaymentMethod, formatPaymentStatus, isPartiallyRefunded, paymentHoldsValue, utcDayKey } from "@shared/payments";
+import { formatPaymentMethod, formatPaymentStatus, isPartiallyRefunded, paymentHoldsValue } from "@shared/payments";
 import {
   describeReturnDateProblem,
   isReturnablePaymentMethod,
@@ -64,7 +65,7 @@ function ReturnPaymentDialog({ payment, open, onOpenChange, onReturned }: { paym
   const [returnedOn, setReturnedOn] = useState("");
   const [addFee, setAddFee] = useState(false);
   const [fee, setFee] = useState("");
-  const today = utcDayKey(new Date());
+  const today = orgDayKey(new Date());
 
   useEffect(() => {
     if (!open) return;
@@ -138,7 +139,7 @@ function ReturnPaymentDialog({ payment, open, onOpenChange, onReturned }: { paym
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="return-date">Date the bank returned it *</Label>
-            <Input id="return-date" type="date" min={utcDayKey(payment.receivedAt)} max={today} value={returnedOn} onChange={(e) => setReturnedOn(e.target.value)} data-testid="input-return-date" />
+            <Input id="return-date" type="date" min={orgDayKey(payment.receivedAt)} max={today} value={returnedOn} onChange={(e) => setReturnedOn(e.target.value)} data-testid="input-return-date" />
             {dateProblem ? <p className="text-xs text-destructive">{dateProblem}.</p> : null}
           </div>
           {canBillFee ? (

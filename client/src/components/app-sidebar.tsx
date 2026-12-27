@@ -28,7 +28,9 @@ import {
   SidebarFooter,
 } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
+import { ChangePasswordButton } from "@/components/change-password-dialog";
 import { useAuth } from "@/hooks/use-auth";
+import { canOpenPage, opensOnTechView } from "@/lib/page-access";
 import { useDeclinedChargeAlertCount, useReturnedPaymentAlerts } from "@/lib/returned-payments";
 
 const mainNav = [
@@ -66,6 +68,9 @@ export function AppSidebar() {
     declinedCount ? `${declinedCount} declined automatic ${declinedCount === 1 ? "charge" : "charges"}` : null,
   ].filter(Boolean).join(" and ");
 
+  // Pass 57 (C5.10): only the screens this role may open; the Dashboard is the office's.
+  const visible = (item: { url: string }) => (item.url === "/" ? !opensOnTechView(user?.role) : canOpenPage(user?.role, item.url));
+
   const isActive = (url: string) => {
     if (url === "/") return location === "/";
     return location.startsWith(url);
@@ -91,7 +96,7 @@ export function AppSidebar() {
           <SidebarGroupLabel>Main</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {mainNav.map((item) => (
+              {mainNav.filter(visible).map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)}>
                     <Link href={item.url} data-testid={`link-nav-${item.title.toLowerCase()}`}>
@@ -111,7 +116,7 @@ export function AppSidebar() {
           <SidebarGroupLabel>Operations</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {operationsNav.map((item) => (
+              {operationsNav.filter(visible).map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)}>
                     <Link href={item.url} data-testid={`link-nav-${item.title.toLowerCase()}`}>
@@ -148,15 +153,20 @@ export function AppSidebar() {
             <p className="truncate text-xs font-medium" data-testid="text-current-user">
               {user.firstName} {user.lastName}
             </p>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 shrink-0"
-              onClick={() => logout()}
-              data-testid="button-logout"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <ChangePasswordButton email={user.email} />
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                onClick={() => logout()}
+                title="Sign out"
+                aria-label="Sign out"
+                data-testid="button-logout"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </Button>
+            </div>
           </div>
         )}
         <p className="text-xs text-muted-foreground">PestFlow v1.0</p>

@@ -1,3 +1,5 @@
+import { CONSTRUCTION_TYPE_OPTIONS, describeConstructionType } from "@shared/construction-type";
+import { orgToday } from "@shared/org-time";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRoute, Link, useSearch, useLocation } from "wouter";
@@ -68,7 +70,7 @@ import {
   type FinalizeServiceRecordResponse,
   type InvoiceOnFinalizePromptState,
 } from "@/components/invoice-on-finalize-prompt";
-import { useAuth } from "@/hooks/use-auth";
+import { useAuth, useCan } from "@/hooks/use-auth";
 import { can, describePermissionHolders, PERMISSIONS } from "@shared/permissions";
 import { formatReopenReason } from "@shared/ticket-reopen";
 import { formatApplicationAreas, formatTargetPests } from "@shared/material-lists";
@@ -107,8 +109,7 @@ import {
   ArrowLeft, Mail, Phone, MapPin, Plus, Calendar, FileText, MessageSquare,
   ClipboardList, Building2, User, ChevronDown, ArrowUpRight, StickyNote,
   Flag, History,
-  CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target,
-} from "lucide-react";
+  CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target, Layers } from "lucide-react";
 import type { Account, AuditLog, Customer, Contact, Location, Appointment, Invoice, Service, ServiceRecord, ProductApplication, Communication, CustomerNote, BillingPlan, BillingProfile, BillingProfileTemplate, NoteRevision, Agreement, AgreementCancellationPolicy, AgreementTemplate, AgreementType, ServiceType, Technician, Opportunity, OpportunityCategory, OpportunityDisposition } from "@shared/schema";
 
 interface CustomerDetailCompatResponse {
@@ -402,9 +403,10 @@ function AgreementInitialChargeStatus({ agreement }: { agreement: Agreement }) {
   const { toast } = useToast();
   const { user } = useAuth();
   const canIssue = can(user?.role ?? "", PERMISSIONS.GENERATE_INVOICE);
+  const canViewBilling = useCan(PERMISSIONS.VIEW_BILLING);
   const { data: status, isLoading } = useQuery<AgreementInitialChargeStatus>({
     queryKey: ["/api/agreements", agreement.id, "initial-charge-status"],
-    enabled: !!agreement.initialChargeType,
+    enabled: !!agreement.initialChargeType && canViewBilling,
   });
   const issueMutation = useMutation({
     mutationFn: async () => {
@@ -572,7 +574,7 @@ function formatDateInputValue(date: Date) {
 }
 
 function getTodayDateInputValue() {
-  return formatDateInputValue(new Date());
+  return orgToday();
 }
 
 function addAgreementInterval(dateOnly: string, unit: string | null | undefined, interval: number | null | undefined) {
@@ -942,9 +944,13 @@ function CommunicationActionLink({
   text: string;
   testId?: string;
 }) {
+  // Pass 57 (C5.10): the link opens the "log a communication" form; a role that cannot log one calls or writes instead.
+  const canLog = useCan(PERMISSIONS.EDIT_CUSTOMERS);
+  const params = new URLSearchParams(href.split("?")[1] ?? "");
+  const direct = params.get("type") === "email" ? `mailto:${text}` : `tel:${text.replace(/[^\d+]/g, "")}`;
   return (
     <a
-      href={href}
+      href={canLog ? href : direct}
       className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground hover:underline"
       data-testid={testId}
     >
@@ -952,6 +958,22 @@ function CommunicationActionLink({
       <span>{text}</span>
       <ArrowUpRight className="h-3 w-3" />
     </a>
+  );
+}
+
+/** Pass 59 (FB-041): the structure's construction, blank until somebody records it. */
+function ConstructionTypeField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>Construction</Label>
+      <Select value={value || "NONE"} onValueChange={(next) => onChange(next === "NONE" ? "" : next)}>
+        <SelectTrigger id={id} data-testid={`select-${id}`}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="NONE">Not recorded</SelectItem>
+          {CONSTRUCTION_TYPE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 
@@ -989,6 +1011,7 @@ function AddLocationDialog({
     isPrimary: false,
     gateCode: "",
     squareFootage: "",
+    constructionType: "",
   });
   // Pass 30 (C4.4; B14): technician preferences for the new location - drafts
   // until it exists, then one PUT each (scope LOCATION).
@@ -1010,6 +1033,7 @@ function AddLocationDialog({
           isPrimary: data.isPrimary,
           gateCode: data.gateCode.trim() || null,
           squareFootage: data.squareFootage.trim() ? parseInt(data.squareFootage, 10) : null,
+          constructionType: data.constructionType || null,
           source: data.source.trim() || null,
           notes: null,
         },
@@ -1161,8 +1185,9 @@ function AddLocationDialog({
         <div className="space-y-1.5"><Label htmlFor="add-location-state">State *</Label><Input id="add-location-state" data-testid="input-add-location-state" autoComplete="address-level1" value={form.state} onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))} /></div>
         <div className="space-y-1.5"><Label htmlFor="add-location-zip">ZIP *</Label><Input id="add-location-zip" data-testid="input-add-location-zip" autoComplete="postal-code" value={form.zip} onChange={(e) => setForm((p) => ({ ...p, zip: e.target.value }))} /></div>
       </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="space-y-1.5"><Label htmlFor="add-location-square-footage">Sq Ft</Label><Input id="add-location-square-footage" type="number" data-testid="input-add-location-square-footage" value={form.squareFootage} onChange={(e) => setForm((p) => ({ ...p, squareFootage: e.target.value }))} /></div>
+        <ConstructionTypeField id="add-location-construction-type" value={form.constructionType} onChange={(constructionType) => setForm((p) => ({ ...p, constructionType }))} />
         <div className="space-y-1.5"><Label htmlFor="add-location-gate-code">Gate Code</Label><Input id="add-location-gate-code" data-testid="input-add-location-gate-code" value={form.gateCode} onChange={(e) => setForm((p) => ({ ...p, gateCode: e.target.value }))} /></div>
       </div>
       <div className="space-y-1.5">
@@ -1263,6 +1288,7 @@ function EditLocationDialog({
     propertyType: location.propertyType || "residential",
     source: location.source || "",
     squareFootage: location.squareFootage ? String(location.squareFootage) : "",
+    constructionType: location.constructionType || "",
     gateCode: location.gateCode || "",
     setAsPrimary: !!location.isPrimary,
   });
@@ -1283,6 +1309,7 @@ function EditLocationDialog({
       propertyType: location.propertyType || "residential",
       source: location.source || "",
       squareFootage: location.squareFootage ? String(location.squareFootage) : "",
+      constructionType: location.constructionType || "",
       gateCode: location.gateCode || "",
       setAsPrimary: !!location.isPrimary,
     });
@@ -1303,6 +1330,7 @@ function EditLocationDialog({
         propertyType: isPrimaryLocation ? data.customerType : data.propertyType,
         source: data.source.trim() || null,
         squareFootage: data.squareFootage.trim() ? parseInt(data.squareFootage, 10) : null,
+        constructionType: data.constructionType || null,
         gateCode: data.gateCode.trim() || null,
       };
 
@@ -1511,8 +1539,9 @@ function EditLocationDialog({
         <div className="space-y-1.5"><Label>State</Label><Input data-testid="input-edit-state" value={form.state} onChange={(e) => setForm((prev) => ({ ...prev, state: e.target.value }))} /></div>
         <div className="space-y-1.5"><Label>ZIP</Label><Input data-testid="input-edit-zip" value={form.zip} onChange={(e) => setForm((prev) => ({ ...prev, zip: e.target.value }))} /></div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <div className="space-y-1.5"><Label>Sq Ft</Label><Input type="number" data-testid="input-edit-square-footage" value={form.squareFootage} onChange={(e) => setForm((prev) => ({ ...prev, squareFootage: e.target.value }))} /></div>
+        <ConstructionTypeField id="edit-location-construction-type" value={form.constructionType} onChange={(constructionType) => setForm((prev) => ({ ...prev, constructionType }))} />
         <div className="space-y-1.5"><Label>Gate Code</Label><Input data-testid="input-edit-gate-code" value={form.gateCode} onChange={(e) => setForm((prev) => ({ ...prev, gateCode: e.target.value }))} /></div>
       </div>
       {/* Pass 30 (C4.4; B14; D8): the location's technician preferences - a live editor, each add and
@@ -1719,6 +1748,7 @@ function SingleNoteSection({
   expandedBodyClassName?: string;
   footerReserveClassName?: string;
 }) {
+  const canEditCustomers = useCan(PERMISSIONS.EDIT_CUSTOMERS);
   const { toast } = useToast();
   const [isEditing, setIsEditing] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -1856,7 +1886,7 @@ function SingleNoteSection({
             {isExpanded ? <><ChevronUp className="mr-1 h-3 w-3" /> Collapse</> : <><ChevronDown className="mr-1 h-3 w-3" /> Expand</>}
           </Button>
         )}
-        {!isEditing && (
+        {!isEditing && canEditCustomers && (
           <Button
             variant="outline"
             size="sm"
@@ -2860,6 +2890,7 @@ function AgreementsTab({
   accountId: string;
   appointments?: Appointment[];
 }) {
+  const canManageAgreements = useCan(PERMISSIONS.MANAGE_AGREEMENTS);
   const { data: accountPaymentMethods } = useAccountPaymentMethods(accountId || null);
   const cardById = useMemo(() => new Map((accountPaymentMethods ?? []).map((method) => [method.id, method])), [accountPaymentMethods]);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -2940,6 +2971,7 @@ function AgreementsTab({
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
+        {canManageAgreements ? (
         <Dialog open={dialogOpen} onOpenChange={closeDialog}>
           <DialogTrigger asChild>
             <Button size="sm" onClick={openCreate} data-testid="button-add-agreement">
@@ -2953,6 +2985,7 @@ function AgreementsTab({
             <AgreementForm customerId={customerId} locationId={locationId} accountId={accountId} agreement={editingAgreement} appointments={appointments} onClose={() => closeDialog(false)} onCreated={setInitialChargeDue} />
           </DialogContent>
         </Dialog>
+        ) : null}
         <CancelAgreementDialog
           agreement={cancellingAgreement}
           locationId={locationId}
@@ -3024,14 +3057,16 @@ function AgreementsTab({
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      {agreement.status !== "CANCELLED" && (
+                      {canManageAgreements && agreement.status !== "CANCELLED" && (
                         <Button variant="outline" size="sm" onClick={() => setCancellingAgreement(agreement)}>
                           Cancel Agreement
                         </Button>
                       )}
+                      {canManageAgreements ? (
                       <Button variant="outline" size="sm" onClick={() => openEdit(agreement)} data-testid={`button-edit-agreement-${agreement.id}`}>
                         Edit
                       </Button>
+                      ) : null}
                     </div>
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-sm">
@@ -3531,6 +3566,9 @@ function ServiceDetailModal({
   /** Pass 22 (C3.5): names the service report's download file. */
   locationName?: string | null;
 }) {
+  const canFinalize = useCan(PERMISSIONS.FINALIZE_TICKET);
+  const canReopen = useCan(PERMISSIONS.REOPEN_TICKET);
+  const canPostTicket = useCan(PERMISSIONS.POST_SERVICE_TICKET);
   const displayDate = getServiceDisplayDate(service, appointment, serviceRecord);
   const siblingCount = Math.max((siblingServices?.length ?? 1) - 1, 0);
 
@@ -3607,10 +3645,10 @@ function ServiceDetailModal({
             {/* Pass 22 (C3.5): the customer-facing report of this ticket - Open / Download. */}
             <ServiceReportActions record={serviceRecord} locationName={locationName} />
             {serviceRecord.confirmed ? (
-              <Button type="button" variant="outline" size="sm" onClick={() => onReopenTicket?.(serviceRecord)}>Reopen Ticket</Button>
-            ) : (
+              canReopen ? <Button type="button" variant="outline" size="sm" onClick={() => onReopenTicket?.(serviceRecord)}>Reopen Ticket</Button> : null
+            ) : canFinalize ? (
               <Button type="button" size="sm" onClick={() => onFinalizeTicket?.(serviceRecord)}>Finalize Ticket</Button>
-            )}
+            ) : null}
           </div>
         </div>
       )}
@@ -3629,7 +3667,7 @@ function ServiceDetailModal({
           </div>
         </div>
       )}
-      {!serviceRecord && service.status !== "CANCELLED" && (
+      {canPostTicket && !serviceRecord && service.status !== "CANCELLED" && (
         <div className="flex justify-end">
           <Button type="button" onClick={() => onCompleteService?.(service)}>
             Create Service Ticket
@@ -3673,6 +3711,7 @@ function ServicesTab({
   /** Pass 22 (C3.5): the location's name, for the service report's file name. */
   locationName?: string | null;
 }) {
+  const canSchedule = useCan(PERMISSIONS.SCHEDULE_WORK);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingService, setEditingService] = useState<Service | null>(null);
   const [detailService, setDetailService] = useState<Service | null>(null);
@@ -3921,6 +3960,7 @@ function ServicesTab({
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
+        {canSchedule ? (
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild><Button size="sm" onClick={openCreate}><Plus className="h-3 w-3 mr-1" /> New Service</Button></DialogTrigger>
           {/* Pass 36 (C5.4; FB-010): the Service Details dialog's width - the default max-w-lg squeezed
@@ -3930,6 +3970,7 @@ function ServicesTab({
             <ServiceForm customerId={customerId} locationId={locationId} service={editingService} onClose={() => setDialogOpen(false)} answerCandidates={answerCandidates.filter((candidate) => candidate.id !== editingService?.id)} />
           </DialogContent>
         </Dialog>
+        ) : null}
       </div>
       {!sortedServices.length ? (
         <Card><CardContent className="py-8 text-center"><ClipboardList className="mx-auto mb-2 h-8 w-8 text-muted-foreground/30" /><p className="text-sm text-muted-foreground">No services for this location yet.</p></CardContent></Card>
@@ -4051,6 +4092,8 @@ function ServicesTab({
                 </span>
                 <span className="flex justify-end gap-1">
                   <MarkFieldReviewedButton service={service} className="h-8 px-2" />
+                  {canSchedule ? (
+                  <>
                   <Button type="button" variant="outline" size="sm" className="h-8 px-2" onClick={(event) => { event.stopPropagation(); setEditingService(service); setDialogOpen(true); }}>Edit</Button>
                   <Button type="button" size="sm" className="h-8 px-2" onClick={(event) => { event.stopPropagation(); scheduleService(service); }} disabled={service.status === "COMPLETED" || service.status === "CANCELLED"}>
                     {appointment ? "Reschedule" : "Schedule"}
@@ -4067,6 +4110,8 @@ function ServicesTab({
                   >
                     Cancel
                   </Button>
+                  </>
+                  ) : null}
                 </span>
               </div>
             );
@@ -4140,6 +4185,9 @@ function OpportunitiesTab({
   customerLabel: string;
   locationLabel: string;
 }) {
+  const canWork = useCan(PERMISSIONS.SCHEDULE_WORK);
+  const canViewBilling = useCan(PERMISSIONS.VIEW_BILLING);
+  const workTitle = `Working an opportunity needs ${describePermissionHolders(PERMISSIONS.SCHEDULE_WORK)} (Schedule work)`;
   const { data: opportunities } = useQuery<Opportunity[]>({ queryKey: ["/api/opportunities/by-location", locationId], enabled: !!locationId });
   const { data: dispositions } = useQuery<OpportunityDisposition[]>({ queryKey: ["/api/opportunity-dispositions"] });
   const { data: serviceTypes } = useQuery<ServiceType[]>({ queryKey: ["/api/service-types"] });
@@ -4198,7 +4246,7 @@ function OpportunitiesTab({
             <div className="flex flex-wrap justify-end gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="outline" size="sm" disabled={!activeDispositions.length}>
+                  <Button type="button" variant="outline" size="sm" disabled={!canWork || !activeDispositions.length} title={canWork ? undefined : workTitle}>
                     Disposition <ChevronDown className="ml-1 h-3 w-3" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -4220,10 +4268,10 @@ function OpportunitiesTab({
                 View History
               </Button>
               {/* Pass 49 (C6.5): a returned payment is resolved from its payment, never converted. */}
-              {isPaymentAlertSource(opportunity.source) ? (
+              {isPaymentAlertSource(opportunity.source) && !canViewBilling ? null : isPaymentAlertSource(opportunity.source) ? (
                 <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)}>Open payment</Button>
               ) : (
-                <Button type="button" size="sm" disabled={opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED"} onClick={() => setConvertOpportunity(opportunity)}>
+                <Button type="button" size="sm" disabled={!canWork || opportunity.status === "CONVERTED" || opportunity.status === "DISMISSED"} title={canWork ? undefined : workTitle} onClick={() => setConvertOpportunity(opportunity)}>
                   Convert to Service
                 </Button>
               )}
@@ -4293,6 +4341,9 @@ export default function CustomerDetail() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const { user: sessionUser } = useAuth();
   const canStatement = can(sessionUser?.role ?? "", PERMISSIONS.GENERATE_INVOICE);
+  // Pass 57 (C5.10): the customer's record is open to every role; changing it and the money on it are not.
+  const canEditCustomers = useCan(PERMISSIONS.EDIT_CUSTOMERS);
+  const canViewBilling = useCan(PERMISSIONS.VIEW_BILLING);
   const [activeTab, setActiveTab] = useState("contacts");
   const requestedTab = searchParams.get("tab");
 
@@ -4300,10 +4351,10 @@ export default function CustomerDetail() {
     // The Comms trigger's value is "comms"; links written as ?tab=communications
     // selected nothing before Pass 33 - both spellings land on the tab now.
     const tab = requestedTab === "communications" ? "comms" : requestedTab;
-    if (tab && ["contacts", "agreements", "services", "invoices", "comms", "opportunities", "history"].includes(tab)) {
+    if (tab && ["contacts", "agreements", "services", "invoices", "comms", "opportunities", "history"].includes(tab) && (tab !== "invoices" || canViewBilling)) {
       setActiveTab(tab);
     }
-  }, [requestedTab]);
+  }, [requestedTab, canViewBilling]);
 
   const { data: compat, isLoading } = useQuery<CustomerDetailCompatResponse>({
     queryKey: [`/api/customer-detail-compat/${customerId}${urlLocationId ? `?locationId=${urlLocationId}` : ""}`],
@@ -4324,7 +4375,7 @@ export default function CustomerDetail() {
 
   const { data: contacts } = useQuery<Contact[]>({ queryKey: ["/api/contacts/by-location", activeLocationId], enabled: !!activeLocationId });
   const { data: accountContacts } = useQuery<Contact[]>({ queryKey: ["/api/contacts", customerId], enabled: !!customerId });
-  const { data: locationBalances } = useQuery<LocationBalanceSummary[]>({ queryKey: ["/api/location-balances", customerId], enabled: !!customerId });
+  const { data: locationBalances } = useQuery<LocationBalanceSummary[]>({ queryKey: ["/api/location-balances", customerId], enabled: !!customerId && canViewBilling });
   // Pass 30 (C4.4): the account's "all locations" preferences (header chips)
   // and what applies at the selected location (profile card chips).
   const { data: activeLocationPreferences } = useLocationTechnicianPreferences(activeLocationId || null);
@@ -4334,7 +4385,7 @@ export default function CustomerDetail() {
   // Pass 49 (C6.5): the customer's returned payments still needing follow-up, at any location.
   const { data: returnedAlerts } = useReturnedPaymentAlerts(customerId);
   const [openReturnedPaymentId, setOpenReturnedPaymentId] = useState<string | null>(null);
-  const { data: customerAging, isLoading: customerAgingLoading } = useQuery<CustomerAging>({ queryKey: ["/api/customers", customerId, "aging"], enabled: !!customerId });
+  const { data: customerAging, isLoading: customerAgingLoading } = useQuery<CustomerAging>({ queryKey: ["/api/customers", customerId, "aging"], enabled: !!customerId && canViewBilling });
 
   const { data: locationCounts } = useQuery<{ contacts: number; appointments: number; agreements: number; services: number; invoices: number; communications: number; opportunities: number }>({
     queryKey: ["/api/location-counts", activeLocationId],
@@ -4343,7 +4394,7 @@ export default function CustomerDetail() {
 
   const { data: locationAppts } = useQuery<Appointment[]>({ queryKey: ["/api/appointments/by-location", activeLocationId], enabled: !!activeLocationId });
   const { data: locationServices } = useQuery<ServiceRecord[]>({ queryKey: ["/api/service-records/by-location", activeLocationId], enabled: !!activeLocationId });
-  const { data: locationInvoices } = useQuery<Invoice[]>({ queryKey: ["/api/invoices/by-location", activeLocationId], enabled: !!activeLocationId });
+  const { data: locationInvoices } = useQuery<Invoice[]>({ queryKey: ["/api/invoices/by-location", activeLocationId], enabled: !!activeLocationId && canViewBilling });
   const { data: locationComms } = useQuery<Communication[]>({ queryKey: ["/api/communications/by-location", activeLocationId], enabled: !!activeLocationId });
   // D5: the location's agreements, for the Invoices tab's balance panel
   // (payment designation) and the agreement cards. The ledger summary the
@@ -4589,7 +4640,7 @@ export default function CustomerDetail() {
                       {/* Pass 40 (C6.1; B18): the card the profile charges - brand and last four, never a token. */}
                       {locationBilling?.paymentMethod ? <span data-testid="chip-billing-card"> · {describeStoredPaymentMethodShort(locationBilling.paymentMethod)}</span> : null}
                     </Badge>
-                    <CustomerAgingChips aging={customerAging} locationCount={allLocations?.length ?? 0} />
+                    {canViewBilling ? <CustomerAgingChips aging={customerAging} locationCount={allLocations?.length ?? 0} /> : null}
                     {(returnedAlerts ?? []).map((alert) => (
                       <button key={alert.paymentId} type="button" onClick={() => setOpenReturnedPaymentId(alert.paymentId)} title={`${alert.locationName} - ${alert.returnLabel}. Open the payment.`} data-testid={`chip-returned-payment-${alert.paymentId}`}>
                         <Badge variant="destructive" className="text-xs">{describeReturnedAlert(alert)}</Badge>
@@ -4650,17 +4701,19 @@ export default function CustomerDetail() {
                   </div>
                   <div className="pl-5 w-full space-y-0.5">
                     <p className="text-xs text-muted-foreground leading-4">{secondaryText}</p>
-                    <p className="text-[11px] font-medium text-muted-foreground">{balanceText}</p>
+                    {canViewBilling ? <p className="text-[11px] font-medium text-muted-foreground">{balanceText}</p> : null}
                   </div>
                 </DropdownMenuItem>
               )})}
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {canEditCustomers ? (
           <Dialog open={locDialogOpen} onOpenChange={setLocDialogOpen}>
             <DialogTrigger asChild><Button variant="outline" size="sm" data-testid="button-add-location"><Plus className="h-3 w-3 mr-1" /> Add Location</Button></DialogTrigger>
             <DialogContent className="max-w-xl"><DialogHeader><DialogTitle>Add Location</DialogTitle></DialogHeader><AddLocationDialog customerId={customerId} customerType={customer?.customerType ?? "residential"} accountDefault={compat?.accountDefault ?? null} onClose={() => setLocDialogOpen(false)} /></DialogContent>
           </Dialog>
+          ) : null}
           {canStatement ? (
             <Button
               variant="outline"
@@ -4706,6 +4759,7 @@ export default function CustomerDetail() {
                 <div className="flex items-center gap-1">
                   {activeLocation.isPrimary && <Badge variant="secondary" className="text-xs">Primary</Badge>}
                   {locationBilling?.source === "LOCATION_OVERRIDE" && <Badge variant="outline" className="text-xs text-chart-3" data-testid="badge-billing-override">Billing Override</Badge>}
+                  {canEditCustomers ? (
                   <Dialog open={editLocDialogOpen} onOpenChange={setEditLocDialogOpen}>
                     <DialogTrigger asChild>
                       <Button variant="outline" size="sm" className="h-7 text-xs" data-testid="button-edit-location">
@@ -4719,6 +4773,7 @@ export default function CustomerDetail() {
                       <EditLocationDialog customer={customer} location={activeLocation} accountId={activeLocation.accountId ?? compat?.account?.id ?? ""} totalLocations={allLocations?.length ?? 0} onClose={() => setEditLocDialogOpen(false)} />
                     </DialogContent>
                   </Dialog>
+                  ) : null}
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 text-sm">
@@ -4775,6 +4830,7 @@ export default function CustomerDetail() {
                   <span className="flex items-center gap-1" data-testid="text-location-billing"><CreditCard className="h-3 w-3" /> {describeLocationBilling(locationBilling)}{locationBillingTerms ? ` · ${locationBillingTerms}` : ""}{locationBilling?.paymentMethod ? ` · ${describeStoredPaymentMethod(locationBilling.paymentMethod)}` : ""}</span>
                   {activeLocation.source && <span>Source: {activeLocation.source}</span>}
                   {activeLocation.squareFootage && <span className="flex items-center gap-1"><Ruler className="h-3 w-3" /> {activeLocation.squareFootage.toLocaleString()} sq ft</span>}
+                  {activeLocation.constructionType && <span className="flex items-center gap-1" title="Construction type" data-testid="text-location-construction-type"><Layers className="h-3 w-3" /> {describeConstructionType(activeLocation.constructionType)}</span>}
                   {activeLocation.gateCode && <span className="flex items-center gap-1"><KeyRound className="h-3 w-3" /> Gate: {activeLocation.gateCode}</span>}
                 </div>
                 {activeLocationPreferences?.effective.length ? (
@@ -4803,11 +4859,11 @@ export default function CustomerDetail() {
               customerId={customerId}
               locationId={activeLocationId}
               footer={
-                <LocationAgingSummaryRow
+                canViewBilling ? <LocationAgingSummaryRow
                   aging={customerAging?.locations.find((entry) => entry.locationId === activeLocationId) ?? null}
                   asOf={customerAging?.asOf}
                   isLoading={customerAgingLoading}
-                />
+                /> : null
               }
             />
           </div>
@@ -4820,7 +4876,7 @@ export default function CustomerDetail() {
             <TabsTrigger value="agreements" data-testid="tab-agreements"><Calendar className="h-3 w-3 mr-1" /> Agreements ({locationCounts?.agreements ?? 0})</TabsTrigger>
             <TabsTrigger value="services" data-testid="tab-services"><ClipboardList className="h-3 w-3 mr-1" /> Services ({locationCounts?.services ?? 0})</TabsTrigger>
             <TabsTrigger value="opportunities" data-testid="tab-opportunities"><Target className="h-3 w-3 mr-1" /> Opportunities ({locationCounts?.opportunities ?? 0}){returnedAlerts?.some((alert) => alert.locationId === activeLocationId) ? <Flag className="ml-1 h-3 w-3 fill-destructive text-destructive" aria-label="A returned payment needs follow-up" data-testid="flag-opportunities-tab" /> : null}</TabsTrigger>
-            <TabsTrigger value="invoices" data-testid="tab-invoices"><FileText className="h-3 w-3 mr-1" /> Invoices ({locationCounts?.invoices ?? 0})</TabsTrigger>
+            {canViewBilling ? <TabsTrigger value="invoices" data-testid="tab-invoices"><FileText className="h-3 w-3 mr-1" /> Invoices ({locationCounts?.invoices ?? 0})</TabsTrigger> : null}
             <TabsTrigger value="comms" data-testid="tab-comms"><MessageSquare className="h-3 w-3 mr-1" /> Comms ({locationCounts?.communications ?? 0})</TabsTrigger>
             {/* No count: audit rows aren't part of the location-counts rollup, and a
                 "(0)" that never moves would read as broken rather than empty. */}
@@ -4829,6 +4885,7 @@ export default function CustomerDetail() {
 
           <TabsContent value="contacts" className="mt-4 space-y-3">
             <div className="flex justify-end">
+              {canEditCustomers ? (
               <Dialog open={contactDialogOpen} onOpenChange={handleContactDialogChange}>
                 <DialogTrigger asChild><Button size="sm" data-testid="button-add-contact" onClick={openCreateContactDialog}><Plus className="h-3 w-3 mr-1" /> Add Contact</Button></DialogTrigger>
                 <DialogContent>
@@ -4843,6 +4900,7 @@ export default function CustomerDetail() {
                   />
                 </DialogContent>
               </Dialog>
+              ) : null}
             </div>
             {sortedContacts.length === 0 ? (
               <Card><CardContent className="text-center py-8"><User className="h-8 w-8 mx-auto text-muted-foreground/30 mb-2" /><p className="text-sm text-muted-foreground">No contacts added yet</p></CardContent></Card>
@@ -4851,8 +4909,9 @@ export default function CustomerDetail() {
                 <CardContent className="p-4 flex items-center gap-4">
                   <button
                     type="button"
-                    className="h-9 w-9 rounded-md bg-primary/10 flex items-center justify-center shrink-0 transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                    className="h-9 w-9 rounded-md bg-primary/10 flex items-center justify-center shrink-0 transition-colors enabled:hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:cursor-pointer"
                     onClick={() => openEditContactDialog(ct)}
+                    disabled={!canEditCustomers}
                     data-testid={`button-edit-contact-icon-${ct.id}`}
                     aria-label={`Edit ${ct.firstName} ${ct.lastName}`}
                   >
@@ -4862,8 +4921,9 @@ export default function CustomerDetail() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
-                        className="font-semibold text-sm text-left transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm cursor-pointer"
+                        className="font-semibold text-sm text-left transition-colors enabled:hover:text-primary enabled:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm enabled:cursor-pointer"
                         onClick={() => openEditContactDialog(ct)}
+                    disabled={!canEditCustomers}
                         data-testid={`button-edit-contact-name-${ct.id}`}
                       >
                         {ct.firstName} {ct.lastName}
@@ -4915,6 +4975,7 @@ export default function CustomerDetail() {
             <OpportunitiesTab locationId={activeLocationId} customerId={customerId} customerLabel={customerDisplayName} locationLabel={activeLocationLabel} />
           </TabsContent>
 
+          {canViewBilling ? (
           <TabsContent value="invoices" className="mt-4 space-y-3">
             <LocationLedgerPanel customerId={customerId} locationId={activeLocationId} locationLabel={activeLocationLabel} invoices={locationInvoices ?? []} agreements={locationAgreements} onOpenInvoice={openInvoice} />
             {/* Pass 14's strip with the invoices behind each bucket, here since the owner's note of 2026-09-25. */}
@@ -4931,6 +4992,7 @@ export default function CustomerDetail() {
               <InvoiceRowLedger key={inv.id} invoice={inv} onOpen={() => openInvoice(inv.id)} />
             ))}
           </TabsContent>
+          ) : null}
 
           <TabsContent value="comms" className="mt-4 space-y-3">
             {!locationComms || locationComms.length === 0 ? (

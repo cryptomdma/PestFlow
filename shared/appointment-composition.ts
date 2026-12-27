@@ -28,6 +28,7 @@
 // (SERVICE_INSTRUCTIONS_LOCKED on the generic PATCH); the type is the same
 // PATCH as the sheet's, locked on agreement work as everywhere.
 
+import { formatOrgTime } from "./org-time";
 import type { Appointment, Service } from "./schema";
 import type { DispositionOpportunityChoice, DispositionOpportunityOutcome } from "./appointment-disposition";
 
@@ -232,7 +233,7 @@ export function overlapsNextStop(plannedEnd: Date | null | undefined, nextStart:
 }
 
 function formatStopTime(value: Date | string): string {
-  return new Date(value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return formatOrgTime(value);
 }
 
 /** Pass 29: the NEXT_STOP_OVERLAP refusal's text, naming the would-be end and the next stop's start - built on the server, shown by the field as it is. */

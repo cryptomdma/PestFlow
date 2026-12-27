@@ -1,3 +1,4 @@
+import { formatOrgDate, getOrgTimeZone, orgDayKey, orgDayRange, orgDayStart, orgToday, setOrgTimeZone, ORG_TIME_ZONE_SETTING_KEY } from "@shared/org-time";
 import {
   auditLogs,
   accounts,
@@ -28,6 +29,7 @@ import {
   productionValueEntries,
   noteRevisions,
   users,
+  userLoginLinks,
   paymentProviderAccounts,
   paymentProviderCustomers,
   paymentMethods,
@@ -38,7 +40,7 @@ import {
   paymentProviderEvents,
   accessTokens,
   type AccessToken,
-  type User, type InsertUser, type UserSummary,
+  type User, type InsertUser, type UserSummary, type UserLoginLink,
   type Account,
   type Customer, type InsertCustomer,
   type Contact, type InsertContact,
@@ -263,8 +265,21 @@ import { formatCents } from "@shared/money";
 import { buildBillingPlanSnapshot as buildSharedBillingPlanSnapshot, isScheduleBilledPlan } from "@shared/billing-plan";
 import { isPlausibleUserEmail, isUserStatus, normalizeUserEmail, sortUsersByName, userDisplayName } from "@shared/users";
 import { USER_ERROR_CODES, describeTechnicianHistory, isTechnicianStatus, technicianSummariesFromUsers, type UserErrorCode } from "@shared/technicians";
-import { hashPassword } from "./password";
-import { randomBytes } from "crypto";
+import { SETUP_PASSWORD, hashPassword, unusablePasswordHash, verifyPassword } from "./password";
+import {
+  FORGOT_PASSWORD_ACTOR_LABEL,
+  LOGIN_LINK_GENERIC_MESSAGE,
+  LOGIN_LINK_LABELS,
+  LOGIN_LINK_TTL_HOURS,
+  SET_PASSWORD_PAGE_PREFIX,
+  describePasswordProblem,
+  type LoginLinkPurpose,
+  type PublicLoginLinkView,
+  type UserLoginLinkCreated,
+  type UserLoginLinkInfo,
+  type UserLoginLinkOptions,
+} from "@shared/user-login";
+import { randomBytes, randomUUID } from "crypto";
 import {
   PAY_LINK_COLLECTOR_LABEL,
   PAY_LINK_ERROR_CODES,
@@ -406,8 +421,6 @@ import {
   planRefundRelease,
   refundHoldsAmount,
   summarizeCollections,
-  utcDayKey,
-  utcDayRange,
   type PaymentRefundInfo,
   type PaymentRefundOptions,
   type RefundPaymentInput,
@@ -517,6 +530,9 @@ import {
   refundNoticeEmailSubject,
   returnedPaymentNoticeSubject,
   serviceReportEmailSubject,
+  loginLinkEmailSubject,
+  buildLoginLinkEmail,
+  isLoginEmailKind,
   statementEmailSubject,
   type BuiltEmail,
   type DocumentEmailOptions,
@@ -1594,6 +1610,17 @@ export async function findAccessTokenOrgId(tokenHash: string): Promise<string | 
   return row?.orgId ?? null;
 }
 
+/** Pass 56 (C5.9): the org an invite or password-reset token belongs to - the public set-password route's only unscoped read, as for a pay link above. */
+export async function findUserLoginLinkOrgId(tokenHash: string): Promise<string | null> {
+  const [row] = await db.select({ orgId: userLoginLinks.orgId }).from(userLoginLinks).where(eq(userLoginLinks.tokenHash, tokenHash));
+  return row?.orgId ?? null;
+}
+
+/** Pass 56 (C5.9): ends a user's signed-in sessions (server/auth.ts's store), except the one named. */
+async function endUserSessions(executor: Pick<typeof db, "execute">, userId: string, exceptSessionId?: string | null): Promise<void> {
+  await executor.execute(sql`DELETE FROM session WHERE sess::jsonb->'passport'->>'user' = ${userId} AND sid <> ${exceptSessionId ?? ""}`);
+}
+
 /** Pass 43: the bank's 3-D Secure prompt opened in the office browser and was not completed - the intent is cancelled, the attempt kept as FAILED. */
 const PROCESS_CARD_AUTHENTICATION_INCOMPLETE_MESSAGE =
   "The bank asked the cardholder to authenticate this payment and that was not completed. The card was not charged.";
@@ -2262,6 +2289,16 @@ export interface IStorage {
   // the role through the Pass 37 rules. Audited `user` created / update.
   createUser(data: UserCreateInput, context?: RoleProfileWriteContext): Promise<UserSummary>;
   updateUser(userId: string, data: UserUpdateInput, context?: RoleProfileWriteContext): Promise<UserSummary | undefined>;
+  /** Pass 56 (C5.9): the live invite and password-reset links of the org's users, one per user at most. */
+  listUserLoginLinks(): Promise<UserLoginLinkInfo[]>;
+  getUserLoginLinkOptions(userId: string): Promise<UserLoginLinkOptions | undefined>;
+  createUserLoginLink(userId: string, actor?: AuditActor | null, emailMessageId?: string | null): Promise<UserLoginLinkCreated | undefined>;
+  revokeUserLoginLink(userId: string, actor?: AuditActor | null): Promise<{ revokedCount: number } | undefined>;
+  sendUserLoginLinkEmail(userId: string, idempotencyKey: string, actor?: AuditActor | null): Promise<EmailMessageInfo | undefined>;
+  requestPasswordReset(userId: string): Promise<boolean>;
+  getPublicLoginLink(tokenHash: string): Promise<PublicLoginLinkView | undefined>;
+  setPasswordWithLoginLink(tokenHash: string, password: string): Promise<User>;
+  changeOwnPassword(userId: string, currentPassword: string, newPassword: string, sessionId: string): Promise<void>;
 
   getServices(): Promise<Service[]>;
   getServicesByLocation(locationId: string): Promise<Service[]>;
@@ -2359,6 +2396,8 @@ export interface IStorage {
   timeInAppointment(id: string, actor?: AuditActor | null): Promise<Appointment | undefined>;
   timeOutAppointment(id: string, actor?: AuditActor | null): Promise<Appointment | undefined>;
   getTechnicianWork(technicianId: string, date: string): Promise<TechnicianWorkVisit[]>;
+  isTechnicianOnVisit(appointmentId: string, technicianId: string): Promise<boolean>;
+  isServiceOnTechnicianVisit(serviceId: string, technicianId: string): Promise<boolean>;
   // Pass 30 (C4.4; B14): technician preferences - the location's and its
   // account's rows and the resolve rule; the effective map for the dispatch
   // board; set / clear, one audit row each.
@@ -2409,6 +2448,7 @@ export interface IStorage {
   // app_settings row per value and no seed row: a missing or unrecognised
   // row reads as its default. The write takes a partial, validates the four
   // together and upserts only the values given.
+  setOrgTimeZoneSetting(timeZone: string, actor?: AuditActor | null): Promise<void>;
   getDispatchBoardSettings(): Promise<DispatchBoardSettings>;
   setDispatchBoardSettings(patch: Partial<DispatchBoardSettings>, actor?: AuditActor | null): Promise<DispatchBoardSettings>;
   // Pass 34 (C5.2): the org default template a new customer's account-default
@@ -2512,7 +2552,7 @@ export interface IStorage {
   getPaymentsByAppointment(appointmentId: string): Promise<Payment[]>;
   /** The Payments screen's org-wide list: filters applied in SQL, a capped page with the total, tiles over the whole filtered set, the collector options. */
   listPayments(filters: PaymentListFilters): Promise<PaymentListResult>;
-  /** Collections by day / collector / method for an inclusive range of UTC days, pending against confirmed. Derived, nothing stored. */
+  /** Collections by day / collector / method for an inclusive range of days, pending against confirmed. Derived, nothing stored. */
   getCollectionsReport(range: { receivedFrom: string; receivedTo: string }): Promise<CollectionsReport>;
   getPayment(id: string): Promise<Payment | undefined>;
   recordPayment(input: RecordPaymentInput): Promise<RecordPaymentResult>;
@@ -2703,13 +2743,8 @@ function computeDueDateFromInvoiceTerms(invoiceTerms: string | null): Date | nul
     return null;
   }
 
-  return addDaysToDate(new Date(), days[invoiceTerms]);
-}
-
-function addDaysToDate(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
+  // Pass 58: noon of the due DAY, so a due date never slides across a clock change or an evening.
+  return new Date(orgDayStart(addDays(orgToday(), days[invoiceTerms])).getTime() + 12 * 3_600_000);
 }
 
 function resolveAgreementStartDateFromValues(
@@ -3688,7 +3723,7 @@ export class DatabaseStorage implements IStorage {
     const startDate = (payload.startDate as string | undefined) || existing.startDate;
     const termUnit = payload.termUnit ?? existing.termUnit;
     const termInterval = payload.termInterval ?? existing.termInterval;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = orgToday();
     const anchorDate = startDate > today ? startDate : today;
 
     if (anchorDate >= advanceAgreementDate(startDate, termUnit, termInterval)) {
@@ -3987,7 +4022,7 @@ export class DatabaseStorage implements IStorage {
       // Pass 25: SERVICE_DUE / ONE_TIME - this path returns early for agreement work.
       ...opportunityTaxonomyColumns("NON_CONTRACT_FOLLOW_UP", false),
       opportunityType: serviceType?.opportunityLabel || serviceType?.name || "Service Opportunity",
-      dueDate: addDays(new Date(serviceRecord.serviceDate).toISOString().slice(0, 10), leadDays),
+      dueDate: addDays(orgDayKey(serviceRecord.serviceDate), leadDays),
       status: "OPEN",
       notes: linkedService.notes || null,
     });
@@ -4098,7 +4133,7 @@ export class DatabaseStorage implements IStorage {
     }
 
     const [serviceRecord] = await tx.select().from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.appointmentId, appointmentId)));
-    return normalizeDateOnly(serviceRecord?.serviceDate) || normalizeDateOnly(appointment.scheduledDate);
+    return orgDayKey(serviceRecord?.serviceDate ?? appointment.scheduledDate);
   }
 
   // Pass 32 (C5.1a): a placement, a move or a ticket on the agreement's
@@ -4229,7 +4264,7 @@ export class DatabaseStorage implements IStorage {
     }
 
     const generationThreshold = addDays(nextServiceDate, -Math.max(agreement.generationLeadDays || 0, 0));
-    const today = new Date().toISOString().slice(0, 10);
+    const today = orgToday();
     if (today < generationThreshold) {
       return null;
     }
@@ -5932,7 +5967,8 @@ export class DatabaseStorage implements IStorage {
   // Pass 12: the org's users, sanitized at the query - the hash column is
   // never selected - in the order every user selector lists them. Since
   // Pass 38 the row carries the technician block (phone, licenseId, color,
-  // technicianNotes, technicianStatus).
+  // technicianNotes, technicianStatus), and since Pass 56 when the person
+  // last set a password (null = no login yet).
   async getUsers(): Promise<UserSummary[]> {
     const rows = await db
       .select({
@@ -5948,6 +5984,7 @@ export class DatabaseStorage implements IStorage {
         color: users.color,
         technicianNotes: users.technicianNotes,
         technicianStatus: users.technicianStatus,
+        passwordSetAt: users.passwordSetAt,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
@@ -6921,7 +6958,7 @@ export class DatabaseStorage implements IStorage {
       const defaultNextActionDate = disposition.isTerminal
         ? null
         : disposition.defaultCallbackDays !== null && disposition.defaultCallbackDays !== undefined
-          ? addDays(normalizeDateOnly(new Date())!, disposition.defaultCallbackDays)
+          ? addDays(orgToday(), disposition.defaultCallbackDays)
           : normalizeDateOnly(opportunity.nextActionDate) || normalizeDateOnly(opportunity.dueDate);
       const nextActionDate = normalizedOverride !== null ? normalizedOverride : defaultNextActionDate;
       const touchedAt = new Date();
@@ -7513,8 +7550,8 @@ export class DatabaseStorage implements IStorage {
   // flag (status), the role (the Pass 37 rules above) and the technician
   // block - phone, licenseId, color, technicianNotes and technicianStatus,
   // the FIELD flag (shared/technicians.ts). A created user has no password:
-  // status 'inactive' and an unusable hash until a password / invite flow
-  // exists (a later pass) - a field-only technician never needs one. The
+  // status 'inactive' and an unusable hash until they accept an invite (Pass
+  // 56, below) - a field-only technician never needs one. The
   // refusals: USER_NAME_REQUIRED / USER_EMAIL_INVALID / USER_EMAIL_TAKEN /
   // USER_STATUS_INVALID (400), USER_SELF_DEACTIVATE (409: the acting user
   // cannot turn their own login off), TECHNICIAN_HAS_HISTORY (409: a user
@@ -7605,7 +7642,7 @@ export class DatabaseStorage implements IStorage {
           firstName,
           lastName,
           email,
-          passwordHash: await hashPassword(randomBytes(32).toString("hex")),
+          passwordHash: await unusablePasswordHash(),
           role,
           status: "inactive",
           phone: data.phone?.trim() || null,
@@ -7672,9 +7709,305 @@ export class DatabaseStorage implements IStorage {
       if (changed.includes("status") || changed.includes("role")) {
         await this.assertActiveSettingsManagerRemainsTx(tx);
       }
+      // Pass 56 (C5.9): a login turned off is off now - the sessions end and
+      // any link out is withdrawn; a link sent to the old address dies with it.
+      if (changed.includes("status") && row.status !== "active") {
+        await endUserSessions(tx, row.id);
+      }
+      if ((changed.includes("status") && row.status !== "active") || changed.includes("email")) {
+        await this.revokeLiveLoginLinksTx(tx, row, context?.actor);
+      }
       return row;
     });
     return updated ? this.userAuditSnapshot(updated) : undefined;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pass 56 (PLAN_ROADMAP_V2.md C5.9; shared/user-login.ts): invites, password
+  // resets and changing one's own password. The office never types a password:
+  // it makes a LINK - copied, or emailed through the port as one
+  // email_messages row and one outbox job like every message - and the person
+  // sets their own on a public page. A link works once; making one, setting a
+  // password, turning the login off and changing the email withdraw whatever
+  // was live, under the user row's lock, so at most one is ever live. A user
+  // who never had a password gets an INVITE, and accepting it turns their
+  // login on; anyone else gets a PASSWORD_RESET, refused while the office has
+  // their login off (409 USER_LOGIN_OFF). Audited on the `user`, never with
+  // the token, the link or a password.
+  // ---------------------------------------------------------------------------
+
+  private loginLinkPurposeOf(user: Pick<User, "passwordSetAt">): LoginLinkPurpose {
+    return user.passwordSetAt ? "PASSWORD_RESET" : "INVITE";
+  }
+
+  private describeLoginLinkBlock(user: User): UserError | null {
+    if (user.passwordSetAt && user.status !== "active") {
+      return new UserError(409, USER_ERROR_CODES.LOGIN_OFF, `${userDisplayName(user)}'s login is off - turn it on first (Edit), then send a new password link`);
+    }
+    if (!getAppBaseUrl()) {
+      return new UserError(409, USER_ERROR_CODES.LINK_NO_BASE_URL, `${APP_BASE_URL_ENV} is not set to this site's address, so a link cannot be made. Set it in .env and restart the server.`);
+    }
+    return null;
+  }
+
+  private loginLinkInfo(row: UserLoginLink): UserLoginLinkInfo {
+    return { userId: row.userId, purpose: row.purpose as LoginLinkPurpose, expiresAt: row.expiresAt, createdAt: row.createdAt, createdByLabel: row.createdByLabel };
+  }
+
+  private liveLoginLinkWhere(...extra: Array<SQL | undefined>) {
+    return and(eq(userLoginLinks.orgId, this.orgId), isNull(userLoginLinks.usedAt), isNull(userLoginLinks.revokedAt), gt(userLoginLinks.expiresAt, new Date()), ...extra);
+  }
+
+  /** Withdraws the user's live link, if one is out; audited only when `actor` is given (a new link replacing it says so itself). Runs under the user's row lock. */
+  private async revokeLiveLoginLinksTx(tx: DbTransaction, user: User, actor?: AuditActor | null): Promise<number> {
+    const revoked = await tx.update(userLoginLinks).set({ revokedAt: new Date() }).where(this.liveLoginLinkWhere(eq(userLoginLinks.userId, user.id))).returning();
+    if (revoked.length && actor) {
+      await this.recordAuditLogTx(tx, { entityType: "user", entityId: user.id, action: "login_link_revoked", actor, after: { link: LOGIN_LINK_LABELS[revoked[0].purpose as LoginLinkPurpose], email: user.email } });
+    }
+    return revoked.length;
+  }
+
+  private async lockUserTx(tx: DbTransaction, userId: string): Promise<User | undefined> {
+    const [user] = await tx.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId))).for("update");
+    return user;
+  }
+
+  async listUserLoginLinks(): Promise<UserLoginLinkInfo[]> {
+    const rows = await db.select().from(userLoginLinks).where(this.liveLoginLinkWhere()).orderBy(desc(userLoginLinks.createdAt));
+    return rows.map((row) => this.loginLinkInfo(row));
+  }
+
+  async getUserLoginLinkOptions(userId: string): Promise<UserLoginLinkOptions | undefined> {
+    const [user] = await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+    if (!user) return undefined;
+    const [live] = await db.select().from(userLoginLinks).where(this.liveLoginLinkWhere(eq(userLoginLinks.userId, user.id))).limit(1);
+    const account = await this.readActiveEmailProviderAccountTx(db);
+    return {
+      userId: user.id,
+      email: user.email,
+      purpose: this.loginLinkPurposeOf(user),
+      blockedReason: this.describeLoginLinkBlock(user)?.message ?? null,
+      emailBlockedReason: account ? null : "No email provider is connected (Settings -> Email), so copy the link and send it yourself.",
+      fromLabel: account ? formatEmailSender(account.fromName, account.fromAddress!) : null,
+      redirectTo: account?.redirectTo ?? null,
+      live: live ? this.loginLinkInfo(live) : null,
+    };
+  }
+
+  async createUserLoginLink(userId: string, actor?: AuditActor | null, emailMessageId?: string | null): Promise<UserLoginLinkCreated | undefined> {
+    return db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, userId);
+      if (!user) return undefined;
+      const block = this.describeLoginLinkBlock(user);
+      if (block) throw block;
+      const purpose = this.loginLinkPurposeOf(user);
+      const replaced = await this.revokeLiveLoginLinksTx(tx, user);
+      const { token, tokenHash } = mintPayLinkToken();
+      const [row] = await tx
+        .insert(userLoginLinks)
+        .values({
+          orgId: this.orgId,
+          userId: user.id,
+          purpose,
+          tokenHash,
+          expiresAt: new Date(Date.now() + LOGIN_LINK_TTL_HOURS[purpose] * 60 * 60 * 1000),
+          emailMessageId: emailMessageId ?? null,
+          createdByUserId: actor?.userId ?? null,
+          createdByLabel: actor?.actorLabel ?? null,
+        })
+        .returning();
+      // An emailed link gets its row when the message leaves (login_link_emailed).
+      if (!emailMessageId) {
+        await this.recordAuditLogTx(tx, { entityType: "user", entityId: user.id, action: "login_link_created", actor, after: { link: LOGIN_LINK_LABELS[purpose], email: user.email, expiresAt: row.expiresAt, ...(replaced ? { replacedAnEarlierLink: true } : {}) } });
+      }
+      return { ...this.loginLinkInfo(row), loginLinkUrl: `${getAppBaseUrl()}${SET_PASSWORD_PAGE_PREFIX}${token}` };
+    });
+  }
+
+  async revokeUserLoginLink(userId: string, actor?: AuditActor | null): Promise<{ revokedCount: number } | undefined> {
+    return db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, userId);
+      if (!user) return undefined;
+      return { revokedCount: await this.revokeLiveLoginLinksTx(tx, user, actor ?? SYSTEM_AUDIT_ACTOR) };
+    });
+  }
+
+  // The message is written QUEUED with its job; the link is made when it
+  // leaves (prepareLoginLinkEmail), as a pay link is.
+  async sendUserLoginLinkEmail(userId: string, idempotencyKey: string, actor?: AuditActor | null): Promise<EmailMessageInfo | undefined> {
+    const [user] = await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+    if (!user) return undefined;
+    const block = this.describeLoginLinkBlock(user);
+    if (block) throw block;
+    const address = normalizeEmailAddress(user.email);
+    if (!address) {
+      throw new EmailProviderError(400, EMAIL_ERROR_CODES.ADDRESS_INVALID, `${user.email} is not an address a message can be sent to - correct it on Edit, or copy the link`);
+    }
+    if (!(await this.readActiveEmailProviderAccountTx(db))) {
+      throw new EmailProviderError(409, EMAIL_ERROR_CODES.NOT_CONFIGURED, "No email provider is connected - connect one under Settings -> Email, or copy the link.");
+    }
+    const purpose = this.loginLinkPurposeOf(user);
+    const answerExisting = async (): Promise<EmailMessageInfo | null> => {
+      const [existing] = await db.select().from(emailMessages).where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.idempotencyKey, idempotencyKey)));
+      if (!existing) return null;
+      if (existing.userId !== user.id) {
+        throw new EmailProviderError(409, EMAIL_ERROR_CODES.KEY_REUSED, "This request key was already used for another message - reopen the dialog and send again");
+      }
+      return this.describeEmailMessage(existing, null, `${LOGIN_LINK_LABELS[purpose]} - ${userDisplayName(user)}`);
+    };
+    const repeated = await answerExisting();
+    if (repeated) return repeated;
+    try {
+      const row = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(emailMessages)
+          .values({
+            orgId: this.orgId,
+            kind: purpose === "INVITE" ? "USER_INVITE" : "PASSWORD_RESET",
+            userId: user.id,
+            toAddresses: [address],
+            ccAddresses: [],
+            subject: loginLinkEmailSubject(await this.orgNameTx(tx), purpose),
+            includePayLink: false,
+            status: "QUEUED",
+            idempotencyKey,
+            sentByUserId: actor?.userId ?? null,
+            sentByLabel: actor?.actorLabel ?? null,
+          })
+          .returning();
+        const payload: SendEmailJobPayload = { messageId: inserted.id };
+        await recordOutboxEvent(tx, { orgId: this.orgId, port: EMAIL_OUTBOX_PORT, eventType: EMAIL_SEND_EVENT_TYPE, payload, idempotencyKey: `email:${inserted.id}` });
+        return inserted;
+      });
+      return this.describeEmailMessage(row, null, `${LOGIN_LINK_LABELS[purpose]} - ${userDisplayName(user)}`);
+    } catch (err: any) {
+      const winner = err?.code === "23505" ? await answerExisting() : null;
+      if (winner) return winner;
+      throw err;
+    }
+  }
+
+  /** "Forgot password?" for one active login: queues the reset and says whether it did. Whatever stops it (no provider, no APP_BASE_URL) is for the log, never for the person asking. */
+  async requestPasswordReset(userId: string): Promise<boolean> {
+    try {
+      return !!(await this.sendUserLoginLinkEmail(userId, randomUUID(), { userId: null, actorLabel: FORGOT_PASSWORD_ACTOR_LABEL }));
+    } catch (error) {
+      if (!(error instanceof UserError) && !(error instanceof EmailProviderError)) throw error;
+      console.warn(`[login] a password reset was asked for and not sent: ${error.message}`);
+      return false;
+    }
+  }
+
+  // What the worker sends for an invite or a reset. The link is made ONCE per
+  // message and kept encrypted on the row while it is QUEUED, so a retry
+  // sends the same body; if a newer link was made meanwhile, this one is
+  // already dead and the message is not sent.
+  private async prepareLoginLinkEmail(message: EmailMessageRow, branding: InvoiceDocumentBranding): Promise<{ failure: string } | { built: BuiltEmail; attachments: EmailAttachmentFile[]; remitToEmail: string | null }> {
+    const [user] = message.userId ? await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, message.userId))) : [];
+    const purpose: LoginLinkPurpose = message.kind === "USER_INVITE" ? "INVITE" : "PASSWORD_RESET";
+    if (!user) return { failure: "The user no longer exists, so no link was sent." };
+    if (this.loginLinkPurposeOf(user) !== purpose) return { failure: "They have already set their password, so the invite was not sent." };
+    const block = this.describeLoginLinkBlock(user);
+    if (block) return { failure: block.message };
+    let url: string;
+    if (message.payLinkEncrypted) {
+      const [live] = await db.select({ id: userLoginLinks.id }).from(userLoginLinks).where(this.liveLoginLinkWhere(eq(userLoginLinks.emailMessageId, message.id)));
+      if (!live) return { failure: "A newer link was made before this message could leave, so it was not sent." };
+      url = JSON.parse(decryptCredential(message.payLinkEncrypted)).url;
+    } else {
+      const created = await this.createUserLoginLink(user.id, { userId: message.sentByUserId, actorLabel: message.sentByLabel }, message.id);
+      if (!created) return { failure: "The user no longer exists, so no link was sent." };
+      url = created.loginLinkUrl;
+      await db
+        .update(emailMessages)
+        .set({ payLinkEncrypted: encryptCredential(JSON.stringify({ url })) })
+        .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id)));
+    }
+    return {
+      built: buildLoginLinkEmail({ orgName: branding.orgName, firstName: user.firstName, purpose, email: user.email, url }),
+      attachments: [],
+      remitToEmail: branding.remitToEmail,
+    };
+  }
+
+  /** The live link behind a token and the user it is for; undefined for every link that opens nothing. */
+  private async readLiveLoginLink(reader: DbReader, tokenHash: string): Promise<{ link: UserLoginLink; user: User } | undefined> {
+    const [found] = await reader
+      .select({ link: userLoginLinks, user: users })
+      .from(userLoginLinks)
+      .innerJoin(users, eq(users.id, userLoginLinks.userId))
+      .where(this.liveLoginLinkWhere(eq(userLoginLinks.tokenHash, tokenHash)));
+    return found;
+  }
+
+  async getPublicLoginLink(tokenHash: string): Promise<PublicLoginLinkView | undefined> {
+    const found = await this.readLiveLoginLink(db, tokenHash);
+    if (!found) return undefined;
+    return { purpose: found.link.purpose as LoginLinkPurpose, orgName: await this.orgNameTx(db), firstName: found.user.firstName, email: found.user.email };
+  }
+
+  private assertNewPassword(password: string, email: string): void {
+    const problem = describePasswordProblem(password, email) ?? (password === SETUP_PASSWORD ? "Pick another password - this one came with the software." : null);
+    if (problem) throw new UserError(400, USER_ERROR_CODES.PASSWORD_INVALID, problem);
+  }
+
+  /** The person sets their password through a link: the link is spent, an invite turns their login on, and anywhere they were signed in is signed out. */
+  async setPasswordWithLoginLink(tokenHash: string, password: string): Promise<User> {
+    const dead = () => new UserError(404, USER_ERROR_CODES.LINK_NOT_FOUND, LOGIN_LINK_GENERIC_MESSAGE);
+    const before = await this.readLiveLoginLink(db, tokenHash);
+    if (!before) throw dead();
+    this.assertNewPassword(password, before.user.email);
+    const passwordHash = await hashPassword(password);
+    return db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, before.user.id);
+      // Read again under the lock: two tabs, or a withdrawal in between.
+      const live = user ? await this.readLiveLoginLink(tx, tokenHash) : undefined;
+      if (!user || !live) throw dead();
+      const purpose = live.link.purpose as LoginLinkPurpose;
+      const now = new Date();
+      await tx.update(userLoginLinks).set({ usedAt: now }).where(eq(userLoginLinks.id, live.link.id));
+      const [row] = await tx
+        .update(users)
+        .set({ passwordHash, passwordSetAt: now, updatedAt: now, ...(purpose === "INVITE" ? { status: "active" } : {}) })
+        .where(and(eq(users.orgId, this.orgId), eq(users.id, user.id)))
+        .returning();
+      await endUserSessions(tx, user.id);
+      await this.recordAuditLogTx(tx, {
+        entityType: "user",
+        entityId: user.id,
+        action: "password_set",
+        actor: { userId: user.id, actorLabel: userDisplayName(user) },
+        before: { status: user.status },
+        after: { status: row.status, through: LOGIN_LINK_LABELS[purpose] },
+      });
+      return row;
+    });
+  }
+
+  /** A signed-in person changes their own password: the current one is asked for, and every other place they are signed in is signed out. */
+  async changeOwnPassword(userId: string, currentPassword: string, newPassword: string, sessionId: string): Promise<void> {
+    const [found] = await db.select().from(users).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+    if (!found) throw new UserError(404, USER_ERROR_CODES.NOT_FOUND, "User not found");
+    if (!(await verifyPassword(currentPassword, found.passwordHash))) {
+      throw new UserError(400, USER_ERROR_CODES.PASSWORD_WRONG, "That is not your current password.");
+    }
+    this.assertNewPassword(newPassword, found.email);
+    if (newPassword === currentPassword) {
+      throw new UserError(400, USER_ERROR_CODES.PASSWORD_INVALID, "Pick a password different from the current one.");
+    }
+    const passwordHash = await hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      const user = await this.lockUserTx(tx, userId);
+      // The password moved between the check and the lock (a reset link, another tab): nothing is overwritten.
+      if (!user || user.passwordHash !== found.passwordHash) {
+        throw new UserError(409, USER_ERROR_CODES.PASSWORD_WRONG, "Your password was changed somewhere else just now - sign in again.");
+      }
+      const now = new Date();
+      await tx.update(users).set({ passwordHash, passwordSetAt: now, updatedAt: now }).where(and(eq(users.orgId, this.orgId), eq(users.id, userId)));
+      await this.revokeLiveLoginLinksTx(tx, user);
+      await endUserSessions(tx, userId, sessionId);
+      await this.recordAuditLogTx(tx, { entityType: "user", entityId: userId, action: "password_changed", actor: { userId, actorLabel: userDisplayName(user) }, after: { by: "themselves" } });
+    });
   }
 
   private async nextAgreementTypeSortOrderTx(reader: Pick<typeof db, "select">): Promise<number> {
@@ -8003,7 +8336,7 @@ export class DatabaseStorage implements IStorage {
         ? (await tx.select().from(agreementCancellationPolicies).where(and(eq(agreementCancellationPolicies.orgId, this.orgId), eq(agreementCancellationPolicies.id, agreement.cancellationPolicyId))))[0]
         : undefined;
       const snapshot = agreement.cancellationPolicySnapshot ?? this.buildCancellationPolicySnapshot(policy);
-      const effectiveDate = normalizeDateOnly(input.effectiveDate) || normalizeDateOnly(new Date())!;
+      const effectiveDate = normalizeDateOnly(input.effectiveDate) || orgToday();
       const cancelPendingServices = input.cancelPendingServices ?? policy?.cancelPendingServicesDefault ?? false;
       const cancelScheduledAppointments = input.cancelScheduledAppointments ?? policy?.cancelScheduledAppointmentsDefault ?? false;
       const closeOpenOpportunities = input.closeOpenOpportunities ?? policy?.closeOpenOpportunitiesDefault ?? false;
@@ -9152,7 +9485,7 @@ export class DatabaseStorage implements IStorage {
       const draftInvoicesVoided = await this.resolveDraftInvoicesOnCancelTx(tx, [existingAppointment.id], input.voidDraftInvoices, input.actor ?? null);
 
       const now = new Date();
-      const today = normalizeDateOnly(now)!;
+      const today = orgDayKey(now);
       const notes = input.notes?.trim() || null;
       const rescheduleRequested = input.mode === "RESCHEDULE";
 
@@ -9378,9 +9711,9 @@ export class DatabaseStorage implements IStorage {
   //       also skips CANCELLED like the billing group;
   //   (3) adding a service, or lengthening one, extends the planned end
   //       (scheduledEndDate) by that duration; nothing here ever shrinks it;
-  //   (6) add / remove / duration / notes are ungated like the disposition;
+  //   (6) add / remove / duration / notes are gated at the route (Pass 57);
   //       an agreement service's type is ADJUST_PRICE_AGREEMENT; the cancel
-  //       is ungated with the reason required;
+  //       needs a reason;
   //   (7) the type lock holds on the generic PATCH too (updateService);
   //   (8) a service added to a visit has its open reschedule / cancel-review
   //       opportunities converted exactly as a placement does.
@@ -9551,8 +9884,8 @@ export class DatabaseStorage implements IStorage {
       return null;
     }
     const start = new Date(appointment.scheduledDate);
-    const dayEnd = new Date(start);
-    dayEnd.setHours(23, 59, 59, 999);
+    const visitDay = orgDayKey(start);
+    const dayEnd = new Date(orgDayRange(visitDay, visitDay).endExclusive.getTime() - 1);
     const [next] = await tx
       .select()
       .from(appointments)
@@ -9660,7 +9993,7 @@ export class DatabaseStorage implements IStorage {
           appointmentId: null,
           agreementId: null,
           serviceTypeId: serviceType.id,
-          dueDate: normalizeDateOnly(appointment.scheduledDate),
+          dueDate: orgDayKey(appointment.scheduledDate),
           expectedDurationMinutes,
           priceCents: input.service.priceCents !== undefined ? input.service.priceCents : serviceType.defaultPriceCents ?? null,
           timeWindow: input.service.timeWindow ?? null,
@@ -9895,7 +10228,7 @@ export class DatabaseStorage implements IStorage {
       }
 
       const now = new Date();
-      const today = normalizeDateOnly(now)!;
+      const today = orgDayKey(now);
       const notes = input.notes?.trim() || null;
       // A stale link to a settled placement is cleared with the live one.
       const lastAppointmentId = service.appointmentId ?? service.lastAppointmentId ?? null;
@@ -10066,9 +10399,24 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
+  // Pass 57 (C5.10): the lead or a SUPPORT technician of the visit - who may work it without Schedule work.
+  async isTechnicianOnVisit(appointmentId: string, technicianId: string): Promise<boolean> {
+    const [lead] = await db.select({ id: appointments.id }).from(appointments)
+      .where(and(eq(appointments.orgId, this.orgId), eq(appointments.id, appointmentId), eq(appointments.assignedTechnicianId, technicianId)));
+    if (lead) return true;
+    const [support] = await db.select({ id: appointmentTechnicians.appointmentId }).from(appointmentTechnicians)
+      .where(and(eq(appointmentTechnicians.orgId, this.orgId), eq(appointmentTechnicians.appointmentId, appointmentId), eq(appointmentTechnicians.technicianId, technicianId)));
+    return !!support;
+  }
+
+  async isServiceOnTechnicianVisit(serviceId: string, technicianId: string): Promise<boolean> {
+    const [service] = await db.select({ appointmentId: services.appointmentId }).from(services).where(and(eq(services.orgId, this.orgId), eq(services.id, serviceId)));
+    return service?.appointmentId ? this.isTechnicianOnVisit(service.appointmentId, technicianId) : false;
+  }
+
   async getTechnicianWork(technicianId: string, date: string): Promise<TechnicianWorkVisit[]> {
-    const dayStart = new Date(`${date}T00:00:00`);
-    const dayEnd = new Date(`${date}T23:59:59.999`);
+    // The organization's day, wherever the server runs (Pass 58).
+    const { start: dayStart, endExclusive: dayEnd } = orgDayRange(date, date);
     // Pass 30 (C4.4): the visits this technician supports (a SUPPORT row in
     // appointment_technicians) are listed beside the ones they lead - a crew
     // member must see the stop - marked crewRole SUPPORT; the page shows them
@@ -10088,7 +10436,7 @@ export class DatabaseStorage implements IStorage {
         eq(appointments.orgId, this.orgId),
         or(eq(appointments.assignedTechnicianId, technicianId), inArray(appointments.id, supportedAppointmentIds)),
         gte(appointments.scheduledDate, dayStart),
-        lte(appointments.scheduledDate, dayEnd),
+        lt(appointments.scheduledDate, dayEnd),
         ne(appointments.status, "CANCELED"),
       ))
       .orderBy(asc(appointments.scheduledDate));
@@ -11146,6 +11494,12 @@ export class DatabaseStorage implements IStorage {
   // and normalized together (shared/dispatch-board.ts: an unrecognised value
   // reads as its default, a start / end pair out of order as the default
   // pair, a snap coarser than the view as the view). No seed row.
+  // Pass 58 (C5.5): the setting and the process's registry move together - the registry after the commit.
+  async setOrgTimeZoneSetting(timeZone: string, actor?: AuditActor | null): Promise<void> {
+    if (timeZone !== getOrgTimeZone()) await db.transaction((tx) => this.upsertSettingTx(tx, ORG_TIME_ZONE_SETTING_KEY, timeZone, actor));
+    setOrgTimeZone(timeZone);
+  }
+
   async getDispatchBoardSettings(): Promise<DispatchBoardSettings> {
     return this.readDispatchBoardSettingsTx(db);
   }
@@ -11370,7 +11724,7 @@ export class DatabaseStorage implements IStorage {
   // shared/aging.ts checks the status again - plus the unapplied pool the
   // location switcher and the ledger panel already read
   // (collectUnappliedSourcesTx), placed at each source's location. The
-  // bucketing (Current 0-30 / 31-60 / 61-90 / Over 90 UTC calendar days
+  // bucketing (Current 0-30 / 31-60 / 61-90 / Over 90 calendar days
   // since issuedAt), the rollup and the ordering live in shared/aging.ts so
   // the customer screen, the org-wide report and a scratchpad script agree.
   // Nothing is netted: money on account and pending money ride beside the
@@ -11662,7 +12016,7 @@ export class DatabaseStorage implements IStorage {
   // else invoiced it in between, which generateInvoiceFromServiceRecord's
   // own idempotency check still catches).
   // The batch's slice of the ready-to-bill list: tickets whose POSTING day -
-  // postedAt, falling back to serviceDate, as a UTC calendar day - lands
+  // postedAt, falling back to serviceDate, as a calendar day - lands
   // inside the window (which is why the dialog says "posted between"), and,
   // when a technician is named (Pass 13), only that technician's tickets
   // (service_records.technicianId, the ticket's own stamp).
@@ -11670,7 +12024,7 @@ export class DatabaseStorage implements IStorage {
     const eligible = await this.getServiceRecordsReadyForBilling();
     return eligible.filter((record) => {
       if (filters.technicianId && record.technicianId !== filters.technicianId) return false;
-      const dateOnly = new Date(record.postedAt ?? record.serviceDate).toISOString().slice(0, 10);
+      const dateOnly = orgDayKey(record.postedAt ?? record.serviceDate);
       return dateOnly >= filters.dateFrom && dateOnly <= filters.dateTo;
     });
   }
@@ -11800,7 +12154,7 @@ export class DatabaseStorage implements IStorage {
           description: surchargeLineDescription(
             surcharge.surchargeLabel ?? DEFAULT_SURCHARGE_LABEL,
             serviceTypeNameById.get(member.serviceTypeId ?? "") ?? "Service",
-            new Date(member.serviceDate).toLocaleDateString(),
+            formatOrgDate(member.serviceDate),
           ),
           amountCents: surcharge.surchargeCents,
           taxCents: taxDecision.taxCents,
@@ -12099,7 +12453,7 @@ export class DatabaseStorage implements IStorage {
             serviceRecordId: record?.id ?? null,
             serviceTypeName,
             label,
-            description: surchargeLineDescription(label, serviceTypeName, serviceDate.toLocaleDateString()),
+            description: surchargeLineDescription(label, serviceTypeName, formatOrgDate(serviceDate)),
             collectedBy: null,
             priceCents: surchargeCents,
             taxCents: surchargeTax,
@@ -12432,7 +12786,7 @@ export class DatabaseStorage implements IStorage {
     tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
     input: { accountId: string | null; locationId: string | null; serviceTypeId: string | null; amountCents: number },
   ): Promise<{ taxable: boolean; taxCents: number; snapshot: Record<string, unknown> }> {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = orgToday();
 
     if (input.accountId) {
       const certificates = await tx.select().from(taxExemptionCertificates).where(and(eq(taxExemptionCertificates.orgId, this.orgId), eq(taxExemptionCertificates.accountId, input.accountId)));
@@ -12914,7 +13268,7 @@ export class DatabaseStorage implements IStorage {
       const { service, record } = unit;
       const serviceTypeId = record?.serviceTypeId ?? service?.serviceTypeId ?? null;
       const serviceType = serviceTypeId ? serviceTypeById.get(serviceTypeId) : undefined;
-      const baseDescription = `${serviceType?.name ?? "Service"} - ${unit.serviceDate.toLocaleDateString()}`;
+      const baseDescription = `${serviceType?.name ?? "Service"} - ${formatOrgDate(unit.serviceDate)}`;
       const billing = await this.resolveServiceLineBillingTx({
         service,
         agreementContext: service?.agreementId ? agreementContextById.get(service.agreementId) : undefined,
@@ -12975,7 +13329,7 @@ export class DatabaseStorage implements IStorage {
           serviceId: service?.id ?? null,
           serviceRecordId: record?.id ?? null,
           lineType: "SURCHARGE",
-          description: surchargeLineDescription(surcharge.surchargeLabel ?? DEFAULT_SURCHARGE_LABEL, serviceType?.name ?? "Service", unit.serviceDate.toLocaleDateString()),
+          description: surchargeLineDescription(surcharge.surchargeLabel ?? DEFAULT_SURCHARGE_LABEL, serviceType?.name ?? "Service", formatOrgDate(unit.serviceDate)),
           unitPriceCents: surcharge.surchargeCents,
           amountCents: surcharge.surchargeCents,
           taxable: surchargeTax.taxable,
@@ -13838,14 +14192,14 @@ export class DatabaseStorage implements IStorage {
   // when the cap cut it. The summary deliberately ignores the STATUS filter:
   // the tiles report what is pending and what is confirmed for the range /
   // collector / method / search in view, whichever status the list shows.
-  // Dates are UTC calendar days, the clock every date-only value here keeps.
+  // Dates are calendar days, the clock every date-only value here keeps.
   async listPayments(filters: PaymentListFilters): Promise<PaymentListResult> {
     const limit = Math.min(Math.max(Math.trunc(filters.limit ?? PAYMENT_LIST_DEFAULT_LIMIT), 1), PAYMENT_LIST_MAX_LIMIT);
 
     const scope: SQL[] = [eq(payments.orgId, this.orgId)];
     if (filters.method?.length) scope.push(inArray(payments.method, filters.method));
-    if (filters.receivedFrom) scope.push(gte(payments.receivedAt, utcDayRange(filters.receivedFrom, filters.receivedFrom).start));
-    if (filters.receivedTo) scope.push(lt(payments.receivedAt, utcDayRange(filters.receivedTo, filters.receivedTo).endExclusive));
+    if (filters.receivedFrom) scope.push(gte(payments.receivedAt, orgDayRange(filters.receivedFrom, filters.receivedFrom).start));
+    if (filters.receivedTo) scope.push(lt(payments.receivedAt, orgDayRange(filters.receivedTo, filters.receivedTo).endExclusive));
     if (filters.collectedByUserId) scope.push(eq(payments.collectedByUserId, filters.collectedByUserId));
     const term = filters.search?.trim();
     if (term) {
@@ -13973,7 +14327,7 @@ export class DatabaseStorage implements IStorage {
   // summarizeCollections() (shared, pure) so a script can exercise the
   // grouping without a server. Nothing is stored.
   async getCollectionsReport(range: { receivedFrom: string; receivedTo: string }): Promise<CollectionsReport> {
-    const { start, endExclusive } = utcDayRange(range.receivedFrom, range.receivedTo);
+    const { start, endExclusive } = orgDayRange(range.receivedFrom, range.receivedTo);
     const rows = await db
       .select({
         id: payments.id,
@@ -14316,7 +14670,7 @@ export class DatabaseStorage implements IStorage {
         source: RETURNED_PAYMENT_SOURCE,
         ...opportunityTaxonomyColumns(RETURNED_PAYMENT_SOURCE, false),
         opportunityType: `Returned ${instrument}`,
-        dueDate: normalizeDateOnly(new Date())!,
+        dueDate: orgToday(),
         status: "OPEN",
         priority: "HIGH",
         paymentId: payment.id,
@@ -16742,6 +17096,7 @@ export class DatabaseStorage implements IStorage {
           : null,
       receiptEmailOffered: state === "payable" && !!(await this.readActiveEmailProviderAccountTx(db)),
       receiptEmailUsedForRefund: normalizeRefundNoticeRecipient(await this.readSettingValueTx(db, REFUND_NOTICE_RECIPIENT_SETTING_KEY)) !== "bill_to",
+      timeZone: getOrgTimeZone(),
       expiresAt: link.expiresAt,
     };
   }
@@ -17294,7 +17649,7 @@ export class DatabaseStorage implements IStorage {
   //            tonight or held with a reason (planAutoChargeTx) - the switch's
   //            preview and the run read the same plan.
   //   run      one transaction under a per-org advisory lock: the run-log row,
-  //            and one charge_invoice job per invoice keyed on invoice + UTC
+  //            and one charge_invoice job per invoice keyed on invoice +
   //            day, so two runs (or two servers) on one night charge once.
   //   job      runChargeInvoiceJob, signed "System (auto-charge)"; the attempt
   //            is marked with its run on payment_provider_charges, which is
@@ -17337,7 +17692,7 @@ export class DatabaseStorage implements IStorage {
       }
       const enabled = patch.enabled ?? before.enabled;
       let startDate = patch.startDate !== undefined ? patch.startDate : before.startDate;
-      if (enabled && !startDate) startDate = utcDayKey(new Date());
+      if (enabled && !startDate) startDate = orgDayKey(new Date());
       if (startDate !== before.startDate) {
         if (startDate) await this.upsertSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.startDate, startDate, actor);
         else await this.clearSettingTx(tx, AUTO_CHARGE_SETTING_KEYS.startDate, actor);
@@ -17378,13 +17733,13 @@ export class DatabaseStorage implements IStorage {
     for (const row of rows) {
       if (!row.invoiceId) continue;
       const list = result.get(row.invoiceId) ?? [];
-      list.push({ on: utcDayKey(row.createdAt), status: row.status, failureCode: row.failureCode, automatic: !!row.runId, paymentId: row.paymentId, at: row.createdAt, failureMessage: row.failureMessage });
+      list.push({ on: orgDayKey(row.createdAt), status: row.status, failureCode: row.failureCode, automatic: !!row.runId, paymentId: row.paymentId, at: row.createdAt, failureMessage: row.failureMessage });
       result.set(row.invoiceId, list);
     }
     return result;
   }
 
-  /** The outbox key of the nightly job's charge for one invoice on one UTC day (decision 8a). */
+  /** The outbox key of the nightly job's charge for one invoice on one day (decision 8a). */
   private autoChargeJobKey(invoiceId: string, day: string): string {
     return `auto-charge:${invoiceId}:${day}`;
   }
@@ -17456,7 +17811,7 @@ export class DatabaseStorage implements IStorage {
         hold("IN_FLIGHT");
         continue;
       }
-      const issuedDay = utcDayKey(invoice.issuedAt ?? invoice.createdAt);
+      const issuedDay = orgDayKey(invoice.issuedAt ?? invoice.createdAt);
       if (settings.startDate && issuedDay < settings.startDate) {
         hold("BEFORE_START_DATE", `issued ${issuedDay}`);
         continue;
@@ -17475,7 +17830,7 @@ export class DatabaseStorage implements IStorage {
         continue;
       }
       // Decision 3a: the first night on or after the due date (the issue date without one).
-      const dueDay = schedule.state === "retry" ? schedule.nextOn : invoice.dueDate ? utcDayKey(invoice.dueDate) : issuedDay;
+      const dueDay = schedule.state === "retry" ? schedule.nextOn : invoice.dueDate ? orgDayKey(invoice.dueDate) : issuedDay;
       if (dueDay > today) {
         hold(schedule.state === "retry" ? "RETRY_LATER" : "NOT_DUE", dueDay, dueDay);
         continue;
@@ -17517,7 +17872,7 @@ export class DatabaseStorage implements IStorage {
   async previewAutoCharge(overrides: { startDate?: string | null; maxChargeCents?: number | null } = {}): Promise<AutoChargePreview | null> {
     const providerRow = await this.readActivePaymentProviderAccountTx(db);
     if (!providerRow?.secretKeyEncrypted) return null;
-    const today = utcDayKey(new Date());
+    const today = orgDayKey(new Date());
     return db.transaction(async (tx) => {
       const stored = await this.readAutoChargeSettingsTx(tx);
       const plan = await this.planAutoChargeTx(
@@ -17559,7 +17914,7 @@ export class DatabaseStorage implements IStorage {
   // invoice of the first already queued (IN_FLIGHT) or keyed for today
   // (ALREADY_TODAY). The caller kicks the outbox worker.
   async runAutoCharge(trigger: AutoChargeRunTrigger, actor?: AuditActor | null): Promise<AutoChargeRunSummary | null> {
-    const today = utcDayKey(new Date());
+    const today = orgDayKey(new Date());
     const runId = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`auto-charge:${this.orgId}`}))`);
       const settings = await this.readAutoChargeSettingsTx(tx);
@@ -17701,11 +18056,11 @@ export class DatabaseStorage implements IStorage {
           source: AUTO_CHARGE_DECLINED_SOURCE,
           ...opportunityTaxonomyColumns(AUTO_CHARGE_DECLINED_SOURCE, false),
           opportunityType: "Auto-charge declined",
-          dueDate: normalizeDateOnly(new Date())!,
+          dueDate: orgToday(),
           status: "OPEN",
           priority: "HIGH",
           paymentId: payment.id,
-          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through (${tries} automatic ${tries === 1 ? "try" : "tries"}, the last on ${utcDayKey(payment.createdAt)}) and will not be tried again automatically${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
+          notes: `The automatic charge of ${formatCents(payment.amountCents)} to ${payment.referenceNumber ?? "the card on file"} for invoice ${invoice.invoiceNumber} did not go through (${tries} automatic ${tries === 1 ? "try" : "tries"}, the last on ${orgDayKey(payment.createdAt)}) and will not be tried again automatically${payment.failureMessage ? `: ${payment.failureMessage}` : "."}`,
         });
       }
 
@@ -18129,7 +18484,7 @@ export class DatabaseStorage implements IStorage {
         invoiceNumber: invoice.invoiceNumber,
         totalCents: invoice.totalAmountCents,
         balanceDueCents: invoice.balanceDueCents,
-        dueDate: invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : null,
+        dueDate: invoice.dueDate ? orgDayKey(invoice.dueDate) : null,
       },
       await this.readInvoiceEmailWordingTx(reader),
     );
@@ -18525,7 +18880,7 @@ export class DatabaseStorage implements IStorage {
         invoiceNumber: invoice.invoiceNumber,
         customerName: this.customerDisplayName(customerById.get(invoice.customerId)),
         locationName: location?.name?.trim() || location?.address?.trim() || null,
-        issuedOn: utcDayKey(invoice.issuedAt ?? invoice.createdAt),
+        issuedOn: orgDayKey(invoice.issuedAt ?? invoice.createdAt),
         balanceDueCents: invoice.balanceDueCents,
         source,
         to: recipient.address,
@@ -18547,7 +18902,7 @@ export class DatabaseStorage implements IStorage {
     const settings = await this.readPaymentEmailSettingsTx(db);
     if (!settings.nightlyInvoices) return null;
     if (!(await this.readActiveEmailProviderAccountTx(db))) return null;
-    const today = utcDayKey(new Date());
+    const today = orgDayKey(new Date());
     const floor = settings.nightlyInvoicesStartDate ?? today;
     const actor: AuditActor = { userId: null, actorLabel: NIGHTLY_BILLING_ACTOR_LABEL };
     const candidates = await db
@@ -18562,7 +18917,7 @@ export class DatabaseStorage implements IStorage {
         const outcome = await db.transaction(async (tx) => {
           const invoice = await this.lockInvoiceTx(tx, candidate.id);
           if (!invoice || !isInvoiceIssued(invoice.status) || invoice.sentAt || invoice.balanceDueCents <= 0) return "skip";
-          if (utcDayKey(invoice.issuedAt ?? invoice.createdAt) < floor) return "skip";
+          if (orgDayKey(invoice.issuedAt ?? invoice.createdAt) < floor) return "skip";
           const idempotencyKey = `nightly-invoice:${invoice.id}`;
           const [earlier] = await tx
             .select({ id: emailMessages.id })
@@ -18596,7 +18951,7 @@ export class DatabaseStorage implements IStorage {
     return db.transaction(async (tx) => {
       const settings = await this.readAutoChargeSettingsTx(tx);
       if (!settings.enabled) return null;
-      const today = utcDayKey(new Date());
+      const today = orgDayKey(new Date());
       const plan = await this.planAutoChargeTx(tx, settings, { provider: providerRow.provider, livemode: providerRow.mode === "live" }, today, invoice.id);
       const held = plan.held.find((item) => item.invoiceId === invoice.id);
       const tonight = plan.charge.some((item) => item.invoiceId === invoice.id);
@@ -18670,7 +19025,15 @@ export class DatabaseStorage implements IStorage {
     const locationRows = locationIds.length
       ? await db.select({ id: locations.id, name: locations.name }).from(locations).where(and(eq(locations.orgId, this.orgId), inArray(locations.id, locationIds)))
       : [];
+    const userIds = ids((row) => row.userId);
+    const userRows = userIds.length ? await db.select().from(users).where(and(eq(users.orgId, this.orgId), inArray(users.id, userIds))) : [];
     for (const row of others) {
+      if (isLoginEmailKind(row.kind)) {
+        const person = userDisplayName(userRows.find((candidate) => candidate.id === row.userId));
+        const link = LOGIN_LINK_LABELS[row.kind === "USER_INVITE" ? "INVITE" : "PASSWORD_RESET"];
+        labels.set(row.id, person ? `${link} - ${person}` : link);
+        continue;
+      }
       const location = row.locationId ? locationRows.find((candidate) => candidate.id === row.locationId) : undefined;
       const customer = row.customerId ? customerRows.find((candidate) => candidate.id === row.customerId) : undefined;
       const whose = location?.name.trim() || (customer ? this.customerDisplayName(customer) : null);
@@ -19004,9 +19367,9 @@ export class DatabaseStorage implements IStorage {
   //
   // Pass 52 (C6.3d): the nightly send of the billing run's invoices is a
   // fourth switch with a floor date. Turning it on (from off) without naming
-  // a date sets today's UTC day, so a switch that was on last spring does not
+  // a date sets today's day, so a switch that was on last spring does not
   // mail the invoices issued since; the date can be changed while it is on.
-  // The switch itself sends nothing - the 02:00 job does.
+  // The switch itself sends nothing - the nightly job does.
   async setPaymentEmailSettings(patch: PaymentEmailSettingsPatch, actor?: AuditActor | null): Promise<PaymentEmailSettings> {
     return db.transaction(async (tx) => {
       if ((patch.receipts || patch.refundNotices || patch.declineNotices || patch.nightlyInvoices) && !(await this.readActiveEmailProviderAccountTx(tx))) {
@@ -19034,7 +19397,7 @@ export class DatabaseStorage implements IStorage {
         await this.upsertSettingTx(tx, REFUND_NOTICE_RECIPIENT_SETTING_KEY, patch.refundNoticeRecipient, actor);
       }
       const turnedOn = patch.nightlyInvoices === true && !before.nightlyInvoices;
-      const startDate = patch.nightlyInvoicesStartDate ?? (turnedOn ? utcDayKey(new Date()) : undefined);
+      const startDate = patch.nightlyInvoicesStartDate ?? (turnedOn ? orgDayKey(new Date()) : undefined);
       if (startDate !== undefined && startDate !== before.nightlyInvoicesStartDate) {
         await this.upsertSettingTx(tx, NIGHTLY_INVOICE_EMAIL_SETTING_KEYS.startDate, startDate, actor);
       }
@@ -19586,6 +19949,15 @@ export class DatabaseStorage implements IStorage {
         about: {},
       };
     }
+    // Pass 56 (C5.9): an invite's and a password reset's are on the user.
+    if (isLoginEmailKind(row.kind) && row.userId) {
+      return {
+        entityType: "user",
+        entityId: row.userId,
+        actions: { emailed: "login_link_emailed", failed: "login_link_email_failed", bounced: "login_link_email_bounced", complained: "login_link_email_complained" },
+        about: { link: LOGIN_LINK_LABELS[row.kind === "USER_INVITE" ? "INVITE" : "PASSWORD_RESET"] },
+      };
+    }
     if (row.kind === "SERVICE_REPORT" && row.serviceRecordId) {
       const [record] = await reader.select({ serviceDate: serviceRecords.serviceDate }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, row.serviceRecordId)));
       return {
@@ -19609,6 +19981,9 @@ export class DatabaseStorage implements IStorage {
     if (message.kind === "PAYMENT_RECEIPT" || message.kind === "REFUND_NOTICE") {
       const prepared = await this.preparePaymentEmail(message, branding);
       return "failure" in prepared ? prepared : { built: prepared.built, attachments: [], remitToEmail: branding.remitToEmail };
+    }
+    if (isLoginEmailKind(message.kind)) {
+      return this.prepareLoginLinkEmail(message, branding);
     }
     if (message.kind === "PAYMENT_RETURN_NOTICE") {
       return this.prepareReturnNoticeEmail(message, branding);
@@ -19676,6 +20051,10 @@ export class DatabaseStorage implements IStorage {
         .set({ status: "FAILED", failureMessage, statusAt: new Date(), payLinkEncrypted: null })
         .where(and(eq(emailMessages.orgId, this.orgId), eq(emailMessages.id, message.id), eq(emailMessages.status, "QUEUED")))
         .returning();
+      // Pass 56: the link nobody received is withdrawn with its message.
+      if (failed && isLoginEmailKind(failed.kind)) {
+        await tx.update(userLoginLinks).set({ revokedAt: new Date() }).where(this.liveLoginLinkWhere(eq(userLoginLinks.emailMessageId, failed.id)));
+      }
       const target = failed ? await this.emailAuditTargetTx(tx, failed) : null;
       if (failed && target) {
         await this.recordAuditLogTx(tx, {
@@ -20704,7 +21083,7 @@ export class DatabaseStorage implements IStorage {
 
     // issuedAt is when it became a bill (D3); createdAt is the fallback
     // only for a DRAFT preview, which has no issue date yet.
-    const issueDate = (invoice.issuedAt ?? invoice.createdAt).toISOString().slice(0, 10);
+    const issueDate = orgDayKey(invoice.issuedAt ?? invoice.createdAt);
     const noChargeCoveredByAgreement = isFullyAgreementCovered({ totalAmountCents: invoice.totalAmountCents, lines: lineItems });
     // Pass 50 (decisions 1b, 1c, 1e, 1f): the day the figures last changed,
     // never earlier than the issue date; none for a DRAFT, a VOID or a
@@ -20712,7 +21091,7 @@ export class DatabaseStorage implements IStorage {
     let balanceAsOf: string | null = null;
     if (isInvoiceIssued(invoice.status) && !noChargeCoveredByAgreement) {
       const lastActivity = await this.readInvoiceLastActivity(invoice.id);
-      const lastDay = lastActivity ? lastActivity.toISOString().slice(0, 10) : null;
+      const lastDay = lastActivity ? orgDayKey(lastActivity) : null;
       balanceAsOf = lastDay && lastDay > issueDate ? lastDay : issueDate;
     }
 
@@ -20720,7 +21099,7 @@ export class DatabaseStorage implements IStorage {
       invoiceNumber: invoice.invoiceNumber,
       publicId: invoice.publicId,
       issueDate,
-      dueDate: invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : null,
+      dueDate: invoice.dueDate ? orgDayKey(invoice.dueDate) : null,
       status: invoice.status,
       billToName,
       billToAddress,
@@ -21101,7 +21480,7 @@ export class DatabaseStorage implements IStorage {
       customerId: row.customerId ?? "",
       locationId: row.locationId ?? null,
       periodFrom: row.periodFrom ?? null,
-      periodTo: row.periodTo ?? row.createdAt.toISOString().slice(0, 10),
+      periodTo: row.periodTo ?? orgDayKey(row.createdAt),
       generatedAt: row.createdAt.toISOString(),
       generatedByLabel: row.generatedByLabel ?? null,
       contentHash: row.contentHash,
@@ -21474,6 +21853,11 @@ export const userStorage = {
   async getUserByEmail(email: string): Promise<User | undefined> {
     const [user] = await db.select().from(users).where(eq(users.email, email));
     return user;
+  },
+
+  /** Pass 56 (C5.9): a login from before the column whose password just worked. */
+  async recordPasswordSet(id: string): Promise<void> {
+    await db.update(users).set({ passwordSetAt: new Date() }).where(and(eq(users.id, id), isNull(users.passwordSetAt)));
   },
 
   async createUser(data: InsertUser, orgId: string): Promise<User> {

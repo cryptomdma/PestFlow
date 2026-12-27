@@ -1,3 +1,5 @@
+import { addDays } from "@shared/agreement-schedule";
+import { orgToday } from "@shared/org-time";
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -12,8 +14,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { invalidateAuditViews } from "@/lib/invalidate-audit-views";
 import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/hooks/use-auth";
-import { can, PERMISSIONS } from "@shared/permissions";
+import { useAuth, useCan } from "@/hooks/use-auth";
+import { can, describePermissionHolders, PERMISSIONS } from "@shared/permissions";
 import { selectableUsers, userDisplayName } from "@shared/users";
 import {
   OPPORTUNITY_ASSIGNEE_ME,
@@ -37,19 +39,12 @@ import type { Customer, Location, Opportunity, OpportunityCategory, OpportunityD
 const STATUS_OPTIONS = ["OPEN", "CONTACTED", "CONVERTED", "DISMISSED"] as const;
 const UNASSIGNED_VALUE = "UNASSIGNED";
 
-function todayDateString() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addDaysDateString(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-}
+const todayDateString = () => orgToday();
+const addDaysDateString = (days: number) => addDays(orgToday(), days);
 
 function monthEndDateString() {
-  const date = new Date();
-  return new Date(date.getFullYear(), date.getMonth() + 1, 0).toISOString().slice(0, 10);
+  const [year, month] = orgToday().split("-").map(Number);
+  return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
 }
 
 function formatDateOnly(value?: string | null) {
@@ -72,6 +67,9 @@ export default function Opportunities() {
   const { toast } = useToast();
   const { user: sessionUser } = useAuth();
   const canAssign = can(sessionUser?.role ?? "", PERMISSIONS.ASSIGN_OPPORTUNITY);
+  const canWork = useCan(PERMISSIONS.SCHEDULE_WORK);
+  const canViewBilling = useCan(PERMISSIONS.VIEW_BILLING);
+  const workTitle = `Working an opportunity needs ${describePermissionHolders(PERMISSIONS.SCHEDULE_WORK)} (Schedule work)`;
   const [status, setStatus] = useState("OPEN");
   const [dueFrom, setDueFrom] = useState("");
   const [dueTo, setDueTo] = useState("");
@@ -380,7 +378,7 @@ export default function Opportunities() {
                   <div className="flex flex-wrap items-center justify-start gap-2 lg:justify-end">
                     <Select
                       value={opportunity.assignedUserId || UNASSIGNED_VALUE}
-                      disabled={!canAssign || isPatching}
+                      disabled={!canAssign || !canWork || isPatching}
                       onValueChange={(value) => {
                         const next = value === UNASSIGNED_VALUE ? null : value;
                         if (next !== (opportunity.assignedUserId ?? null)) patchOpportunity.mutate({ id: opportunity.id, patch: { assignedUserId: next } });
@@ -410,7 +408,7 @@ export default function Opportunities() {
                     )}
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button type="button" variant="outline" size="sm" disabled={isTerminal || !offeredDispositions.length}>
+                        <Button type="button" variant="outline" size="sm" disabled={!canWork || isTerminal || !offeredDispositions.length} title={canWork ? undefined : workTitle}>
                           Disposition <ChevronDown className="ml-1 h-3 w-3" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -431,12 +429,12 @@ export default function Opportunities() {
                     <Button type="button" variant="outline" size="sm" onClick={() => setHistoryOpportunity(opportunity)}>
                       View History
                     </Button>
-                    {isPaymentAlert ? (
+                    {isPaymentAlert && !canViewBilling ? null : isPaymentAlert ? (
                       <Button type="button" size="sm" onClick={() => setOpenPaymentId(opportunity.paymentId)} data-testid={`button-opportunity-payment-${opportunity.id}`}>
                         Open payment
                       </Button>
                     ) : (
-                      <Button type="button" size="sm" disabled={isTerminal} onClick={() => setConvertOpportunity(opportunity)}>
+                      <Button type="button" size="sm" disabled={!canWork || isTerminal} title={canWork ? undefined : workTitle} onClick={() => setConvertOpportunity(opportunity)}>
                         Convert to Service
                       </Button>
                     )}

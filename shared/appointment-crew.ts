@@ -17,6 +17,7 @@
 // allocation reads this table. A SUPPORT technician the customer excluded is
 // refused like a placement (TECHNICIAN_EXCLUDED, manager override).
 
+import { formatOrgTime } from "./org-time";
 export const APPOINTMENT_CREW_ROLES = ["LEAD", "SUPPORT"] as const;
 export type AppointmentCrewRole = (typeof APPOINTMENT_CREW_ROLES)[number];
 
@@ -85,7 +86,7 @@ export interface CrewScheduleConflict {
 }
 
 function formatTime(value: string | Date): string {
-  return new Date(value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return formatOrgTime(value);
 }
 
 /** "John Doe is already booked 9:00 AM - 10:00 AM (Smith, lead)." - the 409's message and the prompt's lines. */

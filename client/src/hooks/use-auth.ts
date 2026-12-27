@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, getQueryFn } from "@/lib/queryClient";
 import type { User } from "@shared/schema";
-import { setPermissionMatrix, type PermissionMatrixEntry } from "@shared/permissions";
+import { setOrgTimeZone } from "@shared/org-time";
+import { can, setPermissionMatrix, type Permission, type PermissionMatrixEntry } from "@shared/permissions";
 
 const AUTH_QUERY_KEY = ["/api/auth/me"];
 
 /** What /api/auth/me and the login answer carry: the user (never the hash) plus the org's active role profiles (Pass 37, C5.6). */
-export type AuthUser = Omit<User, "passwordHash"> & { roleProfiles?: PermissionMatrixEntry[] };
+export type AuthUser = Omit<User, "passwordHash"> & { roleProfiles?: PermissionMatrixEntry[]; orgTimeZone?: string };
 
 const fetchAuthUser = getQueryFn<AuthUser | null>({ on401: "returnNull" });
 
@@ -20,6 +21,8 @@ const fetchAuthUser = getQueryFn<AuthUser | null>({ on401: "returnNull" });
 // out clears it (the built-in defaults answer until the next login).
 function applyRoleProfiles(user: AuthUser | null | undefined) {
   setPermissionMatrix(user?.roleProfiles ?? null);
+  // Pass 58 (C5.5): the organization's time zone the same way - before the first render that asks what day it is.
+  if (user) setOrgTimeZone(user.orgTimeZone);
 }
 
 export function useAuth() {
@@ -64,4 +67,10 @@ export function useAuth() {
     loginError: loginMutation.error as Error | null,
     logout: logoutMutation.mutateAsync,
   };
+}
+
+/** Whether the signed-in user's role holds a permission. */
+export function useCan(permission: Permission): boolean {
+  const { user } = useAuth();
+  return can(user?.role ?? "", permission);
 }

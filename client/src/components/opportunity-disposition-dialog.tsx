@@ -1,3 +1,5 @@
+import { addDays } from "@shared/agreement-schedule";
+import { orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,15 +14,8 @@ import { useToast } from "@/hooks/use-toast";
 import type { Opportunity, OpportunityActivity, OpportunityDisposition } from "@shared/schema";
 import { OpportunityHistoryDialog } from "@/components/opportunity-history-dialog";
 
-function todayDateString() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addDaysDateString(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-}
+const todayDateString = () => orgToday();
+const addDaysDateString = (days: number) => addDays(orgToday(), days);
 
 function formatDateOnly(value?: string | null) {
   if (!value) return "Not scheduled";

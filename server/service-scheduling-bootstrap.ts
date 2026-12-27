@@ -202,6 +202,9 @@ export async function bootstrapServiceSchedulingFoundation(): Promise<void> {
       updated_at timestamp NOT NULL DEFAULT now()
     )
   `);
+  // Pass 59 (FB-045, FB-041): both before the seed and the account bootstrap, which read these tables whole.
+  await db.execute(sql`ALTER TABLE material_products ADD COLUMN IF NOT EXISTS is_consumable boolean NOT NULL DEFAULT true`);
+  await db.execute(sql`ALTER TABLE locations ADD COLUMN IF NOT EXISTS construction_type text`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS material_products_active_idx ON material_products (is_active)`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS material_product_id varchar REFERENCES material_products(id)`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS dilution_label text`);
@@ -224,23 +227,26 @@ export async function bootstrapServiceSchedulingFoundation(): Promise<void> {
   `);
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS target_pests_label_uidx ON target_pests (lower(label))`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS target_pests_active_idx ON target_pests (is_active)`);
-  await db.execute(sql`
-    INSERT INTO target_pests (label, is_active, is_favorite, sort_order)
-    VALUES
-      ('Ants', true, true, 10),
-      ('Roaches', true, true, 20),
-      ('Spiders', true, true, 30),
-      ('Rodents', true, true, 40),
-      ('Mosquitoes', true, false, 50),
-      ('Fleas', true, false, 60),
-      ('Ticks', true, false, 70),
-      ('Wasps', true, false, 80),
-      ('Termites', true, false, 90),
-      ('Bed Bugs', true, false, 100),
-      ('Silverfish', true, false, 110),
-      ('Occasional Invaders', true, false, 120)
-    ON CONFLICT DO NOTHING
-  `);
+  // Pass 60: into an empty list only, so a pest the office renamed does not come back.
+  if (!(await db.execute(sql`SELECT 1 FROM target_pests LIMIT 1`)).rows.length) {
+    await db.execute(sql`
+      INSERT INTO target_pests (label, is_active, is_favorite, sort_order)
+      VALUES
+        ('Ants', true, true, 10),
+        ('Roaches', true, true, 20),
+        ('Spiders', true, true, 30),
+        ('Rodents', true, true, 40),
+        ('Mosquitoes', true, false, 50),
+        ('Fleas', true, false, 60),
+        ('Ticks', true, false, 70),
+        ('Wasps', true, false, 80),
+        ('Termites', true, false, 90),
+        ('Bed Bugs', true, false, 100),
+        ('Silverfish', true, false, 110),
+        ('Occasional Invaders', true, false, 120)
+      ON CONFLICT DO NOTHING
+    `);
+  }
   await bootstrapMaterialTargetPests();
 
   await db.execute(sql`

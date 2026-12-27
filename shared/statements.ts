@@ -25,7 +25,7 @@
 //     payment (recorded in error) is not listed. The statement reflects the
 //     ledger as it stands at generation - statuses are as of now, dates
 //     place the rows in the period.
-//   - a period is two inclusive UTC calendar days, like every other date-only
+//   - a period is two inclusive calendar days, like every other date-only
 //     value in this repo. The opening balance is the invoices issued before
 //     the period less the counted applications made before it; the closing
 //     balance is the opening plus the period's charges less its counted
@@ -38,6 +38,7 @@
 // server/storage.ts) and hands them here, so a scratchpad script can drive
 // the same functions - the repo has no test runner.
 
+import { orgDayKey, orgDayRange, orgDayStart } from "./org-time";
 import {
   agingFiguresOf,
   emptyAgingFigures,
@@ -50,7 +51,7 @@ import {
 } from "./aging";
 import { isInvoiceIssued } from "./invoice-status";
 import { formatCents } from "./money";
-import { formatCreditMemoReason, formatPaymentMethod, paymentCountsAsPaid, paymentHoldsValue, utcDayKey, utcDayRange } from "./payments";
+import { formatCreditMemoReason, formatPaymentMethod, paymentCountsAsPaid, paymentHoldsValue } from "./payments";
 
 // ---------------------------------------------------------------------------
 // Vocabulary
@@ -72,24 +73,24 @@ export function isStatementVariant(value: unknown): value is StatementVariant {
 /** The refusal code for a paid-in-full letter asked of a location that still owes something. */
 export const LOCATION_HAS_BALANCE = "LOCATION_HAS_BALANCE";
 
-/** Two inclusive UTC calendar days, YYYY-MM-DD. */
+/** Two inclusive calendar days, YYYY-MM-DD. */
 export interface StatementPeriod {
   from: string;
   to: string;
 }
 
-const UTC_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A real YYYY-MM-DD day (2026-02-30 is not one). */
-export function isUtcDay(value: unknown): value is string {
-  if (typeof value !== "string" || !UTC_DAY_PATTERN.test(value)) return false;
+export function isCalendarDay(value: unknown): value is string {
+  if (typeof value !== "string" || !DAY_PATTERN.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-/** Month to date, in UTC days: the first of the current month through today - the dialog's default. */
+/** Month to date, in days: the first of the current month through today - the dialog's default. */
 export function defaultStatementPeriod(now: Date = new Date()): StatementPeriod {
-  const today = utcDayKey(now);
+  const today = orgDayKey(now);
   return { from: `${today.slice(0, 7)}-01`, to: today };
 }
 
@@ -180,7 +181,7 @@ export type StatementLineKind = "INVOICE" | "PAYMENT_APPLIED" | "CREDIT_APPLIED"
 
 export interface StatementLine {
   kind: StatementLineKind;
-  /** The UTC day the line is dated by (YYYY-MM-DD). */
+  /** The day the line is dated by (YYYY-MM-DD). */
   date: string;
   /** The ISO instant that day came from - the sort key. */
   at: string;
@@ -262,7 +263,7 @@ export interface ZeroBalanceLetterAgreement {
 
 export interface ZeroBalanceLetter {
   locationId: string;
-  /** The UTC day the letter speaks as of. */
+  /** The day the letter speaks as of. */
   asOf: string;
   /** 0 on an issued letter; the refusal names it otherwise. */
   openBalanceCents: number;
@@ -306,9 +307,9 @@ function instant(value: string | Date): number {
   return new Date(value).getTime();
 }
 
-/** The UTC day of an instant already reduced to milliseconds. */
+/** The day of an instant already reduced to milliseconds. */
 function dayOf(ms: number): string {
-  return utcDayKey(new Date(ms));
+  return orgDayKey(new Date(ms));
 }
 
 const LINE_KIND_RANK: Record<StatementLineKind, number> = {
@@ -382,8 +383,8 @@ interface PlacedApplication {
  * section.
  */
 export function summarizeLocationStatement(ledger: StatementLedgerInput, locationId: string | null, period: StatementPeriod): LocationStatement {
-  const fromStart = Date.parse(`${period.from}T00:00:00.000Z`);
-  const toEnd = utcDayRange(period.from, period.to).endExclusive.getTime();
+  const fromStart = orgDayStart(period.from).getTime();
+  const toEnd = orgDayRange(period.from, period.to).endExclusive.getTime();
   const atLocation = (id: string | null | undefined) => (id ?? null) === locationId;
 
   // What can owe: issued invoices at the location with an issue date. A
@@ -465,7 +466,7 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
     if (!inPeriod(entry.at)) continue;
     const appliedDay = dayOf(entry.at);
     if (entry.payment) {
-      const receivedDay = utcDayKey(entry.payment.receivedAt);
+      const receivedDay = orgDayKey(entry.payment.receivedAt);
       const received = receivedDay !== appliedDay ? ` received ${receivedDay}` : "";
       lines.push({
         kind: "PAYMENT_APPLIED",
@@ -520,7 +521,7 @@ export function summarizeLocationStatement(ledger: StatementLedgerInput, locatio
     }
     // Pass 49 (decision 8d): the bank's return, on the day it came back.
     if (payment.status === "RETURNED" && payment.returnedOn) {
-      const returnedAt = Date.parse(`${payment.returnedOn}T00:00:00.000Z`);
+      const returnedAt = orgDayStart(payment.returnedOn).getTime();
       if (inPeriod(returnedAt)) {
         lines.push({
           kind: "PAYMENT_RETURNED",

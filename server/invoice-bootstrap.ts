@@ -1,3 +1,4 @@
+import { getOrgTimeZone } from "@shared/org-time";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 
@@ -116,4 +117,15 @@ export async function bootstrapInvoices(): Promise<void> {
     VALUES ('invoice_on_finalize', 'PROMPT')
     ON CONFLICT DO NOTHING
   `);
+
+  // Pass 58 (C5.5): a due date typed on a fee invoice was stored as midnight
+  // UTC, which is the evening BEFORE on the organization's clock. Move it to
+  // noon of the day that was typed. No other write stores that exact time, and
+  // none does after this pass, so the second boot finds nothing.
+  const moved = await db.execute(sql`
+    UPDATE invoices
+    SET due_date = ((due_date::date + time '12:00') AT TIME ZONE ${getOrgTimeZone()}) AT TIME ZONE 'UTC'
+    WHERE due_date IS NOT NULL AND due_date::time = time '00:00:00'
+  `);
+  if (moved.rowCount) console.log(`[invoice-bootstrap] Pass 58: ${moved.rowCount} invoice due date(s) moved from midnight UTC to noon of the same day`);
 }

@@ -1,3 +1,4 @@
+import { DEFAULT_ORG_TIME_ZONE, ORG_TIME_ZONE_OPTIONS, describeTimeZone, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,7 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/hooks/use-auth";
+import { useAuth, useCan } from "@/hooks/use-auth";
 import { apiRequest, getApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { dollarsToCents, centsToDollars, centsToDollarString, formatCents } from "@shared/money";
 import { describeBillingPlanBehavior } from "@shared/billing-plan";
@@ -61,10 +62,12 @@ import { describeAppSettingKey } from "@shared/app-settings";
 import { describeInvoiceTerms } from "@shared/invoice-detail";
 import { isOnList, matchListEntry } from "@shared/material-lists";
 import { ListMultiSelect } from "@/components/list-multi-select";
+import { UserLoginLinkDialog } from "@/components/user-login-link-dialog";
+import { describeUserLogin, type UserLoginLinkInfo } from "@shared/user-login";
 import { Switch } from "@/components/ui/switch";
 import { ServiceWorkKindBadge } from "@/components/service-work-kind-badge";
 import { SERVICE_WORK_KINDS, describeServiceWorkKind, formatServiceWorkKind, normalizeServiceWorkKind, type ServiceWorkKind } from "@shared/service-kind";
-import { Plus, Settings as SettingsIcon, Wrench, FileText, ShieldCheck, FlaskConical, Bug, CreditCard, CalendarClock, Percent, Scale, Building2, Receipt, MapPin, UserCheck, ArrowUp, ArrowDown, AlertTriangle, LayoutGrid, Tag, Shield, UserCog, History } from "lucide-react";
+import { Plus, Settings as SettingsIcon, Wrench, FileText, ShieldCheck, FlaskConical, Bug, CreditCard, CalendarClock, Percent, Scale, Building2, Receipt, MapPin, UserCheck, ArrowUp, ArrowDown, AlertTriangle, LayoutGrid, Tag, Shield, UserCog, History, Clock } from "lucide-react";
 import type { AgreementCancellationPolicy, AgreementTemplate, AgreementType, BillingPlan, BillingProfileTemplate, MaterialProduct, OpportunityAssignmentRule, OpportunityCategory, OpportunityDisposition, Organization, ServiceType, TargetPest, TaxRate, TaxRule, UserSummary, Zone } from "@shared/schema";
 import { DEFAULT_TECHNICIAN_COLOR, NOT_A_TECHNICIAN_LABEL, TECHNICIAN_STATUSES, TECHNICIAN_STATUS_LABELS, describeTechnicianStatus, isTechnicianUser } from "@shared/technicians";
 
@@ -119,7 +122,44 @@ function formatCancellationFee(policy: AgreementCancellationPolicy) {
   return "Manual fee review";
 }
 
+// Pass 58 (C5.5): what day it is for the whole organization - payments, invoices, due dates, the nightly billing.
+function TimeZoneCard() {
+  const { toast } = useToast();
+  const canManageSettings = useCan(PERMISSIONS.MANAGE_SETTINGS);
+  const { data } = useQuery<{ timeZone: string }>({ queryKey: ["/api/settings/time-zone"] });
+  const timeZone = data?.timeZone ?? DEFAULT_ORG_TIME_ZONE;
+  const mutation = useMutation({
+    mutationFn: async (value: string) => (await apiRequest("PATCH", "/api/settings/time-zone", { timeZone: value })).json() as Promise<{ timeZone: string }>,
+    onSuccess: async (saved) => {
+      // Every list that groups or counts by day is read again under the new zone, which /api/auth/me carries.
+      await queryClient.invalidateQueries({ queryKey: ["/api/auth/me"] });
+      void queryClient.invalidateQueries();
+      toast({ title: `Time zone set to ${describeTimeZone(saved.timeZone)}` });
+    },
+    onError: (error: Error) => toast({ title: "Unable to change the time zone", description: getApiErrorMessage(error), variant: "destructive" }),
+  });
+  const options = ORG_TIME_ZONE_OPTIONS.some((option) => option.value === timeZone) ? ORG_TIME_ZONE_OPTIONS : [...ORG_TIME_ZONE_OPTIONS, { value: timeZone, label: describeTimeZone(timeZone) }];
+
+  return (
+    <Card data-testid="card-time-zone">
+      <CardHeader>
+        <CardTitle className="text-base font-semibold flex items-center gap-2"><Clock className="h-4 w-4" /> Time Zone</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <Select value={timeZone} onValueChange={(value) => mutation.mutate(value)} disabled={!canManageSettings || mutation.isPending}>
+          <SelectTrigger className="max-w-xs" title={canManageSettings ? undefined : `Changing it needs ${describePermissionHolders(PERMISSIONS.MANAGE_SETTINGS)} (Manage Settings)`} data-testid="select-time-zone"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">Decides which day a payment, an invoice or a due date falls on. Billing runs at 3 AM here.</p>
+      </CardContent>
+    </Card>
+  );
+}
+
 function OrganizationBrandingCard() {
+  const canManageSettings = useCan(PERMISSIONS.MANAGE_SETTINGS);
   const { toast } = useToast();
   const { data: org } = useQuery<Organization>({ queryKey: ["/api/organization"] });
   const [form, setForm] = useState({
@@ -184,7 +224,7 @@ function OrganizationBrandingCard() {
             <div className="space-y-1.5"><Label>Remit To Address</Label><Textarea value={form.remitToAddress} onChange={(e) => setForm((p) => ({ ...p, remitToAddress: e.target.value }))} className="resize-none" /></div>
             <div className="space-y-1.5"><Label>Remit To Phone</Label><Input value={form.remitToPhone} onChange={(e) => setForm((p) => ({ ...p, remitToPhone: e.target.value }))} /></div>
           </div>
-          <div className="flex justify-end"><Button type="submit" disabled={mutation.isPending}>{mutation.isPending ? "Saving..." : "Save Branding"}</Button></div>
+          <div className="flex justify-end"><Button type="submit" disabled={mutation.isPending || !canManageSettings} title={canManageSettings ? undefined : `Changing the branding needs ${describePermissionHolders(PERMISSIONS.MANAGE_SETTINGS)} (Manage Settings)`}>{mutation.isPending ? "Saving..." : "Save Branding"}</Button></div>
         </form>
       </CardContent>
     </Card>
@@ -299,6 +339,7 @@ function MaterialProductForm({ product, onClose, units, areas }: { product?: Mat
     formulationType: product?.formulationType ?? "",
     activeIngredientPercent: product?.activeIngredientPercent ?? "",
     restrictedUse: product?.restrictedUse ?? false,
+    isConsumable: product?.isConsumable ?? true,
     dilutionOptions: stringifyDilutions(product?.dilutionOptions),
     allowedApplicationMethods: (product?.allowedApplicationMethods ?? []).join(", "),
     allowedEquipment: (product?.allowedEquipment ?? []).join(", "),
@@ -398,7 +439,8 @@ function MaterialProductForm({ product, onClose, units, areas }: { product?: Mat
           </Select>
         </div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="flex items-center gap-2 text-sm" title="Used up where it is applied. Untick it for equipment you expect back, such as live traps, snap traps and tin cats."><input type="checkbox" checked={form.isConsumable} onChange={(e) => setForm((p) => ({ ...p, isConsumable: e.target.checked }))} data-testid="checkbox-material-consumable" /> Consumable</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.restrictedUse} onChange={(e) => setForm((p) => ({ ...p, restrictedUse: e.target.checked }))} /> Restricted use</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.allowTechnicianOverride} onChange={(e) => setForm((p) => ({ ...p, allowTechnicianOverride: e.target.checked }))} /> Allow tech overrides</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isActive} onChange={(e) => setForm((p) => ({ ...p, isActive: e.target.checked }))} /> Active</label>
@@ -680,7 +722,7 @@ function TaxRateForm({ rate, onClose }: { rate?: TaxRate | null; onClose: () => 
     name: rate?.name ?? "",
     jurisdiction: rate?.jurisdiction ?? "",
     ratePercent: rate?.rateBasisPoints != null ? (rate.rateBasisPoints / 100).toString() : "",
-    effectiveFrom: rate?.effectiveFrom ?? new Date().toISOString().slice(0, 10),
+    effectiveFrom: rate?.effectiveFrom ?? orgToday(),
     effectiveTo: rate?.effectiveTo ?? "",
     isDefault: rate?.isDefault ?? false,
     isActive: rate?.isActive ?? true,
@@ -962,14 +1004,16 @@ function OpportunityDispositionForm({ disposition, onClose }: { disposition?: Op
 // login block (name, email, phone, role, login status) and, when "Field
 // technician" is set, the technician block (license, colour, notes) that
 // lived on the old Technicians card. A created user has no password: the
-// server creates it with the login off, so the form says so; a field-only
-// technician never needs one. The role goes through the Pass 37 rules, the
+// server creates it with the login off, and since Pass 56 (C5.9) the invite
+// box opens right after (Not now = a field-only technician, who never needs
+// one). The login switch works once they have a password. The role goes through the Pass 37 rules, the
 // login status refuses turning yourself off, and a technician with field
 // history cannot become "not a technician" (the server's refusal, toasted).
-function UserForm({ user: editing, roleProfiles, selfId, onClose }: { user?: UserSummary | null; roleProfiles: RoleProfileSummary[]; selfId: string | null | undefined; onClose: () => void }) {
+function UserForm({ user: editing, roleProfiles, selfId, onClose, onCreated }: { user?: UserSummary | null; roleProfiles: RoleProfileSummary[]; selfId: string | null | undefined; onClose: () => void; onCreated?: (created: UserSummary) => void }) {
   const { toast } = useToast();
   const isEditMode = !!editing;
   const isSelf = !!editing && editing.id === selfId;
+  const hasPassword = !!editing?.passwordSetAt;
   const activeProfiles = roleProfiles.filter((profile) => profile.isActive || profile.key === editing?.role);
   const [form, setForm] = useState({
     firstName: editing?.firstName ?? "",
@@ -1008,11 +1052,10 @@ function UserForm({ user: editing, roleProfiles, selfId, onClose }: { user?: Use
       invalidateAuditViews();
       toast({
         title: isEditMode ? `${userDisplayName(saved)} updated` : `${userDisplayName(saved)} created`,
-        description: isEditMode
-          ? "Applies on their next request - no new login needed."
-          : "No password yet, so the login stays off until a password flow exists; a field technician still appears on the board and the pickers.",
+        description: isEditMode ? "Applies on their next request - no new login needed." : undefined,
       });
       onClose();
+      if (!isEditMode) onCreated?.(saved);
     },
     onError: (err: unknown) => toast({ title: isEditMode ? "User not saved" : "User not created", description: getApiErrorMessage(err), variant: "destructive" }),
   });
@@ -1041,7 +1084,7 @@ function UserForm({ user: editing, roleProfiles, selfId, onClose }: { user?: Use
         </div>
         <div className="space-y-1.5">
           <Label>Login</Label>
-          <Select value={isEditMode ? form.status : "inactive"} onValueChange={(value) => setForm((prev) => ({ ...prev, status: value }))} disabled={!isEditMode || isSelf}>
+          <Select value={isEditMode ? form.status : "inactive"} onValueChange={(value) => setForm((prev) => ({ ...prev, status: value }))} disabled={!isEditMode || isSelf || !hasPassword}>
             <SelectTrigger data-testid="select-user-login-status"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="active">Active - may sign in</SelectItem>
@@ -1050,10 +1093,12 @@ function UserForm({ user: editing, roleProfiles, selfId, onClose }: { user?: Use
           </Select>
           <p className="text-xs text-muted-foreground" data-testid="text-user-login-hint">
             {!isEditMode
-              ? "Created with the login off: no password can be set yet (a later pass). A field technician needs none."
+              ? "You can invite them to sign in right after this. A field technician who never signs in needs no login."
               : isSelf
                 ? "You cannot turn your own login off."
-                : "Whether this person may sign in. A technician who never signs in stays Inactive here and Active below."}
+                : !hasPassword
+                ? "No password yet. Use Invite on their row; their login turns on when they pick a password."
+                : "Whether this person may sign in. Turning it off signs them out right away."}
           </p>
         </div>
       </div>
@@ -2076,6 +2121,8 @@ export default function Settings() {
   // merged into it - a technician is a user).
   const [userDialogOpen, setUserDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserSummary | null>(null);
+  // Pass 56 (C5.9): whose invite / password-reset box is open.
+  const [loginLinkUser, setLoginLinkUser] = useState<UserSummary | null>(null);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<AgreementTemplate | null>(null);
   const [policyDialogOpen, setPolicyDialogOpen] = useState(false);
@@ -2178,6 +2225,9 @@ export default function Settings() {
   // select is disabled - not hidden - for everyone else (dev behavior rule 6).
   const { user } = useAuth();
   const canManageSettings = can(user?.role ?? "", PERMISSIONS.MANAGE_SETTINGS);
+  // Pass 56 (C5.9): the live invite / reset links, for the Users card's badges.
+  const { data: loginLinks } = useQuery<UserLoginLinkInfo[]>({ queryKey: ["/api/users/login-links"], enabled: canManageSettings });
+  const loginLinkByUserId = useMemo(() => new Map((loginLinks ?? []).map((link) => [link.userId, link])), [loginLinks]);
   // Pass 37 (C5.6): the refusal copy names the role profiles holding Manage
   // Settings (the registry's names - "Admin" by default, the office's own
   // once it has them) instead of a fixed "admin".
@@ -2415,6 +2465,8 @@ export default function Settings() {
       </div>
 
       <OrganizationBrandingCard />
+
+      <TimeZoneCard />
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
@@ -2660,7 +2712,7 @@ export default function Settings() {
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><Percent className="h-4 w-4" /> Tax Rates</CardTitle>
           <Dialog open={taxRateDialogOpen} onOpenChange={(open) => { setTaxRateDialogOpen(open); if (!open) setEditingTaxRate(null); }}>
-            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRate(null)}><Plus className="h-3 w-3 mr-1" /> Add Rate</Button></DialogTrigger>
+            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRate(null)} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}><Plus className="h-3 w-3 mr-1" /> Add Rate</Button></DialogTrigger>
             <DialogContent>
               <DialogHeader><DialogTitle>{editingTaxRate ? "Edit Tax Rate" : "New Tax Rate"}</DialogTitle></DialogHeader>
               <TaxRateForm rate={editingTaxRate} onClose={() => { setTaxRateDialogOpen(false); setEditingTaxRate(null); }} />
@@ -2690,7 +2742,7 @@ export default function Settings() {
                       {rate.jurisdiction ? `${rate.jurisdiction} • ` : ""}Effective {rate.effectiveFrom}{rate.effectiveTo ? ` – ${rate.effectiveTo}` : ""}
                     </p>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRate(rate); setTaxRateDialogOpen(true); }}>Edit</Button>
+                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRate(rate); setTaxRateDialogOpen(true); }} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}>Edit</Button>
                 </div>
               ))}
             </div>
@@ -2702,7 +2754,7 @@ export default function Settings() {
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><Scale className="h-4 w-4" /> Tax Rules</CardTitle>
           <Dialog open={taxRuleDialogOpen} onOpenChange={(open) => { setTaxRuleDialogOpen(open); if (!open) setEditingTaxRule(null); }}>
-            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRule(null)}><Plus className="h-3 w-3 mr-1" /> Add Rule</Button></DialogTrigger>
+            <DialogTrigger asChild><Button size="sm" onClick={() => setEditingTaxRule(null)} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}><Plus className="h-3 w-3 mr-1" /> Add Rule</Button></DialogTrigger>
             <DialogContent>
               <DialogHeader><DialogTitle>{editingTaxRule ? "Edit Tax Rule" : "New Tax Rule"}</DialogTitle></DialogHeader>
               <TaxRuleForm rule={editingTaxRule} onClose={() => { setTaxRuleDialogOpen(false); setEditingTaxRule(null); }} />
@@ -2731,7 +2783,7 @@ export default function Settings() {
                       <Badge variant={rule.isActive ? "secondary" : "outline"}>{rule.isActive ? "Active" : "Inactive"}</Badge>
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRule(rule); setTaxRuleDialogOpen(true); }}>Edit</Button>
+                  <Button variant="outline" size="sm" onClick={() => { setEditingTaxRule(rule); setTaxRuleDialogOpen(true); }} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}>Edit</Button>
                 </div>
               ))}
             </div>
@@ -2899,6 +2951,7 @@ export default function Settings() {
                       <span className="text-sm font-medium">{product.name}</span>
                       <Badge variant={product.isActive ? "secondary" : "outline"}>{product.isActive ? "Active" : "Inactive"}</Badge>
                       {product.restrictedUse ? <Badge variant="outline">Restricted</Badge> : null}
+                      {product.isConsumable ? null : <Badge variant="outline" title="Equipment expected back">Not consumable</Badge>}
                       {product.epaRegNumber ? <Badge variant="outline">EPA {product.epaRegNumber}</Badge> : null}
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
@@ -3196,8 +3249,9 @@ export default function Settings() {
           (C5.7): the one card for a PERSON - the old Technicians card merged
           in, since a technician is a users row with a technician status: Add
           / Edit (POST / PATCH /api/users) carry the name, email, phone, role,
-          login status and the technician block. No password flow yet: a
-          created user's login is off until a later pass builds one. */}
+          login status and the technician block. Pass 56 (C5.9): the badge says
+          where each login stands and "Invite" / "Reset password" opens the
+          link box (components/user-login-link-dialog.tsx). */}
       <Card data-testid="card-users">
         <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
           <CardTitle className="text-base font-semibold flex items-center gap-2"><UserCog className="h-4 w-4" /> Users and technicians</CardTitle>
@@ -3206,7 +3260,7 @@ export default function Settings() {
               <DialogTrigger asChild><Button size="sm" data-testid="button-add-user" onClick={() => setEditingUser(null)}><Plus className="h-3 w-3 mr-1" /> Add User</Button></DialogTrigger>
               <DialogContent className="max-w-2xl">
                 <DialogHeader><DialogTitle>{editingUser ? `Edit ${userDisplayName(editingUser)}` : "New User"}</DialogTitle></DialogHeader>
-                <UserForm user={editingUser} roleProfiles={roleProfiles ?? []} selfId={user?.id} onClose={() => closeUserDialog(false)} />
+                <UserForm user={editingUser} roleProfiles={roleProfiles ?? []} selfId={user?.id} onClose={() => closeUserDialog(false)} onCreated={setLoginLinkUser} />
               </DialogContent>
             </Dialog>
           ) : (
@@ -3214,8 +3268,9 @@ export default function Settings() {
           )}
         </CardHeader>
         <CardContent>
+          <UserLoginLinkDialog user={loginLinkUser} onClose={() => setLoginLinkUser(null)} />
           <p className="mb-3 text-xs text-muted-foreground">
-            Every person, office and field, is a user; a field technician is a user with a technician status (license, colour and notes on Edit). The login status says who may sign in, the technician status who is offered on the board - a technician who never signs in is Inactive as a login and Active in the field. A role change applies on the user's next request. You cannot move yourself off a role with Manage Settings or turn your own login off. Passwords are not set here yet.
+            Every person, office and field, is a user; a field technician is a user with a technician status (license, colour and notes on Edit). The login says who may sign in, the technician status who is offered on the board - a technician who never signs in needs no login. Invite sends a person a link to pick their own password; nobody types it for them. A role change applies on the user's next request. You cannot move yourself off a role with Manage Settings or turn your own login off.
           </p>
           {!orgUsers ? (
             <div className="space-y-2">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-14" />)}</div>
@@ -3231,7 +3286,13 @@ export default function Settings() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-medium">{userDisplayName(orgUser)}</span>
-                      <Badge variant={orgUser.status === "active" ? "secondary" : "outline"} className="text-xs" title="Login status">{orgUser.status === "active" ? "Login active" : "Login inactive"}</Badge>
+                      {(() => {
+                        const live = loginLinkByUserId.get(orgUser.id);
+                        const login = describeUserLogin(orgUser, live);
+                        return (
+                          <Badge variant={login.state === "ON" ? "secondary" : "outline"} className="text-xs" title={live ? `A link is out until ${new Date(live.expiresAt).toLocaleString()}` : "Login"} data-testid={`badge-user-login-${orgUser.id}`}>{login.label}</Badge>
+                        );
+                      })()}
                       {isTechnicianUser(orgUser) ? (
                         <Badge variant={orgUser.technicianStatus === "ACTIVE" ? "secondary" : "outline"} className={`text-xs ${orgUser.technicianStatus === "ACTIVE" ? "bg-primary/10 text-primary" : ""}`} title="Technician status" data-testid={`badge-user-technician-${orgUser.id}`}>
                           <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ backgroundColor: orgUser.color || DEFAULT_TECHNICIAN_COLOR }} />
@@ -3242,6 +3303,11 @@ export default function Settings() {
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">{orgUser.email}{orgUser.phone ? ` | ${orgUser.phone}` : ""}</p>
                   </div>
+                  {canManageSettings && orgUser.id !== user?.id && (!orgUser.passwordSetAt || orgUser.status === "active") ? (
+                    <Button variant="ghost" size="sm" className="shrink-0" data-testid={`button-user-login-link-${orgUser.id}`} onClick={() => setLoginLinkUser(orgUser)}>
+                      {orgUser.passwordSetAt ? "Reset password" : "Invite"}
+                    </Button>
+                  ) : null}
                   {canManageSettings ? (
                     <Button variant="outline" size="sm" className="shrink-0" data-testid={`button-edit-user-${orgUser.id}`} onClick={() => { setEditingUser(orgUser); setUserDialogOpen(true); }}>
                       Edit
@@ -3637,23 +3703,6 @@ export default function Settings() {
         </CardHeader>
         <CardContent>
           <RecentSettingsChanges />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Company Settings</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5"><Label>Company Name</Label><Input placeholder="Your Pest Control Co." data-testid="input-company-name-settings" /></div>
-            <div className="space-y-1.5"><Label>License Number</Label><Input placeholder="PCO-XXXXX" /></div>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5"><Label>Phone</Label><Input placeholder="(555) 123-4567" /></div>
-            <div className="space-y-1.5"><Label>Email</Label><Input placeholder="office@pestcontrol.com" /></div>
-          </div>
-          <p className="text-xs text-muted-foreground">Company settings will be used in reports and invoices. (Save functionality coming soon)</p>
         </CardContent>
       </Card>
     </div>

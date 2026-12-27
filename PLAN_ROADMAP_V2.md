@@ -22,7 +22,8 @@ read Phase 6.
 
 **Pass discipline is unchanged** (`AGENT_WORKING_AGREEMENT.md`): one pass per session, one branch
 from `origin/main`, `npm run check` + double boot + the pass's smoke test before the push, then the
-PR opened by the session (owner, 2026-09-24); never merged by it, never pushed to main. A pass that changes server code needs the owner's `npm run dev:full`
+PR opened by the session (owner, 2026-09-24); never merged by it, never pushed to main. Since 2026-12-24 the session makes
+the pass's decisions itself and lists them in the PR ("Who decides"). A pass that changes server code needs the owner's `npm run dev:full`
 restarted before manual testing. Every pass ends by writing the next pass's handoff prompt (the last
 section of `CURRENT_FOCUS.md`, and the session's final message; owner, 2026-09-23). Pass sizes below
 are calibrated to Phase 1's: Pass 6 (four tables, routes, three dialogs) is the ceiling.
@@ -402,7 +403,7 @@ so every field action is a route and every screen is data from a read — no pag
 | C3.5 (**Pass 22**) — **done** (`feature/phase-3-service-report-document`, 2026-09-27; see "Shipped in Pass 22" at the end of Part D) | **Service report document** — customer-facing summary of a posted/finalized ticket (technician + license, date, services, pests, materials, notes, recommendations, signature placeholder) through the document renderer, stored like invoices; Open / Download on the review modal and the Services tab, Preview in the collect step. **Settings toggle "Attach service report to visit invoices"** (B11): when on, a visit-anchored invoice's PDF appends the report(s) for its lines; schedule-driven and manual invoices have no visit and append nothing. Both documents stay separately openable. | "Preview/print/save/send service summary"; "sends invoice / service report" | — | — |
 | C3.6 (**Pass 23**) — **done** (`feature/phase-3-field-surcharge-line`, 2026-09-27; see "Shipped in Pass 23" at the end of Part D) | **Field surcharge line** — as specified in `CURRENT_FOCUS.md`: SURCHARGE line on the ticket → invoice line; allow/reject toggle moves from plan to template; `CLEANOUT_SURCHARGE` / `PREPAY_FULL` leave the initial-charge vocabulary; test-data defaults migrated; `ADD_FIELD_SURCHARGE` gets its UI. **Transitional credit rule until Phase 7:** a recorded SURCHARGE line always credits the posting technician, marked transitional (dev rule 4), replacing today's permission inference in `createSurchargeEntryIfConfigured()`. As built: the surcharge lives on the ticket (`service_records.surchargeCents` / `surchargeLabel`), audited as `surcharge_recorded`; the gate is `ADD_FIELD_SURCHARGE` plus the template's toggle for an agreement service (a non-agreement service: the permission alone); the migration decided each template's default from its agreements' plans (agree → that flag; none → its default plan's; disagree → off); the four unit-15 credit rows stand as history. | (owner-specified 2026-09-13) | — | — |
 | C3.7 (**Pass 24**) — **done** (`feature/phase-3-service-designation-callbacks`, 2026-09-27; see "Shipped in Pass 24" at the end of Part D) | **Service designation + callback attribution** — `ServiceType.category` (CALLBACK / PRODUCTION / SERVICE) in Settings, instance designation on Service defaulted from the type, a required "answers Service …" link on a CALLBACK chosen at scheduling; production basis and invoice $0 read the designation instead of the slot counter. Canon §10. Its urgency in `CURRENT_FOCUS.md` came from plan-less agreements billing per visit; that drops once Pass 12 lands, so it sequences after it (COD-plan callbacks remain the case it fixes). As built: the new thing is the **work kind** (`serviceTypes.workKind` / `services.workKind`, `shared/service-kind.ts`) - `category` already existed as free text and "designation" is the billing badge's word; the link is `services.answersServiceId` (same location, COMPLETED, not a callback); the override is the price's permission, frozen once the ticket is finalized or the visit invoiced, audited `work_kind_changed`; the slot counter is gone (an extra visit credits the per-visit value); an unpriced callback reads "warranty callback - no charge" on every plan and a priced one bills "callback" on every plan; the type routes' writes are MANAGE_SETTINGS. | (roadmap note in canon) | C2.2 | — |
-| C3.8 | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
+| C3.8 (**Pass 59**) — **done** (`feature/phase-3-ticket-review`, 2026-12-27; see "Shipped in Pass 59" at the end of Part D) | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
 
 ### Phase 4 — Scheduling and dispatch (D8's deferred scheduling pass, split)
 
@@ -436,10 +437,12 @@ zones from C4.1b, and only the last exists by then.
 | C5.4 (**Pass 36**) — **done** (`feature/phase-5-ui-hygiene`, 2026-10-07; see "Shipped in Pass 36" at the end of Part D) | **UI hygiene.** Hyperlinks on the dispatch sheet, hover card, Service Details dialog, pending-queue rows, the Ticket Review list and modal, and the Service History page; a details link from the pending queue (service details + location); the `schedulingMode` badge humanized ("Scheduling: auto-eligible") with no auto-schedule promise (dev rule 6); Make Primary moves into the contact dialog (inline button removed); New Service modal `max-w-2xl`. As built: **the link convention** is a wouter `<Link>` with `hover:underline` and a `link-*` test id (the Pass 11a / 14 precedent), the targets built by one module `client/src/lib/customer-links.ts` (`customerPath`, `locationPath(customerId, locationId, tab?)`, `stopLinkPropagation`); a service name links to the location's Services tab (`&tab=services`) - no `serviceId` deep link (decided against); **one shared labeler**, `shared/customer-label.ts` `describeCustomerLabel` / `describeLocationLabel`, with `schedule.tsx`'s and `service-ticket-review.tsx`'s copies delegating with their own fallback words (Pass 35's delegation precedent) and `services.tsx` reading it (its inline ignored `companyName`); `batch-invoice-dialog.tsx`'s copy left. **The surfaces:** the board card's name a real `<Link>` (was a `setLocation()` button), the hover card's and the support card's names, the sheet header (customer / service type / location; the composition rows stay plain - the edit surface), the dispatch Service Details dialog (customer / location / service type; description reworded now the queue opens it), the queue row (customer / location, stopping the row's select click), the Ticket Review list (the `<button>` row restructured to a `div[role=button]` with Enter / Space, customer / address links) and modal (customer / service type / address block; "Open Location" a link-styled button, disabled with a title when no location), the Service History page (customer link, a location line with a link - the page showed no location - and the search covering company and location). **The queue's Details** (`button-queue-details-*`) opens the board's `ServiceDetailDialog` through `setDetailServiceId` (it resolves from `GET /api/services`; no new read; `customer-detail.tsx`'s richer `ServiceDetailModal` stays file-local, not exported). **The badge:** `SCHEDULING_MODES` / `SchedulingMode` / `SCHEDULING_MODE_LABELS` / `SCHEDULING_MODE_DESCRIPTIONS` / `isSchedulingMode` / `describeSchedulingModeLabel` / `describeSchedulingMode` ("Scheduling: auto-eligible") / `describeSchedulingModeDetail` in `shared/agreement-types.ts` (Pass 35's vocabulary module); the queue badge (title = what the mode means today), the agreement card ("Auto-eligible" under its own heading) and the Settings template row read it, the two form selects read the labels ("Auto Eligible" → "Auto-eligible"), and `routes.ts`' `agreementSchedulingModeSchema` is `z.enum(SCHEDULING_MODES)`. **Make Primary:** the inline button and `setPrimaryContactMutation` removed; the dialog's checkbox disabled on the current primary with a note (`shared/contacts.ts` `CONTACT_PRIMARY_LOCKED_NOTE`); the zero-primary guard the inventory found - `ContactError` 400 `CONTACT_PRIMARY_REQUIRED` from `updateContact` when the location's only primary would be made non-primary (or moved - unreachable through the routes, whose schemas drop `locationId`; defense in depth), mapped by the contact PATCH and by the revert route (a revert of a promotion row is refused; the demotion row is the one to revert); both dialog mutations invalidate `["/api/contacts", customerId]` (the switcher's label was stale); `POST /api/contacts/:id/set-primary` **kept** (promotes only, API callers, the same audit rows); canon §3 records the rule. **The modal:** `max-w-2xl` (`dialog-service-form`), New Service and Edit Service alike (FB-010 DONE). **Not touched:** FB-002 / -013 / -014 / -015 (reviewed; C3.8 / C4.7), `batch-invoice-dialog.tsx` :252-253 and `opportunities.tsx` :395 (name-printing, noted), the queue's raw `status` badge (C4.7), the selection box and the move confirm. No migration, no table, no column, no new route. | Hyperlinks; pending-queue links; AUTO_ELIGIBLE pill; Make Primary; widen modal | — | — |
 | C5.6 (**Pass 37**) — **done** (`feature/phase-5-role-profiles`, 2026-10-08; see "Shipped in Pass 37" at the end of Part D) | **Role profiles in Settings** (B16). `role_profiles` + `role_profile_permissions` (org-scoped); the four built-in roles seeded as editable, cloneable profiles; users assigned a profile; `can()` reads the profile instead of the fixed matrix (`shared/permissions.ts`), so no call site changes; an admin cannot remove `MANAGE_SETTINGS` from their own profile; every profile change audit-logged. Interim "manager+" answers elsewhere in this roadmap become profile permissions. As built: **design (A) - the role string IS the profile key.** `users.role` holds a `role_profiles.key` (the built-ins keep `admin` / `manager` / `support` / `technician`, so no user row moved; no `users.role_profile_id` - the key is the assignment), and `can(role, permission)` stays synchronous and keyed by the string, reading a process-level **registry** (`setPermissionMatrix` / `getPermissionMatrix` / `hasPermissionMatrix`) the server fills at boot and after every profile write (`server/role-profile-bootstrap.ts` `loadPermissionRegistry`) and the client fills from the `roleProfiles` list `GET /api/auth/me` and the login answer carry (`use-auth.ts`, set before the payload is committed so the first render reads it) - the ~125 call sites did not change; with an empty registry `can()` reads `ROLE_PERMISSIONS`, now exported as the built-in defaults. **Known limit, stated:** the registry is per process, not per org - exact with one organization; Phase 9 keys it by org (the bootstrap loads the first org and warns when more exist). **Schema:** `role_profiles` (id, orgId, key, name, description, isBuiltIn, isActive, sortOrder; unique (org_id, key)) + `role_profile_permissions` (id, orgId, profileId FK ON DELETE CASCADE, permission; unique (profile_id, permission)) - a join row per permission, as the row said; both in `TABLES_REQUIRING_ORG_ID`; the bootstrap (between auth and agreements in `index.ts`) creates them and seeds the four per org from `ROLE_PERMISSIONS` with ON CONFLICT DO NOTHING (printed when inserted, quiet after; a warning per user whose role names no active profile, and when more than one org exists), then loads the registry. **A 29th permission**, `EDIT_ANY_SERVICE_INSTRUCTIONS` (support / manager / admin, not technician): the one direct role check (`storage.ts` `updateService`, Pass 29's `SERVICE_INSTRUCTIONS_LOCKED`) reads it instead of `actorRole === "technician"`, so a clone of Technician inherits the lock - the seed counts are technician 4 / support 13 / manager 28 / admin 29. `shared/permissions.ts` gained `PERMISSION_LABELS` / `PERMISSION_DESCRIPTIONS` / `PERMISSION_GROUPS` / `describePermission` (the checklist), `PERMISSION_VALUES` / `isPermission` / `sortPermissions` (declaration order - the snapshots' and the API's order), `BUILT_IN_ROLE_PROFILES` (the seed: names, descriptions, sort 10 / 20 / 30 / 40), `rolesWithPermission()` returning profile NAMES from the registry ("Manager or Admin" - the existing refusal sentences stay true), `describePermissionHolders()` and `describeRoleName()` (`shared/users.ts` `describeUserRole` delegates; `ROLE_LABELS` is gone); `UserRole` is `string`, `BuiltInRole` the four. `shared/role-profiles.ts` (new): the seed, `deriveRoleProfileKey` (the agreement-type derivation), `isValidRoleProfileKey` (a built-in key or upper snake), `ROLE_PROFILE_ERROR_CODES`, `RoleProfileSummary`, `holdsManageSettings`, `describeRoleProfileUsage`, `cloneRoleProfileName`. **Routes:** `GET /api/role-profiles[?includeInactive=true]` open (each row with `permissions` and `userCount`); `POST`, `PATCH /:id`, `POST /:id/clone` MANAGE_SETTINGS, strict (the key never in a body - derived from the name, fixed after; 400 `ROLE_PROFILE_NAME_REQUIRED` / `_KEY_INVALID` / `_KEY_TAKEN` (case-insensitive, so "Admin" cannot sit beside "admin") / `_PERMISSION_UNKNOWN`, 404 `_NOT_FOUND`); `DELETE` 405 (a profile is made inactive; a built-in is never removed - rename and edit allowed); and the users write the row presupposed and the code lacked, `PATCH /api/users/:id { role }` (MANAGE_SETTINGS, strict; the role must be an ACTIVE profile key of the org - 400 `ROLE_PROFILE_UNKNOWN`; 404 `USER_NOT_FOUND`; live on the user's next request since `deserializeUser` re-reads the row, no re-login; `GET /api/users` stays open). **The guards:** (a) 409 `ROLE_PROFILE_SELF_LOCKOUT` - the acting user cannot remove `MANAGE_SETTINGS` from the profile their own role names, make that profile inactive, or move themselves to a profile without it; (b) 409 `ROLE_PROFILE_LAST_SETTINGS_MANAGER` - no write may leave the org with no active profile holding `MANAGE_SETTINGS` (built in storage as defense in depth: unreachable through the API while the actor must hold Manage Settings and (a) protects their own profile; the smoke exercises it through the storage with a synthetic actor); 409 `ROLE_PROFILE_IN_USE` - a profile users hold cannot be made inactive (Pass 35's in-use rule). **Audit:** `role_profile` and `user` join `AuditEntityType` - `created` (a clone's row carrying `clonedFrom` { id, key, name }; plain `created`, no dedicated action) and `update` with the permission list in both snapshots (the diff names what moved; an unchanged save writes nothing), `user` `update` with `role` before / after (the first `user` rows; never the hash); neither revertable. **Settings:** a **Roles** card (rows: name, Built-in / Active / "Your role" badges, key, N of 29 permissions, users, sort; Add / Edit with the grouped permission checklist - Manage Settings disabled on the acting user's own profile, the Active select disabled on a profile in use or one's own; **Clone** with the name defaulting to "<name> (copy)") and a **Users** card (name, email, status, a role select per row writing the PATCH; no create / password / status flow - the auth bootstrap's); `invalidateRoleProfileViews()` refreshes `/api/role-profiles`, `/api/users` and `/api/auth/me` (the client registry). **The copy sweep:** the 17 "Admins manage … / Only an admin can change …" strings in `settings.tsx`, the 6 "a manager or (an) admin" strings (customer-detail, schedule, payments, collect-payment-dialog) and 4 server refusals read `describePermissionHolders()` ("Service types are managed by Admin (Manage Settings).", "Only Admin can change this setting (Manage Settings).", "Manager or Admin may change it"). **Not done, by decision:** the ungated writes this roadmap deferred to C5.6 (service / appointment cancel and disposition, the opportunity categories PATCH, the agreement templates POST / PATCH, customer-data edits, the money reads) stayed ungated - Pass 39 (C5.8) gated the Settings reference data and listed the workflow routes under C5.10; `technicians.userId` stays the C5.7 bridge; no password / invite flows; PLAN_BILLING_V1.md §0.3's "own only" production value and "partial" Manage Settings are not modeled. | Role profile creation | — | — |
 | C5.7 (**Pass 38**) — **done** (`feature/phase-5-technicians-are-users`, 2026-10-08; see "Shipped in Pass 38" at the end of Part D) | **Technicians are users** (owner decision 2): technician profile fields (license, color, display name) move onto `users`; `technicians` becomes a compatibility view or is dropped after every FK (`appointments`, `services`, `service_records`, `production_value_entries`, `technician_preferences`, crew) is rewired; the C2.2 bridge is the migration key. As built: **(1) the profile on `users`** - `phone`, `licenseId`, `color`, `technicianNotes` and `technicianStatus` (ACTIVE \| INACTIVE \| TERMINATED, the old table's vocabulary; NULL = not a technician - the column is the marker, no boolean); `displayName` is NOT stored (it is `userDisplayName`, "First Last"); `users.status` stays the LOGIN flag and `technicianStatus` the FIELD flag - not folded (a technician who never signs in is `inactive` as a login and ACTIVE in the field). **(2) The migration** (`server/technician-users-bootstrap.ts`, after the auth bootstrap - which owns the five columns - and before the role profiles, one transaction): the bridge was EMPTY (both rows `user_id` NULL), so an unlinked technician is MINTED as a users row under the SAME id (first / last split from `display_name` on the first space, the technician's email or `<id>@technicians.local`, a random unusable hash, status `inactive`, role `technician`, the block copied) and NO FK row is rewritten; a linked one (none today) is REMAPPED technician.id -> user_id across the five FK columns and the bare ledger column, its block copied onto the user; every FK referencing `technicians` is dropped by the name the catalog holds (three `*_technicians_id_fk`, two `*_fkey`) and re-created against `users(id)` under the db:push names (`services_assigned_technician_id_users_id_fk` etc.), `technicians` is DROPPED; `production_value_entries.technician_id` (NO FK - this row's "every FK" was wrong about it; a snapshot by design) keeps its ids; the 38 `audit_logs` rows embedding a technicianId stay as history; every step printed, the whole quiet on the second boot. Option (B) - new ids and ~600 FK rewrites - not taken. **(3) The table is dropped, not a view**: storage's `getTechnicians` is a FACADE over users rows with a technician status, answering `TechnicianSummary` (`shared/technicians.ts`: the old row shape - `displayName` derived, `licenseId` "" when null, `status` = the technician status, `userId` = the row's own id), exported from `shared/schema.ts` under the old name `Technician` so the ten client readers and the shared helpers keyed on a technician id read on unchanged; every storage join on the old table (`resolveServiceRecordTechnicianSnapshot`, `technicianNameMapTx`, `crewMembersTx`, `setTechnicianPreference`, `addAppointmentCrewMember`, `updateServiceRecord`'s re-snapshot, `getInvoiceDetail`, the service report context) reads users through one `technicianProfileTx` (a writer's lookup requires a technician status - a preference or crew row naming an office login is 404 `TECHNICIAN_NOT_FOUND`); `createTechnician` / `updateTechnician` / `assertTechnicianUserLink` / `insertTechnicianSchema` / the pgTable are gone; `seed.ts`'s Jake Miller / Sam Torres are users rows. **(4) The users write surface**: `POST /api/users` (MANAGE_SETTINGS, strict: firstName, lastName, email, role - an ACTIVE profile key -, the technician block; the row is created with status `inactive` and NO password - an unusable hash; "set password" / invite is C5.9) and `PATCH /api/users/:id` widened from Pass 37's `{ role }` to the name, email (trimmed, lowercased, unique whatever the case), login status, role and the technician block (strict); refusals 400 `USER_NAME_REQUIRED` / `USER_EMAIL_INVALID` / `USER_EMAIL_TAKEN` / `USER_STATUS_INVALID`, 409 `USER_SELF_DEACTIVATE` (one's own login), 409 `TECHNICIAN_HAS_HISTORY` (a user the visits, services, tickets, crew rows, preferences or production entries name cannot become "not a technician" - Terminated retires them), 404 `USER_NOT_FOUND`, plus the Pass 37 role rules; `POST` / `PATCH /api/technicians` (ungated since Pass 12) are GONE; the Settings Technicians card is MERGED into the Users card ("Users and technicians": Add / Edit one person - name, email, phone, role, login status, Field technician select, license, colour, notes; the inline role select kept), and the old card's stale-cache bug (invalidating `["/api/technicians"]` while every reader keys `?includeInactive=true`) is fixed by a prefix invalidation. **(5) The Tech View identity**: the page defaults to the SESSION USER when `user.technicianStatus` is set and shows the picker only to a role holding a 30th permission, `VIEW_OTHER_TECHNICIAN_WORK` (support / manager / admin by default), which `GET /api/technicians/:id/work` refuses for another technician's day without (403 `TECHNICIAN_WORK_FORBIDDEN`); the ticket dialog's default technician follows the page, so a technician's post and production credit are their own; the permission is granted to the seeded built-ins by the role-profile bootstrap's new `SEEDED_PROFILE_GRANTS` (the first exercise of the Pass 37 rule; the seed counts are 4 / 14 / 29 / 30). **(6) Heritage Tech** (`tech@heritage.local`) is made an ACTIVE technician with placeholder license `DEMO-0001` by the auth bootstrap (once, guarded by a NULL status). **(7) Not done:** the password / invite flow (a minted or created user cannot log in until one exists - C5.9), the audit JSON remap, the client sweep from `Technician` to `UserSummary` (left again by Pass 39 - on C5.9), `appointments.assigned_to` and the ticket's name / license snapshots (text by design), the 5 of 77 tickets with a null technician (canon §12 notes them), Smart Schedule. | One table for all users | C2.2, C5.6 | — |
-| C5.5 | **Org timezone** for every date-only value (billing run "today", collections days, batch range, aging). Cross-cutting; scheduled when the UTC-day slips become a real complaint. | (Pass 7.7 note) | — | — |
+| C5.5 (**Pass 58**) — **done** (`feature/phase-5-org-timezone`, 2026-12-27; see "Shipped in Pass 58" at the end of Part D) | **Org timezone** for every date-only value (billing run "today", collections days, batch range, aging). Cross-cutting; scheduled when the UTC-day slips become a real complaint. | (Pass 7.7 note) | — | — |
 | C5.8 (**Pass 39**) — **done** (`feature/phase-5-schema-settings-hygiene`, 2026-10-08; see "Shipped in Pass 39" at the end of Part D) | **Schema and settings hygiene** (found by Pass 34; the owner sequenced it after Pass 38). A list of unrelated items, decided one by one. BUILT: **(1) the two dead billing pointers DROPPED** - `locations.billing_profile_id` (the pre-Pass-34 reverse pointer the write path mirrored; the billing-profile bootstrap's backfill read it on every boot) and `customers.default_billing_profile_id` (read by nothing; `insertCustomerSchema` let three customer routes and the revert schema write it from a body) - by `server/billing-profile-bootstrap.ts` behind a column-exists guard, the reverse-pointer carry onto `billing_profiles.location_id` run ONE last time before the drop (0 rows on the dev DB: the one pointer agreed), the mirror writer `syncLegacyLocationPointerTx` and the three comments describing it gone, the columns gone from `shared/schema.ts` (so no body can carry them - stripped, not refused: the customer / location schemas are not strict), `accountId` out of the two location CREATE bodies (storage derives it from the customer), `REVERT_ENTITY_STRIPPED_FIELDS.customer` naming the dropped field (a revert of a pre-Pass-39 row puts back nothing for it; the 16 location and 14 customer snapshots that embed the fields stay as history). **(2) The three `billing_profiles` foreign keys** the schema declared and the DB lacked - `billing_profiles_account_id_accounts_id_fk` / `_location_id_locations_id_fk` / `_template_id_billing_profile_templates_id_fk` (db:push's names, so a fresh and a migrated database agree) - added by the bootstrap when NO foreign key exists on the column (`pg_constraint` by column, never by name; a row naming a missing referent is printed and the key skipped, never deleted - 0 orphans on the dev DB), the missing `billing_profiles_template_id_idx`, `billing_profile_templates` in `TABLES_REQUIRING_ORG_ID` (its org index and default), and the gap the keys would have exposed closed: a `templateId` naming no template of the org is 400 `BILLING_PROFILE_TEMPLATE_UNKNOWN` from `assertBillingProfileRulesTx` on POST and PATCH (active or not - a retired template's profiles are still edited under it) where the key would have made it a 500. **(3) The `app_settings` audit** - `app_setting` joins `AuditEntityType` (never revertable; `shared/app-settings.ts` labels the keys); every one of the nine setters takes the session's actor and writes through one `upsertSettingTx` / `clearSettingTx` pair that records `update` on the KEY with `{ key, value }` (the stored text) before and after - null for a row that did not exist or was deleted, one row per dispatch key that moved, nothing on an unchanged save; the nine PATCH `/api/settings/*` routes pass `getAuditActor(req)`; `PATCH /api/settings/service-time-tracking` is MANAGE_SETTINGS like its eight siblings (it was the one ungated settings write; the dev DB's PROMPT_FOR_TIMEOUT came through it on 2026-07-13) and the card's select disables below it; `GET /api/audit-logs?entityType=` with no `entityId` is a form of its own (every row of the type, org-wide) and feeds a **Recent settings changes** card at the bottom of Settings (the last 20, the key labelled, rendered by the History tab's own `AuditLogEntryCard`). **(5) The Settings reference data GATED** - POST / PATCH `/api/agreement-templates`, `/api/target-pests`, `/api/material-products`, `/api/billing-plans`, `/api/agreement-cancellation-policies`, `/api/opportunity-dispositions` and PATCH `/api/opportunity-categories/:id` are MANAGE_SETTINGS (14 routes with service-time-tracking; the Pass 24 service-types precedent), the seven cards' Add hidden and Edit disabled below it with the "managed by" note (reads stay open). **(7)** `POST_SERVICE_TICKET`, seeded since Phase 0 and read by nothing, gates `POST /api/services/:id/complete` and `POST /api/service-records` (every built-in profile holds it, so no user changes; a profile stripped of it is 403); `users.email`'s column-level `.unique()` replaced by the declared `users_email_uidx` on lower(email) the DB has had since the auth bootstrap (a db:push database now gets the same index); `VIEW_COST_MARGIN_LTV` kept, its description pointing at C5.10. RECORDED, not built: **(4)** `server/seed.ts` versus the dev DB - the seed is a demo for an EMPTY org (it runs only when the org has no customers; the dev DB's date from 2026-03-08) and the dev DB is the owner's data, so its four templates, two technicians and "Warranty Callback" never ran here and nothing is merged; **(5b)** the 43 other ungated writing routes and the money reads - a workflow decision per route, the new row **C5.10**; **(6)** `service_types.category` stays the free-text display grouping (the agreement types name a PROGRAM, the category a service offering's shelf; Termite the one overlap, Rodent / Commercial have no program; no filter, grouping or report reads it); **(7b)** the client `Technician` -> `UserSummary` sweep (behaviour-free; on C5.9 with the users work - this pass already touches the schema, the bootstrap, nine writers, fourteen routes and seven cards). Not touched: C5.9, C5.5, Smart Schedule, the workflow gates. | (Pass 34, 35 and 38 notes) | C5.2, C5.3, C5.7 | — |
-| C5.9 | **Users: password and invite flow** (found by Pass 38, unscheduled - the owner sequences it). A user minted by Pass 38's migration or created from Settings → Users has an unusable password hash and `status = 'inactive'`: nothing can set a password today (the auth bootstrap seeds the four demo logins with `ChangeMe123!`). Build "set password" / "send invite" (and a password change for oneself), decide who turns a login on, and whether `forcePasswordReset` (canon §16 named it; no column) is wanted. Until then a field-only technician never needs a login, and an office user is created by the auth bootstrap's seed or by SQL. **Also here, left by Pass 39 (C5.8):** the client `Technician` -> `UserSummary` sweep - the nine files importing `Technician` from `@shared/schema` (batch-invoice-dialog, draft-invoice-for-visit-dialog, service-completion-dialog, technician-preferences, customer-detail, schedule, service-ticket-review, services, technician-work) read the `TechnicianSummary` projection `GET /api/technicians` answers; they could read `GET /api/users` through `technicianSummariesFromUsers` (`shared/technicians.ts`) and the facade and the alias retire - behaviour-free, so it rides with the users work rather than the hygiene pass. **And the owner's FB022 (2026-10-08):** a home / starting address on every user (no column today; Smart Schedule's prerequisite too) and whatever else a profile should carry, the fields named by the owner - the editable profile, the role-gated create and the license number on tickets exist since Pass 38. | (Pass 38 note; FB022) | C5.7 | — |
-| C5.10 | **Workflow permission gates** (found by Pass 39's inventory, unscheduled - the owner decides route by route). Pass 39 (C5.8) gated the Settings reference data only; these stay open to every authenticated role and are each a product decision, not hygiene - a LIST, not decided: **customer data** - POST `/api/customers`, `create-with-primary-location`, PATCH `/api/customers/:id`, PATCH `/api/customers/:customerId/locations/:locationId/profile`, POST / PATCH `/api/locations` (the PATCH still takes `customerId` / `accountId` re-parenting), `set-primary`, the contact POST / PATCH / `set-primary`, the billing profile POST / PATCH (the instances; the templates are gated), `PUT /api/notes/scoped`, the technician preferences PUT / DELETE; **scheduling** - the appointment POST / PATCH, crew add / remove, composition add / remove / change, time-in / time-out, the disposition (cancel / reschedule) and its technician alias (who may cancel); **services** - POST / PATCH `/api/services`, the per-service cancel, DELETE, the field add's origin (the flag is the control); **agreements** - POST / PATCH / cancel / `link-initial-appointment` (the sold-by and the fee waiver have their own permissions); **opportunities** - PATCH / disposition / convert; **communications** POST; `POST /api/product-applications`; **the money reads** - every invoice / payment / credit memo / statement / aging / balance / tax GET and `/api/audit-logs` are open to every role, `VIEW_COST_MARGIN_LTV` is read by nothing and `VIEW_PRODUCTION_VALUE` gates only the two production-value-entries GETs; `GET /api/dev/account-invariants` carries a TODO to gate it. The Settings cards gated on the server but still showing working buttons to everyone - Tax Rates, Tax Rules, Organization Branding Save - and Company Settings (inputs, no save) are dev-rule-6 items of the same row. The Pass 39 inventory (the session's `pass39-inventory.md` §5, route by route with what each writes) is the source; re-grep before building. | (Pass 39 inventory) | C5.6 | which routes get a permission, and whether reads get any |
+| C5.9 (**Pass 56**) — **done** (`feature/phase-5-password-and-invites`, 2026-12-24; see "Shipped in Pass 56" at the end of Part D) | **Users: passwords and invites** (found by Pass 38). Until this pass nothing could set a password: a user created from Settings → Users could never sign in, nobody could change theirs, and the only working logins shared a password that is in the repository. As built (the session's own decisions, Part E "Decisions of 2026-12-24 for Pass 56"): **Invite** / **Reset password** on a user's row opens a small box - Email it, or Copy link - and the person picks their own password on a public page; the office never types one. An accepted invite turns the login on. **Forgot password?** on the sign-in page; **Change password** beside one's own name in the sidebar. A link works once, the newest is the only one, 7 days for an invite and 24 hours for a reset. Turning a login off signs the person out at once. Wrong passwords are limited. **In production** the shared setup password opens nothing and no demo login is made; the server's log prints a one-time link for the first admin. `forcePasswordReset` was not built: a reset link does its job. One table, two columns, no permission (33), no env. | (Pass 38 note; FB022) | C5.7 | — |
+| C5.9b | **What Pass 56 left of the users row.** (1) FB022's home / starting address on every user (no column; Smart Schedule's prerequisite, Phase 9). (2) The behaviour-free client `Technician` -> `UserSummary` sweep: the nine files importing `Technician` from `@shared/schema` (batch-invoice-dialog, draft-invoice-for-visit-dialog, service-completion-dialog, technician-preferences, customer-detail, schedule, service-ticket-review, services, technician-work) could read `GET /api/users` through `technicianSummariesFromUsers` and the facade and the alias retire. Neither stands before MVP. | FB022 | C5.9 | — |
+| C5.10 (**Pass 57**) — **done** (`feature/phase-5-workflow-gates`, 2026-12-27; see "Shipped in Pass 57" at the end of Part D) | **What each role may do** (Pass 39's inventory). Until this pass every signed-in role could write customer data, the schedule, services, agreements and opportunities and read all the money. As built (the session's own decisions, Part E "Decisions of 2026-12-27 for Pass 57"): four permissions - `EDIT_CUSTOMERS`, `SCHEDULE_WORK`, `MANAGE_AGREEMENTS`, `VIEW_BILLING` - held by support, manager and admin by default; the Tech View's own writes take the visit's lead or support technician (403 `VISIT_NOT_YOURS`); History's money rows need `VIEW_BILLING`; the sidebar, the Operations Home and the router offer a role only the screens it may open; the Settings cards that still showed working buttons to everyone are disabled, and the Company Settings card that saved nothing is gone. 33 -> 37 permissions, no table, no column, no env. Left as they were: the reads that are not money, `VIEW_COST_MARGIN_LTV` (nothing shows those figures yet), posting a ticket and recording a payment (their own permissions). | (Pass 39 inventory) | C5.6 | — |
+| C5.11 (**Pass 60**) — **done** (`feature/phase-5-production-start`, 2026-12-27; see "Shipped in Pass 60" at the end of Part D) | **A clean first production start** (found by Pass 56, F18 to F20). (1) `server/seed.ts` fills any database without customers with five demo customers, two demo technicians, invoices and agreements - a new production server starts with them too. Production should seed the settings lists (service types, templates, policies, tax) and no people, customers or money. (2) `SESSION_SECRET` unset falls back to a value that is in the repository (`server/auth.ts`); production should refuse to start without one. (3) What is left to run it for real, written down: where it is hosted, HTTPS in front (the session cookie is secure-only in production), database backups, `APP_BASE_URL`, the Stripe and Resend webhooks. Small; before the first real customer is entered. | (Pass 56) | C5.9 | hosting is the owner's |
 
 ### Phase 6 — Card / ACH payments and invoice delivery (V1's "Phase 2")
 
@@ -499,18 +502,20 @@ routes Phases 3-4 leave behind.
 
 Nineteen notes the owner made while going through the app, formalized on 2026-12-26 as `OWNER_FEEDBACK.md`
 FB-033 to FB-051 (each with its review line and open questions). **None is scheduled and none is built**; the
-owner sequences them. They are grouped by size, not by priority. A pass that takes one puts its open questions
-to the owner as numbered decisions first, as every pass does; a group-C item is a decision or a plan doc before
-it is a pass.
+owner sequences them. They are grouped by size, not by priority. A pass that takes one answers its open questions
+itself and lists the answers in its PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), except where the question is
+the owner's: a vendor and its cost (FB-038, FB-042, FB-043), or what a heading-only note means (FB-036, FB-039,
+FB-050, FB-051). A group-C item is a decision or a plan doc before it is a pass. "The way to MVP"
+(`CURRENT_FOCUS.md`) takes FB-041, FB-045, FB-047 and FB-048 before MVP, with C3.8; the rest wait.
 
 **Group A — small, self-contained (one or two could share a pass)**
 
 | Item | What | Sits with | Before building |
 |---|---|---|---|
-| FB-047 | Ticket Review queue row: only the name and location TEXT are links, not the whole line. | C3.8 (FB-002) | — |
-| FB-048 | Ticket review modal: fewer footer buttons (remove "Open location", icons with hover text), and the modal fits its content - no sideways scroll. | C3.8 (FB-002) - it names the surface that row was waiting for | Which buttons keep a word. |
-| FB-041 | Construction type on a location: slab / pier & beam / partial. | Phase 5 (customer record) | The list of values; blank allowed. |
-| FB-045 | "Consumable" checkbox on a material, on by default; off = expected to be retrieved (traps). | Phase 5 (settings) | — (the "equipment still out" list is a later item). |
+| FB-047 (**built, Pass 59**) | Ticket Review queue row: only the name and location TEXT are links, not the whole line. | C3.8 (FB-002) | — |
+| FB-048 (**built, Pass 59**) | Ticket review modal: fewer footer buttons (remove "Open location", icons with hover text), and the modal fits its content - no sideways scroll. | C3.8 (FB-002) - it names the surface that row was waiting for | Which buttons keep a word. |
+| FB-041 (**built, Pass 59**) | Construction type on a location: slab / pier & beam / partial. | Phase 5 (customer record) | The list of values; blank allowed. |
+| FB-045 (**built, Pass 59**) | "Consumable" checkbox on a material, on by default; off = expected to be retrieved (traps). | Phase 5 (settings) | — (the "equipment still out" list is a later item). |
 | FB-044 | A card icon on a customer / an invoice line when a card is on file. | Phase 6 (cards on file, C6.1) | What the icon means on an invoice line. |
 | FB-049 | A salutation on a contact; more placeholder chips in the invoice email's wording. | Phase 5 (contacts) and C6.3i part 1 (Pass 54's placeholders) | Which placeholders; what prints when there is no salutation. |
 
@@ -531,14 +536,14 @@ it is a pass.
 | FB-035 | "Force scheduling" on an agreement template: every visit of a program (5 trap checks) is created pending; auto-scheduling checks availability for all of them and offers at least 3 start dates. | Phase 9 (agreements) and Phase 4 (scheduling) | Part 1 (all visits pending, tied to the agreement) can ship alone; part 2 (the availability search) needs FB-037. |
 | FB-046 | Commission rules per technician / user: by service, a rate, paid upon (collection, signature), recurring on an agreement's later invoices. | **Phase 7** (compensation engine) - the shape of a component | Phase 7's plan doc starts from it. |
 | FB-043 | "Confirm Address" - a button, and a prompt on create / edit. | Phase 9 prerequisites (coordinates on locations) | Choose an address-validation vendor (cost, key - the owner's). |
-| FB-038 | Map view of a technician's workday: home and jobs. | Phase 9 (Smart Schedule); needs **C5.9**'s home address and FB-043's coordinates | Choose a map vendor. |
+| FB-038 | Map view of a technician's workday: home and jobs. | Phase 9 (Smart Schedule); needs **C5.9b**'s home address and FB-043's coordinates | Choose a map vendor. |
 | FB-039 | Route mapping. | Phase 9 (Smart Schedule / route optimization) | After FB-038; a heading only. |
 | FB-042 | Square-footage look-up from an appraisal district or a data broker. | Phase 5 (location record); a vendor behind a port | **Research, no code:** sources for the service area, cost per look-up, terms. |
 | FB-050 | Audit report ledger. | Reporting (no phase yet) | A heading only: a search screen over the audit log, or a financial audit ledger - the owner says which. |
 | FB-051 | Multi-branch. | Cross-cutting (no phase yet) | Its own plan doc before any code; it touches settings, numbering, the board, permissions and reporting. |
 
 Dependencies worth knowing when sequencing: FB-006 + FB-033 + FB-034 are one piece of work in two passes at
-most; FB-047 + FB-048 close C3.8; FB-037 comes before FB-035's part 2; C5.9 (home address) and FB-043
+most; FB-047 + FB-048 close C3.8; FB-037 comes before FB-035's part 2; C5.9b (home address) and FB-043
 (coordinates) come before FB-038, which comes before FB-039; C4.8 makes FB-040's "the right division" possible.
 
 ### Recommended immediate order
@@ -6759,6 +6764,191 @@ Copy-Item; `Get-Content -Raw | Set-Content -Encoding utf8` on a patch spec adds 
 a spec with node; the regression runs go through `regress.ps1` in ONE background call (stop, copy, adjust, boot, smoke, for each
 pass in turn).
 
+**Shipped in Pass 56** (`feature/phase-5-password-and-invites`, 2026-12-24) — the C5.9 row as built: a person can be invited, set
+their own password, change it and get back in when it is forgotten. The first pass whose decisions the session made itself (Part E,
+"Decisions of 2026-12-24 for Pass 56"). Signatures:
+
+```ts
+// shared/user-login.ts (new)
+LOGIN_LINK_PURPOSES                      // INVITE | PASSWORD_RESET; LOGIN_LINK_TTL_HOURS 168 / 24; LOGIN_LINK_LABELS; describeLoginLinkTtl(purpose)
+SET_PASSWORD_PAGE_PREFIX                 // "/set-password/" - the page; LOGIN_LINK_PUBLIC_PREFIX "/public/login-link/" - its data
+describePasswordProblem(password, email) // 10 to 200 characters, not only spaces, not the email; the server also refuses SETUP_PASSWORD
+LOGIN_RATE_LIMITS                        // wrong passwords 10 per address and 50 per IP in 15 min; forgot 3 per address, 20 per IP an hour; the page 60 / 20 dead
+describeUserLogin(user, live)            // ON | OFF | INVITED | NONE with the badge's words
+interface UserLoginLinkInfo / UserLoginLinkCreated (+ loginLinkUrl) / UserLoginLinkOptions / PublicLoginLinkView
+
+// shared/schema.ts: users.password_set_at timestamp NULL (null = never); user_login_links (org_id, user_id, purpose, token_hash UNIQUE,
+//   expires_at, email_message_id, created_by_*, used_at, revoked_at, created_at); email_messages.user_id -> users
+// shared/technicians.ts USER_ERROR_CODES += USER_LOGIN_OFF, USER_LOGIN_LINK_NO_BASE_URL, LOGIN_LINK_NOT_FOUND, USER_PASSWORD_INVALID, USER_PASSWORD_WRONG
+// shared/email.ts: kinds USER_INVITE, PASSWORD_RESET; isLoginEmailKind; loginLinkEmailSubject; buildLoginLinkEmail
+// shared/audit.ts, on the user: login_link_created / _revoked / _emailed / _email_failed / _email_bounced / _email_complained, password_set, password_changed
+
+// server/password.ts: SETUP_PASSWORD, unusablePasswordHash() (moved from technician-users-bootstrap.ts)
+// server/user-login-bootstrap.ts (new): bootstrapUserLogins() - the table; printSetupLinks() - production only, the first admin's link
+// server/public-login-routes.ts (new): GET / POST /public/login-link/:token (POST { password } sets it and signs in)
+// server/auth.ts: deserializeUser refuses a login that is off; POST /api/auth/forgot-password { email }, POST /api/auth/change-password
+//   { currentPassword, newPassword }; the sign-in limits (429 LOGIN_RATE_LIMITED); the setup password refused in production
+// server/routes.ts, all MANAGE_SETTINGS: GET /api/users/login-links; GET / POST / DELETE /api/users/:id/login-link; POST .../login-link/email { idempotencyKey }
+// server/storage.ts: listUserLoginLinks, getUserLoginLinkOptions, createUserLoginLink(userId, actor, emailMessageId?), revokeUserLoginLink,
+//   sendUserLoginLinkEmail, requestPasswordReset, prepareLoginLinkEmail (private), getPublicLoginLink, setPasswordWithLoginLink,
+//   changeOwnPassword; findUserLoginLinkOrgId and endUserSessions (module level); userStorage.recordPasswordSet
+// client: pages/set-password.tsx, components/user-login-link-dialog.tsx, change-password-dialog.tsx, new-password-fields.tsx (new);
+//   pages/settings.tsx (the badge, Invite / Reset password, the box after Create), pages/login.tsx, components/app-sidebar.tsx, App.tsx
+```
+
+Behavior. **The office never types or sees a password.** It makes a link; the token is stored only as a SHA-256 and the address is in
+one answer, which the response log prints as "[redacted]". **Which link** follows from the person: never had a password = an invite,
+and setting the password turns the login on; has one = a reset, refused while the login is off. **One live link per person**: a new
+one, a password set or changed, the login turned off and a changed email address each withdraw it, under the user row's lock - three
+tabs on one link give one winner. **By email** it is one `email_messages` row and one outbox job like every message: the link is made
+when the message leaves, kept encrypted while it waits for a retry, and withdrawn if the vendor refuses it; a message overtaken by a
+newer link, or by the person having set their password, is not sent. It never carries the office copy. The test redirect covers it.
+**With no provider** Copy link still works. **The page** names the company and the person and signs them in when they save. **Forgot
+password?** gives one answer for every address, before anything is looked up. **A login turned off** ends its sessions now; before, a
+signed-in person stayed in for up to a week. **An existing database**: the four logins on the setup password are recorded as having a
+password at the first boot; any other working login is recorded at its next sign-in. Nobody has to do anything.
+
+**Production** (`NODE_ENV=production`). No demo login is created, the first admin is created with no password, and the setup password is
+refused for every login. While no active user with Manage Settings has a password of their own, each boot prints one link to the
+server's log, and none after that. A dev boot is unchanged: `ChangeMe123!` still opens the four demo logins.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16; NOT the owner's database - a database made by `db:push` and the seed):
+`npm run check` clean and `npm run build` clean; a database carried from `main` through Pass 55 to this branch: boot 1 printed the
+column, the table and `email_messages.user_id`, boot 2 only the serving line with every table count unchanged by name (65 tables); a
+fresh `db:push` database the same; a 108-assertion API smoke test as all four roles and signed out, 0 failed; a 31-assertion run of the
+real client in jsdom against the running server (sign-in, Forgot password, Change password, the Users card, Invite, Copy, Create then
+Invite, the set-password page, a used link), 0 failed; Pass 55's office copy re-checked with 36 assertions on this tree; the production
+build started on an empty database without and with `APP_BASE_URL`, its link used, the next start silent, and started on a dev database
+(the setup password refused). **Not run**: the smoke scripts of Passes 49 to 54 (they live on the owner's PC); a real vendor; nothing
+was seen in a real browser - jsdom runs the code, it does not draw it.
+
+Found, not changed: **F18** a production start seeds the demo customers (`server/seed.ts`); **F19** `SESSION_SECRET` has a fallback that
+is in the repository; both on the new row C5.11. **F20** sign-in and link limits live in one process's memory and trust the first proxy's
+address, as the pay link's do. **F21** the README's data-model section still says payments do not exist.
+
+
+**Shipped in Pass 57** (`feature/phase-5-workflow-gates`, 2026-12-27) — the C5.10 row as built. Decisions in Part E, "Decisions of
+2026-12-27 for Pass 57". Signatures:
+
+```ts
+// shared/permissions.ts: EDIT_CUSTOMERS, SCHEDULE_WORK, MANAGE_AGREEMENTS, VIEW_BILLING (33 -> 37; the built-ins hold 5 / 21 / 36 / 37)
+// shared/audit.ts: BILLING_AUDIT_ENTITY_TYPES (invoice, invoice_line_item, payment, credit_memo), isBillingAuditEntityType
+// server/role-profile-bootstrap.ts: four SEEDED_PROFILE_GRANTS; the four also go, once, to an office-made role that holds VIEW_OTHER_TECHNICIAN_WORK
+// server/routes.ts: requireOwnVisit (time-in, time-out, cancel-reschedule, POST .../services, PATCH .../services/:serviceId) - 403 VISIT_NOT_YOURS;
+//   POST /api/appointments/:id/services without SCHEDULE_WORK is always origin FIELD; PATCH /api/services/:id without it takes { notes } on one's own visit
+//   GET /api/dev/account-invariants MANAGE_SETTINGS; POST /api/product-applications POST_SERVICE_TICKET
+// server/storage.ts: isTechnicianOnVisit(appointmentId, technicianId), isServiceOnTechnicianVisit(serviceId, technicianId)
+// client: lib/page-access.ts (new: canOpenPage, opensOnTechView), pages/no-access.tsx (new), hooks/use-auth.ts useCan(permission)
+```
+
+Behavior. **Which permission covers what.** Edit customers: customers, locations, contacts, billing profiles, notes, preferred
+technicians, logged communications. Schedule work: the board, crews, a visit's services, services and their cancel, the office's cancel and
+reschedule, working an opportunity. Manage agreements: create, change, cancel, link the first visit. View invoices and balances: 28 reads
+(invoices, payments, credits, statements, balances, aging, returned and declined payments) and the money's rows in History. **A technician
+keeps** the whole visit: their day, the price and what is due today, the card's last four, time in and out, the ticket, collecting, adding
+a flagged one-time service, instructions on what they added, asking to cancel or reschedule; and reads any customer. **Somebody else's visit**
+is refused unless they are on its crew, or their role opens another technician's day. **An existing database**: the built-ins get the four
+once, as every later permission; a role the office made that opens another technician's day - an office role - keeps what it could already
+do; a role the office made for the field does not.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16; a seeded database, NOT the owner's): `npm run check` and `npm run build`
+clean; boot 1 printed the four grants, boot 2 only the serving line with every count unchanged; a 466-assertion API smoke test - the 65
+newly gated routes each as technician, a field role, support, manager, admin and an office-made role, then a technician's day end to end, support's, History,
+and a permission turned on and off in Settings -> Roles -, 0 failed; a 124-assertion run of the real client in jsdom as technician, a field role, support and admin over every
+screen and every tab of a customer, 0 failed and no request refused while browsing; Pass 56's 108 and Pass 55's 36 re-run, 0 failed. **Not
+run**: the smoke scripts of Passes 49 to 54 (on the owner's PC); a real browser; the owner's database.
+
+Found, not changed: **F22** a technician may post a ticket on, or record a payment for, a visit that is not theirs (`POST_SERVICE_TICKET` and
+`TAKE_PAYMENT_FIELD` are not tied to the visit). **F23** the reads that are not money stay open: a technician's login can list every
+appointment, service and ticket through the API, though no screen offers it.
+
+
+**Shipped in Pass 58** (`feature/phase-5-org-timezone`, 2026-12-27) — the C5.5 row as built. Decisions in Part E, "Decisions of
+2026-12-27 for Pass 58". Signatures:
+
+```ts
+// shared/org-time.ts (new): ORG_TIME_ZONE_SETTING_KEY "org_time_zone", DEFAULT_ORG_TIME_ZONE "America/Chicago", ORG_TIME_ZONE_OPTIONS (7),
+//   setOrgTimeZone / getOrgTimeZone (one registry per process, as the permission matrix), isTimeZone, describeTimeZone,
+//   orgToday(), orgDayKey(instant), orgDayStart(day), orgDayRange(from, to) -> { start, endExclusive }, formatOrgDate, formatOrgTime
+//   renamed: utcDayKey / toUtcDay -> orgDayKey, utcDayRange -> orgDayRange, isUtcDay -> isCalendarDay, daysBetweenUtcDays -> daysBetweenOrgDays
+// server/org-time-zone.ts (new): loadOrgTimeZone(), first thing at boot; storage.setOrgTimeZoneSetting (audited, no row when unchanged)
+// GET /api/settings/time-zone; PATCH the same, MANAGE_SETTINGS, 400 unless an IANA zone; login and /api/auth/me carry orgTimeZone
+// server/jobs/billing-run.ts: scheduleBillingRun() - "0 3 * * *" in that zone, called again when the zone changes
+// server/routes.ts: parseDayOrInstant - a bare YYYY-MM-DD for receivedAt / dueDate / a ticket's serviceDate is noon of that day; a ticket time with no zone is 400
+// shared/pay-link.ts: PublicPayView.timeZone
+```
+
+Behavior. **A day is asked, never cut from a timestamp.** Stored values are instants in UTC, as before; the day one falls on, "today" and a
+range's edges come from the organization's zone, on the server and in the client. **Where:** the billing run and the nightly job, due
+dates, payments and collections, batch and unsent-invoice ranges, aging, statements, a technician's day, opportunity and callback dates,
+the dates printed on PDFs, emails and the pay page. **Changing the zone** changes every reading at once and no stored value; a PDF kept
+with a sent email keeps what it printed. **A due date** is noon of its day, so a change of clocks never moves it.
+**Daylight saving**: a 23- or 25-hour day is one day; 3 AM exists once every night. **Migration**: fee invoices whose due date was stored
+as midnight UTC move to noon of that same day, once.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16; a seeded database, NOT the owner's): `npm run check` and `npm run build`
+clean; boot 1 printed the one migration line, boot 2 only the serving line with every count unchanged; the API smoke test on three servers -
+on a UTC clock and a Tokyo clock (55 each) and with the clock set to 8:30 PM on December 27 in Texas (56) - 0 failed; 32 assertions on the
+date functions under three system zones (evenings, both clock changes, every day of two years in ten zones), 0 failed; the settings card,
+aging and the payments screen driven in jsdom (12), 0 failed; Pass 57's 466 and 124, Pass 56's 108 and Pass 55's 36 re-run, 0 failed. **Not
+run**: the smoke scripts of Passes 49 to 54 (on the owner's PC; where they expect a UTC "today" after 6 PM they need the new rule); a real
+browser; the owner's database.
+
+Found and fixed on the way: **F24** a posted or edited ticket sent its date and time without a zone, and the server read them on its own
+clock. On a PC set to Texas time (the owner's) that reads right; a hosted server would have been six hours off. **F25** the
+"record a completed service" form on the Service History page showed UTC time as local time.
+
+
+**Shipped in Pass 59** (`feature/phase-3-ticket-review`, 2026-12-27) — the C3.8 row as built, with FB-002, FB-041, FB-045, FB-047 and
+FB-048. Decisions in Part E, "Decisions of 2026-12-27 for Pass 59". Signatures:
+
+```ts
+// shared/construction-type.ts (new): CONSTRUCTION_TYPES slab | pier_and_beam | partial, CONSTRUCTION_TYPE_OPTIONS, describeConstructionType
+// shared/schema.ts: locations.construction_type text NULL (insertLocationSchema: the enum or null); material_products.is_consumable boolean NOT NULL DEFAULT true
+//   both added by server/service-scheduling-bootstrap.ts, ahead of the seed and the account bootstrap
+// client: ServiceReportActions and DocumentSendControl take iconOnly
+```
+
+Behavior. **Why it scrolled sideways** (read from the code, not seen): the footer's buttons do not wrap their words, and up to eight of
+them in two groups need more than the 720 pixels a `sm:max-w-3xl` dialog leaves; the dialog is a grid, whose children grow to their
+content. Now the dialog is as wide as the screen allows up to 896 pixels, its children may not outgrow it, long words break, and the footer is five
+icons and Finalize. **An icon's words** are its hover text and its name for a screen reader; a disabled Edit says why on hover. **The queue**:
+the customer and the location links are as wide as their text, the row around them opens the ticket, and the Follow-up badge sits under the status
+instead of taking a new line. **Construction** shows on the location's facts line and in both location forms; History records a change;
+nothing reads it yet. **Consumable** is on the material's form; the Settings list marks only the ones that are not.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16; a seeded database, NOT the owner's): `npm run check` and `npm run build`
+clean; boot 2 printed only the serving line with every count unchanged; 24 API assertions and 25 driving the real client in jsdom, 0
+failed; Pass 57's 466 and Pass 55's 36 re-run, 0 failed. **Not run**: a real browser - jsdom does not lay a page out, so the width is
+reasoned, not seen; the owner's database; the smoke scripts of Passes 49 to 54.
+
+
+**Shipped in Pass 60** (`feature/phase-5-production-start`, 2026-12-27) — the C5.11 row as built. Decisions in Part E, "Decisions of
+2026-12-27 for Pass 60". Signatures:
+
+```ts
+// server/production-start.ts (new): requireProductionReady() - first thing at boot, NODE_ENV=production only: prints the problems and exits 1;
+//   findProductionStartProblems(), describeSessionSecretProblem(secret), SESSION_SECRET_MIN_LENGTH 32, DEV_SESSION_SECRET
+// server/seed.ts: seedSettingsLists(tx, orgId) in one transaction, then - on a dev boot only - the demo data; nothing when any service type exists
+// server/agreement-bootstrap.ts, service-scheduling-bootstrap.ts: starter policies, plans and pests go into an EMPTY table only
+// server/index.ts: the /api log line carries the answer's body on a dev boot only
+```
+
+Behavior. **What an empty production database holds after its first start**: the organization, four roles, one admin without a password,
+six service types, four billing profile templates, four cancellation policies, four billing plans, three agreement templates, the
+agreement types, opportunity categories and dispositions, twelve pests and the Texas tax rate. No customer, technician, visit or money.
+**A renamed starter stays renamed**: the lists were checked by name at every start, so a renamed one came back beside itself. **An
+existing database** is untouched: nothing in it is removed, including the second copy of the four policies an earlier first start wrote.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16): `npm run check` and `npm run build` clean; six production starts refused, each
+with its reason and nothing written (no secret, the example, a short one, no `DATABASE_URL`, no database, no tables); an empty production
+database driven over the built server behind HTTPS headers - the printed link, the owner's own email, a technician and a support person invited, a
+customer, a visit, a ticket, a check, the invoice, its PDF, the payment applied, the billing run - 48 assertions, 0 failed; restarted with
+every count unchanged and three renamed starters still renamed; a fresh development database holds what it held before, less the four
+duplicate policies; Pass 59's 24, Pass 58's 55, Pass 57's 466 and 124, Pass 56's 108 and Pass 55's 36 re-run, 0 failed. **Not run**: a
+real host; a real browser; the owner's database; the smoke scripts of Passes 49 to 54.
+
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7404,3 +7594,86 @@ same way and answered as recommended.
 | S4 | It always opens minimized; nothing is remembered | **Yes** |
 
 He answered none of the earlier passes' open B-items in this message; they stay open as listed in the handoff.
+
+### Decisions of 2026-12-24 for Pass 56 (C5.9, passwords and invites) - made by the session
+
+The owner, 2026-12-24: "I want to speed up production to get to mvp, so let's remove some of the friction of me needing to validate
+every decision.. By now CC should have an idea of how my decision are made, so have it do it's best." No question was put before the
+code. Each line below is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 0 | Build C5.9, ahead of C6.3i part 3 (Pass 55's recommendation) | Nobody the office adds can sign in; the business cannot run on it until they can |
+| 1 | The office sends a link and never types a password | Nobody but the person knows it; the pay link's pattern |
+| 2 | Email it or Copy link, in one small box | A technician may prefer a text; works before Resend is connected |
+| 3 | An accepted invite turns the login on by itself | Sending the invite is the office's yes; no second step |
+| 4 | An invite is good for 7 days, a reset for 24 hours; each works once and the newest replaces the last | A new hire may take days; a reset should not lie around |
+| 5 | After Create, the invite box opens; Not now leaves a field-only technician without a login | One flow for a new hire |
+| 6 | Manage Settings sends them; no new permission (33) | The same people who add and edit users |
+| 7 | Passwords: 10 characters or more, no symbol or capital rules, never the setup password or the email address | Long beats complicated |
+| 8 | Forgot password? answers the same for every address | It does not say who works here |
+| 9 | Setting a password signs the person in; setting or changing one signs out every other place | |
+| 10 | Turning a login off signs the person out at once | Before, up to a week |
+| 11 | 10 wrong passwords for one address lock it for 15 minutes, 50 from one IP | Per process, like the pay link's limits |
+| 12 | In production: no demo logins, the setup password opens nothing, the first admin's link is in the server's log | That password is in the repository |
+| 13 | On a dev machine nothing changes: the four demo logins keep `ChangeMe123!` | The owner tests with them |
+| 14 | No forced password change (`forcePasswordReset`) | A reset link does its job |
+| 15 | An invite or a reset never carries the office copy | The link is the person's own |
+| 16 | The home address (FB022) and the `Technician` sweep moved to a new row, C5.9b | Not needed for MVP |
+
+### Decisions of 2026-12-27 for Pass 57 (C5.10, what each role may do) - made by the session
+
+The owner, 2026-12-27: "I'll let you manage the project to MVP." Each line below is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 0 | Keep the order of 2026-12-27: C5.10, C5.5, C3.8 with four field notes, C5.11; one branch (company location) for MVP | The owner saw it and did not change it |
+| 1 | Four permissions, one per kind of work, not one per route | Settings -> Roles stays short |
+| 2 | Support, Manager and Admin hold all four; Technician holds none | Support runs the office's daily work |
+| 3 | A technician reads any customer but changes none; phone and email there call and write instead of opening the log form | Useful at the door, nothing to break |
+| 4 | A technician does not see invoices, payments or balances; the visit's price, what is due today and the card's last four stay | The owner's answers in Passes 38 and 41 |
+| 5 | A technician works only visits they lead or are crewed on; a role that opens another technician's day may work it | Their day is already their own (Pass 38) |
+| 6 | A technician does not create agreements | Turn on Manage agreements for the ones who sell |
+| 7 | Screens a role cannot use leave its menu; a link to one says so. A technician starts on the Tech View | Nothing shown that will fail |
+| 8 | History stays open, without its money rows | Reading history was open to every role |
+| 9 | An office role the office made keeps what it could do; a field role it made does not | Nobody in the office is locked out by a restart |
+| 10 | The Company Settings card is removed | It never saved anything |
+| 11 | `REFUND_PAYMENT` is untouched | FB-040 splits it in its own pass |
+
+### Decisions of 2026-12-27 for Pass 58 (C5.5, the organization's time zone) - made by the session
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | One zone for the organization, US Central until changed; not one per location or per person | Heritage works in one zone; a money day needs one answer |
+| 2 | Settings lists the seven US zones | The app prints US dates and dollars; the API takes any zone |
+| 3 | Only a role with Manage settings changes it, and the change is in History | It moves the day of every record on screen |
+| 4 | Stored timestamps are untouched; the zone decides how they are read | Changing it back changes everything back |
+| 5 | A due date is stored as noon of its day | No clock change can move it |
+| 6 | The nightly billing and charges run at 3 AM there, not at 2 AM on the server | 2 AM is skipped once a year and doubled once |
+| 7 | The schedule board and times of day follow the computer in front of you | Everyone who uses it is in Texas; a traveling dispatcher is after MVP |
+| 8 | A PDF already sent keeps the dates it printed | It is the record of what the customer got |
+
+### Decisions of 2026-12-27 for Pass 59 (C3.8, the ticket review screen and two fields) - made by the session
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Icons: open, download and email the report, edit, reopen. Finalize keeps its word | FB-048 asks for icons; Finalize moves money |
+| 2 | "Close" leaves the footer with "Open Location" | The window's corner closes it, and the header links the location |
+| 3 | The window grows from 768 to 896 pixels and shrinks with the screen | It fits the office's laptop and a tablet |
+| 4 | The header's links end with their text too | FB-047's rule, same screen |
+| 5 | Construction: slab, pier & beam, partial, or not recorded; one choice | The owner's three; a fourth is one line of code |
+| 6 | Construction is never required and nothing is guessed for existing locations | Nobody should be stopped at the phone |
+| 7 | The materials list marks only what is not consumable | Most are |
+| 8 | No list of equipment still out | Its own item, with FB-035 |
+
+### Decisions of 2026-12-27 for Pass 60 (C5.11, a clean first production start) - made by the session
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Production starts with the settings lists, example prices included | Faster to correct a list than to type one; `GOING_LIVE.md` says to check the prices and the $99 fee |
+| 2 | Without its own `SESSION_SECRET` production does not start, rather than warning | A warning is read after someone has forged a sign-in |
+| 3 | `PAYMENT_CREDENTIALS_KEY` and `APP_BASE_URL` still only warn | The app works without cards, email and links |
+| 4 | A production log prints requests, not answers | The answers are customers' records |
+| 5 | Going live starts on an empty database, not a copy of the development one | Its customers are made up; the owner may say otherwise |
+| 6 | No host is recommended or signed up for | The owner's choice and cost |
+| 7 | The duplicate policies already in the owner's database stay | Agreements may name either copy; Settings can turn one off |

@@ -103,7 +103,7 @@ export interface AutoChargeCandidate {
   lastDecline: AutoChargeLastDecline | null;
   /** Set when a returned payment reopened this invoice - listed, unchecked by default. */
   lastReturn: AutoChargeLastReturn | null;
-  /** Pass 51 (C6.6, decision 5d): the UTC day the nightly job will try this declined invoice again; null when it will not (or the switch is off). */
+  /** Pass 51 (C6.6, decision 5d): the day the nightly job will try this declined invoice again; null when it will not (or the switch is off). */
   nextAutoChargeOn: string | null;
 }
 
@@ -213,7 +213,7 @@ export const BATCH_CHARGE_STATE_LABELS: Record<BatchChargeItemState, string> = {
 //   5  three automatic attempts: the first night, 3 and 7 days after it; a
 //      decline the bank marks final, or a 3-D Secure demand, ends it at once.
 //   7  what the invoice can still take; an optional cap holds larger ones.
-//   8  each charge is keyed on invoice + UTC day - a night run twice charges once.
+//   8  each charge is keyed on invoice + day - a night run twice charges once.
 //   9  the run log (auto_charge_runs); payments signed "System (auto-charge)".
 //
 // Pass 51b (the owner's review of 2026-12-20): the office's alert opens when
@@ -244,7 +244,7 @@ export const AUTO_CHARGE_CAP_MAX_CENTS = 100_000_000;
 /** GET /api/auto-charge (in the overview) and PATCH /api/auto-charge/settings (MANAGE_SETTINGS). */
 export interface AutoChargeSettings {
   enabled: boolean;
-  /** YYYY-MM-DD: only invoices issued on or after this UTC day are charged by the job. */
+  /** YYYY-MM-DD: only invoices issued on or after this day are charged by the job. */
   startDate: string | null;
   /** The largest automatic charge; null = no cap. */
   maxChargeCents: number | null;
@@ -306,7 +306,7 @@ export function isFinalAutoChargeFailure(code: string | null | undefined): boole
 
 /** One card attempt made for an invoice, oldest first in a list. */
 export interface AutoChargeAttempt {
-  /** The UTC day it was made. */
+  /** The day it was made. */
   on: string;
   /** payments.status. */
   status: string;
@@ -395,13 +395,13 @@ export interface AutoChargeHeldItem {
   code: AutoChargeHoldCode;
   /** The label, with the date or the limit where there is one. */
   reason: string;
-  /** NOT_DUE / RETRY_LATER: the UTC day the job will take it. */
+  /** NOT_DUE / RETRY_LATER: the day the job will take it. */
   nextOn: string | null;
 }
 
 /** What a run would do, in totals - the switch's confirmation and the card's standing line. */
 export interface AutoChargePreview {
-  /** The UTC day the plan was made for. */
+  /** The day the plan was made for. */
   asOf: string;
   chargeCount: number;
   chargeCents: number;
@@ -414,7 +414,7 @@ export type AutoChargeRunTrigger = "schedule" | "manual";
 export interface AutoChargeRunSummary {
   id: string;
   trigger: AutoChargeRunTrigger;
-  /** The UTC day it ran for. */
+  /** The day it ran for. */
   runDate: string;
   mode: "test" | "live" | null;
   startedAt: string | Date;
