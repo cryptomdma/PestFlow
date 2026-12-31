@@ -1,5 +1,6 @@
 import { formatCents } from "@shared/money";
 import { NO_CHARGE_LABEL } from "@shared/invoice-status";
+import { describeBusinessLicense } from "@shared/pesticide-record";
 import type { InvoiceDocumentContext } from "./types";
 
 function escapeHtml(value: string): string {
@@ -69,7 +70,8 @@ export function renderInvoiceHtml(context: InvoiceDocumentContext): string {
       ${context.branding.remitToName ? escapeHtml(context.branding.remitToName) + "<br>" : ""}
       ${context.branding.remitToAddress ? escapeHtml(context.branding.remitToAddress) + "<br>" : ""}
       ${context.branding.remitToEmail ? escapeHtml(context.branding.remitToEmail) + "<br>" : ""}
-      ${context.branding.remitToPhone ? escapeHtml(context.branding.remitToPhone) : ""}
+      ${context.branding.remitToPhone ? escapeHtml(context.branding.remitToPhone) + "<br>" : ""}
+      ${escapeHtml(describeBusinessLicense(context.branding.businessLicenseNumber) ?? "")}
     </div>
     <div class="block">
       <h3>Bill To</h3>

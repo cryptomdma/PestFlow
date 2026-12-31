@@ -1,3 +1,4 @@
+import { ticketPeopleOf, type TicketPerson, type TicketPersonInput } from "@shared/pesticide-record";
 import { formatOrgDate, getOrgTimeZone, orgDayKey, orgDayRange, orgDayStart, orgToday, setOrgTimeZone, ORG_TIME_ZONE_SETTING_KEY } from "@shared/org-time";
 import {
   auditLogs,
@@ -1118,6 +1119,8 @@ export interface ReopenServiceRecordInput {
 export interface UpdateServiceRecordInput {
   serviceDate?: Date;
   technicianId?: string | null;
+  /** Pass 62 (C3.9): everybody else on the job. Omitted keeps what the ticket has; a first post then takes the visit's support crew. */
+  otherPeople?: TicketPersonInput[];
   notes?: string | null;
   targetPests?: string[] | null;
   areasServiced?: string | null;
@@ -1219,9 +1222,10 @@ const PRODUCT_APPLICATION_SNAPSHOT_FIELDS = [
   "device",
   "applicationAreas",
   "targetPests",
+  "areaTreatedSqft",
   "notes",
 ] as const;
-type ProductApplicationSnapshot = Record<(typeof PRODUCT_APPLICATION_SNAPSHOT_FIELDS)[number], string | string[] | null>;
+type ProductApplicationSnapshot = Record<(typeof PRODUCT_APPLICATION_SNAPSHOT_FIELDS)[number], string | string[] | number | null>;
 
 function snapshotProductApplication(row: Partial<Omit<InsertProductApplication, "serviceRecordId">>): ProductApplicationSnapshot {
   const snapshot = {} as ProductApplicationSnapshot;
@@ -1249,6 +1253,8 @@ export interface CompleteServiceInput {
   actor?: AuditActor | null;
   appointmentId?: string | null;
   technicianId?: string | null;
+  /** Pass 62 (C3.9): everybody else on the job. Omitted keeps what the ticket has; a first post then takes the visit's support crew. */
+  otherPeople?: TicketPersonInput[];
   serviceDate: Date;
   serviceTypeId?: string | null;
   priceCents?: number | null;
@@ -1301,6 +1307,8 @@ export interface ServiceReportPreviewInput {
   serviceId: string;
   appointmentId?: string | null;
   technicianId?: string | null;
+  /** Pass 62 (C3.9): everybody else on the job. Omitted keeps what the ticket has; a first post then takes the visit's support crew. */
+  otherPeople?: TicketPersonInput[];
   serviceDate: Date;
   serviceTypeId?: string | null;
   notes?: string | null;
@@ -3980,6 +3988,44 @@ export class DatabaseStorage implements IStorage {
       technicianLicenseNumber: (data as InsertServiceRecord).technicianLicenseNumber ?? existingRecord?.technicianLicenseNumber ?? technician?.licenseId ?? null,
       notes: data.notes !== undefined ? data.notes?.trim() || null : existingRecord?.notes ?? null,
     };
+  }
+
+  // Pass 62 (C3.9): the state record's people and business number. Someone already on the ticket keeps the name and
+  // license copied when they were added - except a license that was blank then, which fills in once the profile has
+  // one. The ticket's own technician is never listed twice.
+  private async resolveTicketPeopleTx(
+    reader: DbReader,
+    input: { people: TicketPersonInput[] | undefined; existing: ServiceRecord | undefined; technicianId: string | null; appointmentId: string | null },
+  ): Promise<TicketPerson[] | null> {
+    const kept = ticketPeopleOf(input.existing);
+    let wanted = input.people;
+    if (!wanted && input.existing) wanted = kept;
+    if (!wanted) {
+      const crew = input.appointmentId ? await this.crewMembersTx(reader, input.appointmentId) : [];
+      wanted = crew.filter((member) => member.role === "SUPPORT").map((member) => ({ technicianId: member.technicianId, role: "APPLIED" }));
+    }
+    const people: TicketPerson[] = [];
+    for (const person of wanted) {
+      if (person.technicianId === input.technicianId || people.some((other) => other.technicianId === person.technicianId)) continue;
+      const before = kept.find((other) => other.technicianId === person.technicianId);
+      const profile = before?.licenseNumber ? undefined : await this.technicianProfileTx(reader, person.technicianId);
+      if (!before && !profile) throw new Error("Someone listed on the job is not a technician here. Remove them and add them again.");
+      people.push({
+        technicianId: person.technicianId,
+        name: before?.name ?? profile!.displayName,
+        licenseNumber: before?.licenseNumber ?? profile?.licenseId?.trim() ?? null,
+        role: person.role,
+      });
+    }
+    // jsonb gives the keys back in its own order, so an unchanged list is handed back as stored and compares equal.
+    const unchanged = people.length === kept.length
+      && people.every((person, index) => person.technicianId === kept[index].technicianId && person.role === kept[index].role && person.name === kept[index].name && person.licenseNumber === kept[index].licenseNumber);
+    return !people.length ? null : unchanged ? kept : people;
+  }
+
+  private async businessLicenseNumberTx(reader: DbReader): Promise<string | null> {
+    const [org] = await reader.select({ value: organizations.businessLicenseNumber }).from(organizations).where(eq(organizations.id, this.orgId));
+    return org?.value?.trim() || null;
   }
 
   private async ensureOpportunityForServiceRecordTx(
@@ -10497,6 +10543,8 @@ export class DatabaseStorage implements IStorage {
         technicianName: technicianSnapshot.technicianName,
         technicianLicenseNumber: technicianSnapshot.technicianLicenseNumber,
         notes: technicianSnapshot.notes,
+        businessLicenseNumber: await this.businessLicenseNumberTx(tx),
+        otherPeople: await this.resolveTicketPeopleTx(tx, { people: undefined, existing: undefined, technicianId: technicianSnapshot.technicianId, appointmentId: data.appointmentId ?? null }),
       }).returning();
       const sr = await this.flagTicketIfVisitAlreadyInvoicedTx(tx, insertedRecord);
 
@@ -10624,6 +10672,10 @@ export class DatabaseStorage implements IStorage {
         technicianName = technician?.displayName ?? null;
         technicianLicenseNumber = technician?.licenseId ?? null;
       }
+      // Pass 62 (C3.9): the office may also change who else was on the job; the business number stays the post's, or
+      // fills in when the post had none.
+      const otherPeople = await this.resolveTicketPeopleTx(tx, { people: input.otherPeople, existing: existingRecord, technicianId, appointmentId: existingRecord.appointmentId });
+      const businessLicenseNumber = existingRecord.businessLicenseNumber ?? (await this.businessLicenseNumberTx(tx));
 
       const followUpRequired = input.followUpRequired ?? existingRecord.followUpRequired;
       // Pass 20 (C3.4a): the materials in the org's vocabulary, and areas
@@ -10650,6 +10702,7 @@ export class DatabaseStorage implements IStorage {
         technicianId,
         technicianName,
         technicianLicenseNumber,
+        otherPeople,
         notes: input.notes === undefined ? existingRecord.notes : input.notes?.trim() || null,
         targetPests: nextTargetPests,
         areasServiced: nextAreasServiced,
@@ -10695,7 +10748,7 @@ export class DatabaseStorage implements IStorage {
       }
 
       const [record] = recordChanged
-        ? await tx.update(serviceRecords).set(nextFields).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, id))).returning()
+        ? await tx.update(serviceRecords).set({ ...nextFields, businessLicenseNumber }).where(and(eq(serviceRecords.orgId, this.orgId), eq(serviceRecords.id, id))).returning()
         : [existingRecord];
 
       let applications: Array<Partial<Omit<InsertProductApplication, "serviceRecordId">>> = previousApplications;
@@ -10885,6 +10938,8 @@ export class DatabaseStorage implements IStorage {
         readyForBilling: false,
       };
       const technicianSnapshot = await this.resolveServiceRecordTechnicianSnapshot(tx, recordPayload, existingRecord);
+      recordPayload.businessLicenseNumber = existingRecord?.businessLicenseNumber ?? (await this.businessLicenseNumberTx(tx));
+      recordPayload.otherPeople = await this.resolveTicketPeopleTx(tx, { people: input.otherPeople, existing: existingRecord, technicianId: technicianSnapshot.technicianId, appointmentId: recordPayload.appointmentId ?? null });
 
       const [postedRecord] = existingRecord
         ? await tx
@@ -11657,12 +11712,21 @@ export class DatabaseStorage implements IStorage {
   }
 
   async updateOrganizationBranding(data: Partial<InsertOrganization>): Promise<Organization | undefined> {
-    const [org] = await db
-      .update(organizations)
-      .set({ ...data, updatedAt: new Date() })
-      .where(eq(organizations.id, this.orgId))
-      .returning();
-    return org;
+    return db.transaction(async (tx) => {
+      const [before] = await tx.select().from(organizations).where(eq(organizations.id, this.orgId));
+      const [org] = await tx
+        .update(organizations)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(organizations.id, this.orgId))
+        .returning();
+      // Pass 62 (C3.9): a ticket posted without a business number prints the current one, so its stored report is
+      // retired when that changes; the next request renders it again. A ticket with its own number is left alone.
+      if (before && org && before.businessLicenseNumber !== org.businessLicenseNumber) {
+        const without = tx.select({ id: serviceRecords.id }).from(serviceRecords).where(and(eq(serviceRecords.orgId, this.orgId), isNull(serviceRecords.businessLicenseNumber)));
+        await tx.delete(documents).where(and(eq(documents.orgId, this.orgId), eq(documents.kind, "SERVICE_REPORT"), inArray(documents.serviceRecordId, without)));
+      }
+      return org;
+    });
   }
 
   async getInvoices(): Promise<Invoice[]> {
@@ -21129,6 +21193,7 @@ export class DatabaseStorage implements IStorage {
         remitToAddress: org?.remitToAddress ?? null,
         remitToEmail: org?.remitToEmail ?? null,
         remitToPhone: org?.remitToPhone ?? null,
+        businessLicenseNumber: org?.businessLicenseNumber ?? null,
       },
     };
   }
@@ -21273,6 +21338,8 @@ export class DatabaseStorage implements IStorage {
       device: row.device ?? null,
       applicationAreas: applicationAreasOf(row),
       targetPests: targetPestsOf(row),
+      areaTreatedSqft: row.areaTreatedSqft ?? null,
+      activeIngredientAmount: row.activeIngredientAmount ?? null,
     };
   }
 
@@ -21291,6 +21358,7 @@ export class DatabaseStorage implements IStorage {
     return {
       branding: this.documentBrandingOf(org),
       customerName: this.customerDisplayName(customer),
+      billTo: location ? await this.statementBillToTx(reader, location) : null,
       serviceLocation: location ? describeServiceLocation(location) : null,
       locationName: location?.name.trim() || null,
       serviceTypeName: serviceType?.name ?? null,
@@ -21326,6 +21394,8 @@ export class DatabaseStorage implements IStorage {
       serviceTypeName: parties.serviceTypeName,
       technicianName,
       technicianLicenseNumber,
+      billTo: parties.billTo,
+      otherPeople: ticketPeopleOf(record),
       targetPests: targetPestsOf(record),
       areasServiced: record.areasServiced?.trim() || null,
       materials: rows.map((row) => this.serviceReportMaterialLine(row)),
@@ -21338,7 +21408,7 @@ export class DatabaseStorage implements IStorage {
       // Pass 23 (C3.6): the field surcharge the ticket carries.
       surchargeCents: surchargeOf(record).surchargeCents,
       surchargeLabel: surchargeOf(record).surchargeLabel,
-      branding: parties.branding,
+      branding: { ...parties.branding, businessLicenseNumber: record.businessLicenseNumber ?? parties.branding.businessLicenseNumber },
     };
     return { context, fileName: serviceReportFileName({ serviceDate: record.serviceDate, locationName: parties.locationName }) };
   }
@@ -21442,6 +21512,8 @@ export class DatabaseStorage implements IStorage {
       serviceTypeName: parties.serviceTypeName,
       technicianName: technicianSnapshot.technicianName,
       technicianLicenseNumber: technicianSnapshot.technicianLicenseNumber,
+      billTo: parties.billTo,
+      otherPeople: (await this.resolveTicketPeopleTx(db, { people: input.otherPeople, existing: undefined, technicianId: technicianSnapshot.technicianId, appointmentId: appointment?.id ?? null })) ?? [],
       targetPests: deriveStoredTargetPests(vocabulary.pests, input.targetPests, rows) ?? [],
       areasServiced: deriveAreasServiced(rows) ?? (input.areasServiced?.trim() || null),
       materials: rows.map((row) => this.serviceReportMaterialLine(row)),
@@ -21516,6 +21588,7 @@ export class DatabaseStorage implements IStorage {
       remitToAddress: org?.remitToAddress ?? null,
       remitToEmail: org?.remitToEmail ?? null,
       remitToPhone: org?.remitToPhone ?? null,
+      businessLicenseNumber: org?.businessLicenseNumber ?? null,
     };
   }
 

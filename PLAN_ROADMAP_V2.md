@@ -404,6 +404,7 @@ so every field action is a route and every screen is data from a read — no pag
 | C3.6 (**Pass 23**) — **done** (`feature/phase-3-field-surcharge-line`, 2026-09-27; see "Shipped in Pass 23" at the end of Part D) | **Field surcharge line** — as specified in `CURRENT_FOCUS.md`: SURCHARGE line on the ticket → invoice line; allow/reject toggle moves from plan to template; `CLEANOUT_SURCHARGE` / `PREPAY_FULL` leave the initial-charge vocabulary; test-data defaults migrated; `ADD_FIELD_SURCHARGE` gets its UI. **Transitional credit rule until Phase 7:** a recorded SURCHARGE line always credits the posting technician, marked transitional (dev rule 4), replacing today's permission inference in `createSurchargeEntryIfConfigured()`. As built: the surcharge lives on the ticket (`service_records.surchargeCents` / `surchargeLabel`), audited as `surcharge_recorded`; the gate is `ADD_FIELD_SURCHARGE` plus the template's toggle for an agreement service (a non-agreement service: the permission alone); the migration decided each template's default from its agreements' plans (agree → that flag; none → its default plan's; disagree → off); the four unit-15 credit rows stand as history. | (owner-specified 2026-09-13) | — | — |
 | C3.7 (**Pass 24**) — **done** (`feature/phase-3-service-designation-callbacks`, 2026-09-27; see "Shipped in Pass 24" at the end of Part D) | **Service designation + callback attribution** — `ServiceType.category` (CALLBACK / PRODUCTION / SERVICE) in Settings, instance designation on Service defaulted from the type, a required "answers Service …" link on a CALLBACK chosen at scheduling; production basis and invoice $0 read the designation instead of the slot counter. Canon §10. Its urgency in `CURRENT_FOCUS.md` came from plan-less agreements billing per visit; that drops once Pass 12 lands, so it sequences after it (COD-plan callbacks remain the case it fixes). As built: the new thing is the **work kind** (`serviceTypes.workKind` / `services.workKind`, `shared/service-kind.ts`) - `category` already existed as free text and "designation" is the billing badge's word; the link is `services.answersServiceId` (same location, COMPLETED, not a callback); the override is the price's permission, frozen once the ticket is finalized or the visit invoiced, audited `work_kind_changed`; the slot counter is gone (an extra visit credits the per-visit value); an unpriced callback reads "warranty callback - no charge" on every plan and a priced one bills "callback" on every plan; the type routes' writes are MANAGE_SETTINGS. | (roadmap note in canon) | C2.2 | — |
 | C3.8 (**Pass 59**) — **done** (`feature/phase-3-ticket-review`, 2026-12-27; see "Shipped in Pass 59" at the end of Part D) | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
+| C3.9 (**Pass 62**) — **done** (`feature/phase-3-state-pesticide-record`, 2026-12-31; see "Shipped in Pass 62" at the end of Part D) | **The state pesticide record**: the business's TPCL number, everyone on the job with their license, square feet treated on termite work, on the ticket and the service report; the TPCL number on invoices. Left out, for the owner to ask for: barrier and preconstruction fields, a list of records for a period. | (owner, 2026-12-31) | C3.5 | no |
 
 ### Phase 4 — Scheduling and dispatch (D8's deferred scheduling pass, split)
 
@@ -6975,6 +6976,29 @@ its routes moved to this pass's check) and its four screens (124), Passes 56 (10
 real browser; the owner's database; the smoke scripts of Passes 49 to 54.
 
 
+**Shipped in Pass 62** (`feature/phase-3-state-pesticide-record`, 2026-12-31) — the C3.9 row as built. Decisions in Part E, "Decisions of 2026-12-31 for
+Pass 62". Signatures:
+
+```ts
+// shared/pesticide-record.ts (new): TicketPerson { technicianId, name, licenseNumber, role }, TICKET_PERSON_ROLES, isTermiteWork(),
+//   isBaitApplication(), missingFromPesticideRecord() -> string[], describeTicketPerson / describeAreaTreated / describeBusinessLicense
+// organizations.business_license_number; service_records.business_license_number, .other_people jsonb; product_applications.area_treated_sqft
+// post, PATCH /api/service-records/:id and preview-report take otherPeople: [{ technicianId, role }]; the server copies name and license
+// PATCH /api/organization/branding takes businessLicenseNumber; a change retires the stored reports of tickets without their own number
+// client/src/components/pesticide-record.tsx: TicketPeopleEditor, PesticideRecordGaps
+```
+
+Behavior. A body without `otherPeople` keeps what the ticket has; a first post takes the visit's support crew, so an older client loses nobody.
+The service report gains the TPCL number, "Also on this job", the bill-to party (the invoice's own rule), the square feet and the active
+ingredient applied.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `npm run check` and `npm run build` clean; double boot with
+unchanged counts; 52 API assertions (snapshots that survive a profile change, a blank license filling in, an unchanged save writing
+nothing, six refusals, the PDFs read back), 7 on the pure functions, 25 driving the real client in jsdom (the ticket, the review, the
+office's edit, the setting); Passes 56 (108) and 57 (454) re-run, 0 failed; one report looked at as an image. **Not run**: a real
+browser; the owner's database; the smoke scripts of Passes 49 to 54.
+
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7717,3 +7741,19 @@ rest is the session's choice and the owner's to change.
 | 4 | On the visit's Appointment Details, not on the day's list | The list stays short |
 | 5 | View invoices and payments includes balances, and is renamed from "View invoices and balances" | Nobody who saw them loses them |
 | 6 | A role the office made gets it only by its box | The office chose what those roles hold |
+
+### Decisions of 2026-12-31 for Pass 62 (C3.9, the state pesticide record)
+
+The owner, 2026-12-31, to adding the state pesticide records and the double-booking warning to MVP and building them next: "Yes. Proceed with
+that". Each line below is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | What is missing is said, never enforced | A technician at the door must be able to finish; the license holder judges the record |
+| 2 | Everyone else on the job starts as the visit's support crew, as "applied" | Nobody has to type it on an ordinary day |
+| 3 | Supervised and in training are roles there, not a field on the user | It is true of a job, not of a person |
+| 4 | Termite work is told from the service's name or category or the pests | No box to remember on each service type |
+| 5 | Square feet per product, not per ticket; not asked for on bait | The rule counts per application site and leaves bait out |
+| 6 | The TPCL number is copied at the post; older tickets print the current one | A record says what was true that day |
+| 7 | It prints on invoices too | 4 TAC 7.145 asks for it there |
+| 8 | Barrier, diagram and tank fields are not built | Nobody has said Heritage does that work |

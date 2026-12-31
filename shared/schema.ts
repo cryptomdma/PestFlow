@@ -699,6 +699,11 @@ export const serviceRecords = pgTable("service_records", {
   technicianId: varchar("technician_id").references(() => users.id),
   technicianName: text("technician_name"),
   technicianLicenseNumber: text("technician_license_number"),
+  // Pass 62 (C3.9; shared/pesticide-record.ts): the rest of the state record. The business's own license number as it
+  // was at the post, and everybody else on the job - TicketPerson[]: name and license copied, applied / supervised /
+  // in training. A first post takes the visit's support crew when the body names nobody.
+  businessLicenseNumber: text("business_license_number"),
+  otherPeople: jsonb("other_people"),
   notes: text("notes"),
   // The ticket-level target pests: the ticket's own picks plus - since
   // Pass 21 (C3.4b) - every product application row's pests, in the
@@ -1061,6 +1066,8 @@ export const productApplications = pgTable("product_applications", {
   // rule). service_records.targetPests is the ticket's own picks plus every
   // row's pests, derived by storage whenever a ticket is posted or edited.
   targetPests: text("target_pests").array(),
+  // Pass 62 (C3.9): the area this product was put on, in square feet - asked for on termite work other than bait.
+  areaTreatedSqft: integer("area_treated_sqft"),
   notes: text("notes"),
 });
 
@@ -1720,6 +1727,8 @@ export const organizations = pgTable("organizations", {
   remitToAddress: text("remit_to_address"),
   remitToEmail: text("remit_to_email"),
   remitToPhone: text("remit_to_phone"),
+  // Pass 62 (C3.9): the Texas Pest Control License number of the business. Printed on service reports and invoices.
+  businessLicenseNumber: text("business_license_number"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

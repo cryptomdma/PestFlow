@@ -57,7 +57,8 @@ email's wording editable per organization, C6.3i part 1 - FB-031) is merged (PR 
 emails that leave, C6.3i part 2, with the owner's FB-032 - every Send dialog opens minimized) is merged (PR #127); Pass 56
 (passwords and invites, C5.9), Pass 57 (what each role may do, C5.10), Pass 58 (the organization's time zone, C5.5), Pass 59 (the ticket
 review screen and two fields, C3.8) and Pass 60 (a clean first production start, C5.11) are merged (PRs #129 to #133); Pass 61 (what a
-technician sees a customer owes, C5.12) is `feature/phase-5-technician-balances`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
+technician sees a customer owes, C5.12) is PR #134, merged; Pass 62 (the state
+pesticide record, C3.9) is `feature/phase-3-state-pesticide-record`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
 the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is the owner's
 hands-on test** (`GOING_LIVE.md`, part 1); what it finds comes first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
@@ -75,10 +76,13 @@ review, invoices, payments and customer email are built. What still stands in th
 4. ~~C3.8 with four of the owner's field notes: the ticket review screen (FB-002, FB-047, FB-048), construction type (FB-041), consumable
    (FB-045)~~ (Pass 59)
 5. ~~C5.11 - a clean first production start~~ (Pass 60)
-6. **The owner's hands-on pass** over Passes 44 to 61, which no session has seen on a screen; what it finds comes first. The list is
+6. ~~C3.9 - the state pesticide record: TPCL number, everyone on the job with their license, square feet on termite work~~ (Pass 62; owner,
+   2026-12-31)
+7. **C4.6 - a double-booking warning, with visits at their real length on the board** (FB-020; owner, 2026-12-31). Next.
+8. **The owner's hands-on pass** over Passes 44 to 62, which no session has seen on a screen; what it finds comes first. The list is
    `GOING_LIVE.md`, part 1; part 2 is what a real server needs.
 
-Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.6 to C4.8, C5.9b, Phases 7 to 9, and the other
+Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.7, C4.8, C5.9b, Phases 7 to 9, and the other
 fifteen field notes of 2026-12-26 (roadmap Part C, "Owner's field notes of 2026-12-26"). First after MVP, as this session reads the
 notes: FB-037 (technician time blocks) and FB-006 with FB-033 and FB-034 (an agreement's services). One is a decision rather than a
 build: **FB-051, more than one branch** - MVP assumes one; the owner says if that is wrong, before real records go in.
@@ -2607,10 +2611,18 @@ table, column or env. **Verified** in a cloud container on seeded data: check cl
 in jsdom, Passes 56, 57, 58 and 60 re-checked. **Not run:** a real browser, the owner's database. The owner's test is `DEV_NOTES.md` "What a
 technician sees a customer owes - Pass 61". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-31 for Pass 61".
 
-Next up: **the owner's hands-on test** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
+Pass 62 (`feature/phase-3-state-pesticide-record`, 2026-12-31, C3.9). **The ticket holds the rest of the state pesticide record.** The business's TPCL number (Settings ->
+Organization Branding), everyone on the job with their license, and square feet treated on termite work, on the ticket, the service report
+and - the number - the invoice. An amber line on the ticket and in Ticket Review says what is not recorded yet; nothing is blocked. What the rule names
+and PestFlow still lacks is listed in canon section 12. Four columns on the first restart; no env. **Verified** in a cloud container on seeded
+data: check and build clean, double boot, 52 API assertions, 25 driving the real client in jsdom, Passes 56 and 57 re-checked. **Not run:** a
+real browser, the owner's database. The owner's test is `DEV_NOTES.md` "The state pesticide record - Pass 62". Decisions: `PLAN_ROADMAP_V2.md`
+Part E, "Decisions of 2026-12-31 for Pass 62".
+
+Next up: **C4.6, the double-booking warning** (number 7 under "The way to MVP"), then **the owner's hands-on test** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
 five of the open ones went in with Pass 59 (FB-002 with four of the nineteen). Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
-surfaces, disputes, tap to pay) and the wording of the other email templates. Eighteen passes (44 to 61) have not been seen on a screen
+surfaces, disputes, tap to pay) and the wording of the other email templates. Nineteen passes (44 to 62) have not been seen on a screen
 by a session; the owner's hands-on findings, when there are any, come first.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
@@ -2872,7 +2884,7 @@ session. Written 2026-12-31, after Pass 61 was pushed as `feature/phase-5-techni
 Pass 61 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 62 — what my hands-on test found (number 6 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
+Start Pass 62 — what my hands-on test found (number 8 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
 then OWNER_FEEDBACK.md: the new entries at the top of each section are the test's findings. Fix those, grouped by screen. If there are none,
 MVP is reached: say so, and offer the first after-MVP rows listed under "The way to MVP" instead of starting one.
 

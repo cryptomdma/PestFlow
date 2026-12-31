@@ -1237,6 +1237,21 @@ any other pending ticket; the flag exists so the reviewer knows the customer alr
 that a price difference is a correction on the invoice, not an edit to the ticket. Who flagged it and
 why are recorded on the ticket and in the audit log.
 
+### Canonical rule — the state pesticide record (Pass 62; owner, 2026-12-31)
+
+The ticket is where Texas's record of a pesticide use is kept (4 TAC 7.144, read on 2026-12-31 as published by Cornell's Legal Information
+Institute and in the Department of Agriculture's 2021 draft; the license holder, not this document, says what the rule asks). Copied onto the ticket at the
+post, beside the technician's name and license: the business's license number (`businessLicenseNumber`) and everyone else on the job
+(`otherPeople`: name, license, applied / supervised / in training), the visit's support crew unless the ticket names others. Each
+product row may carry the square feet treated (`areaTreatedSqft`), asked for on termite work other than bait. A copied name or
+license never changes with the profile; one that was blank fills in at the ticket's next write. The ticket and Ticket Review say what is not
+recorded yet (`shared/pesticide-record.ts`); nothing is blocked, and an empty list is not a statement that the record complies.
+
+What the rule names and PestFlow has no field for: a physical termite barrier's measurement and diagram; a commercial preconstruction
+treatment's number of tanks, gallons per tank and start and stop times (the visit's Time In / Time Out are the nearest); the active
+ingredient's percentage by itself (the dilution's label says it). Records are read one ticket at a time - there is no list to hand over for a
+period. Contracts (4 TAC 7.145) need the license number too, and PestFlow prints no contract yet.
+
 ### Canonical rule — lockdown after posting (PLAN_BILLING_V1.1 D9, enforced server-side in Pass 16)
 
 A posted ticket is **locked from the technician**: a re-post over a ticket in office review

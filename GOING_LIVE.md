@@ -5,7 +5,7 @@ real server. Nothing here has been bought, signed up for or chosen.
 
 ## 1. Your test on screen
 
-Passes 44 to 61 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
+Passes 44 to 62 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
 anything that looks wrong goes into `OWNER_FEEDBACK.md` and is fixed first. "The details" are the sections of `DEV_NOTES.md` named after
 each pass.
 
@@ -19,17 +19,22 @@ Before: `git pull`, `npm run dev:full`.
 - [ ] You land on the Tech View, with no Invoices, Payments or Reports in the menu. The visit is there; a visit that is not yours is not.
 - [ ] The visit's Appointment Details and the customer's page say what they owe. Untick "View customer balances" for Technician in Settings ->
       Roles, reload as the technician, and it is gone from both.
+- [ ] On a termite visit, a material asks for square feet (bait does not), and "Also on this job" lists the support technician with their
+      license. The amber line says what the record does not have yet; it never stops you.
 - [ ] Time in, add a material, post the ticket, collect a check, time out. The date and time on the ticket are right.
 
 **As the office again**
 - [ ] Ticket Review: open the ticket. **Nothing scrolls sideways** at the window size you work at. Hover the five icons. Finalize, and let it
       generate the invoice.
+- [ ] The service report shows the TPCL number, everyone on the job with their license, the bill-to address and the square feet. You know
+      rule 7.144; say what it still lacks.
 - [ ] The invoice, its PDF and Payments all carry today's date. Do this once after 6 PM: that is when it used to be wrong.
 - [ ] Confirm the payment and apply it. The invoice reads Paid; the location's balance agrees.
 - [ ] With Resend and Stripe (test mode) connected: email the invoice to yourself with a pay link, open the link on this computer, and pay with
       a Stripe test card. A `localhost` link does not open on a phone.
 
 **As yourself** (`admin@heritage.local`)
+- [ ] Settings -> Organization Branding: enter the TPCL number, address and phone. Settings -> Users: every technician has a license number.
 - [ ] Settings -> Users: add a person, copy their invite link, open it in a private window and set the password. They are signed in.
 - [ ] Settings -> Roles: what Support and Technician may do is what you want. Technicians who sell need Manage agreements. (Until Pass 61 this
       list had no box for it, nor for Edit customers, Schedule work and the invoices.)

@@ -22,6 +22,9 @@ import { describeTicketLifecycle } from "@shared/ticket-status";
 import { applicationAreasOf, deriveTicketTargetPests, formatApplicationAreas, formatTargetPests, matchListEntry, targetPestsOf } from "@shared/material-lists";
 import { ListMultiSelect } from "@/components/list-multi-select";
 import { DEFAULT_SURCHARGE_LABEL, MAX_SURCHARGE_LABEL_LENGTH, resolveFieldSurchargeGate, surchargeOf } from "@shared/field-surcharge";
+import { PesticideRecordGaps, TicketPeopleEditor } from "@/components/pesticide-record";
+import { isBaitApplication, isTermiteWork, ticketPeopleOf, type TicketPersonInput } from "@shared/pesticide-record";
+import type { AppointmentCrew } from "@shared/appointment-crew";
 import { describeBillingProfileTerms } from "@shared/billing-profile-defaults";
 import { describeInvoiceTerms } from "@shared/invoice-detail";
 import type { Agreement, AgreementTemplate, Appointment, BillingProfile, CustomerNote, MaterialProduct, ProductApplication, Service, ServiceRecord, ServiceType, TargetPest, Technician } from "@shared/schema";
@@ -50,6 +53,8 @@ interface MaterialLine {
   targetPests: string[];
   epaRegNumber: string;
   activeIngredientAmount: string;
+  /** Pass 62 (C3.9): square feet, as typed; asked for on termite work other than bait. */
+  areaTreatedSqft: string;
   notes: string;
 }
 
@@ -101,6 +106,7 @@ function emptyMaterial(): MaterialLine {
     targetPests: [],
     epaRegNumber: "",
     activeIngredientAmount: "",
+    areaTreatedSqft: "",
     notes: "",
   };
 }
@@ -135,6 +141,7 @@ function materialFromApplication(application: ProductApplication): MaterialLine 
     targetPests: targetPestsOf(application),
     epaRegNumber: application.epaRegNumber || "",
     activeIngredientAmount: application.activeIngredientAmount || "",
+    areaTreatedSqft: application.areaTreatedSqft != null ? String(application.areaTreatedSqft) : "",
     notes: application.notes || "",
   };
 }
@@ -199,6 +206,12 @@ function getDraftKey(serviceId?: string | null) {
   return serviceId ? `pestflow.service-ticket-draft.${serviceId}` : null;
 }
 
+/** "1,200" as 1200; anything that is not a whole number of at least one is not sent. */
+function parseSquareFeet(value: string): number | null {
+  const feet = Number(value.replace(/,/g, "").trim());
+  return Number.isInteger(feet) && feet > 0 ? feet : null;
+}
+
 export function ServiceCompletionDialog({
   open,
   onOpenChange,
@@ -226,6 +239,8 @@ export function ServiceCompletionDialog({
   const [followUpNotes, setFollowUpNotes] = useState("");
   const [deviceNotes, setDeviceNotes] = useState("");
   const [materials, setMaterials] = useState<MaterialLine[]>([emptyMaterial()]);
+  // Pass 62 (C3.9): everybody else on the job. Null until someone changes it: the ticket's own people, else the visit's support crew.
+  const [editedPeople, setEditedPeople] = useState<TicketPersonInput[] | null>(null);
   const [ticketServiceTypeId, setTicketServiceTypeId] = useState("");
   const [ticketPrice, setTicketPrice] = useState("");
   // Pass 19 (C3.3): the price as last COMMITTED - seeded with the box, then
@@ -296,6 +311,18 @@ export function ServiceCompletionDialog({
   // server through the same code that prices the visit invoice - not from
   // the agreement row above, which cannot say whether its plan covers the visit.
   const visitAppointmentId = appointment?.id ?? service?.appointmentId ?? null;
+
+  const { data: visitCrew } = useQuery<AppointmentCrew>({
+    queryKey: ["/api/appointments", visitAppointmentId, "crew"],
+    enabled: open && !!visitAppointmentId && !existingServiceRecord,
+  });
+  const ticketPeople = (editedPeople
+    ?? (existingServiceRecord
+      ? ticketPeopleOf(existingServiceRecord).map(({ technicianId: id, role }) => ({ technicianId: id, role }))
+      : (visitCrew?.members ?? []).filter((member) => member.role === "SUPPORT").map((member) => ({ technicianId: member.technicianId, role: "APPLIED" as const })))
+  ).filter((person) => person.technicianId !== technicianId);
+  // Left out while the crew is still loading: the server reads the same crew.
+  const peoplePayload = () => (editedPeople || existingServiceRecord || visitCrew || !visitAppointmentId ? { otherPeople: ticketPeople } : {});
 
   const serviceTypeName = useMemo(() => {
     return serviceTypes?.find((serviceType) => serviceType.id === ticketServiceTypeId || serviceType.id === service?.serviceTypeId)?.name ?? "Service";
@@ -374,6 +401,8 @@ export function ServiceCompletionDialog({
   // (shared/material-lists.ts, the same function storage uses). The header's
   // summary line shows it; the ticket-level control edits only the picks.
   const ticketTargetPests = useMemo(() => deriveTicketTargetPests(targetPestOptions, targetPests, materials), [materials, targetPestOptions, targetPests]);
+  const ticketServiceType = serviceTypes?.find((type) => type.id === (ticketServiceTypeId || service?.serviceTypeId));
+  const termiteWork = isTermiteWork({ serviceTypeName: ticketServiceType?.name, serviceTypeCategory: ticketServiceType?.category, targetPests: ticketTargetPests });
   const materialOnlyTargetPests = useMemo(
     () => ticketTargetPests.filter((pest) => !targetPests.some((pick) => matchListEntry([pest], pick) !== null)),
     [targetPests, ticketTargetPests],
@@ -407,6 +436,7 @@ export function ServiceCompletionDialog({
         setFollowUpRequired(!!parsed.followUpRequired);
         setFollowUpNotes(parsed.followUpNotes || "");
         setDeviceNotes(parsed.deviceNotes || "");
+        setEditedPeople(Array.isArray(parsed.otherPeople) ? parsed.otherPeople : null);
         setTicketServiceTypeId(parsed.ticketServiceTypeId || service.serviceTypeId || "");
         const restoredPrice: string = parsed.ticketPrice ?? (service.priceCents != null ? centsToDollarString(service.priceCents) : "");
         setTicketPrice(restoredPrice);
@@ -434,6 +464,7 @@ export function ServiceCompletionDialog({
     setFollowUpRequired(existingServiceRecord?.followUpRequired ?? false);
     setFollowUpNotes(existingServiceRecord?.followUpNotes || "");
     setDeviceNotes("");
+    setEditedPeople(null);
     setTicketServiceTypeId(service.serviceTypeId || "");
     const seededPrice = service.priceCents != null ? centsToDollarString(service.priceCents) : "";
     setTicketPrice(seededPrice);
@@ -475,9 +506,10 @@ export function ServiceCompletionDialog({
       surchargeAmount,
       surchargeLabel,
       materials,
+      otherPeople: editedPeople,
       savedAt: new Date().toISOString(),
     }));
-  }, [conditionsFound, deviceNotes, draftKey, followUpNotes, followUpRequired, materials, notes, open, recommendations, service, serviceDate, surchargeAmount, surchargeLabel, targetPests, technicianId, ticketPrice, ticketServiceTypeId]);
+  }, [conditionsFound, deviceNotes, draftKey, editedPeople, followUpNotes, followUpRequired, materials, notes, open, recommendations, service, serviceDate, surchargeAmount, surchargeLabel, targetPests, technicianId, ticketPrice, ticketServiceTypeId]);
 
   // The materials as the post and the office edit both send them (the
   // PATCH's replace-all list is the post's shape). Since Pass 20 the server
@@ -493,6 +525,7 @@ export function ServiceCompletionDialog({
       amountApplied: material.amountApplied || null,
       unit: material.unit || null,
       activeIngredientAmount: material.activeIngredientAmount || null,
+      areaTreatedSqft: parseSquareFeet(material.areaTreatedSqft),
       applicationMethod: material.applicationMethod || null,
       device: material.device || null,
       applicationAreas: material.applicationAreas.filter((area) => area.trim()),
@@ -588,6 +621,7 @@ export function ServiceCompletionDialog({
         serviceDate: new Date(serviceDate).toISOString(),
         ...serviceOverridePayload(),
         ...surchargePayload(),
+        ...peoplePayload(),
         notes: [notes, deviceNotes ? `Device notes: ${deviceNotes}` : null].filter(Boolean).join("\n\n"),
         targetPests,
         conditionsFound,
@@ -628,6 +662,7 @@ export function ServiceCompletionDialog({
         serviceDate: new Date(serviceDate).toISOString(),
         ...serviceOverridePayload(),
         ...surchargePayload(),
+        ...peoplePayload(),
         notes: [notes, deviceNotes ? `Device notes: ${deviceNotes}` : null].filter(Boolean).join("\n\n"),
         targetPests,
         conditionsFound,
@@ -664,6 +699,7 @@ export function ServiceCompletionDialog({
           serviceDate: new Date(serviceDate).toISOString(),
           serviceTypeId: allowServiceOverride ? ticketServiceTypeId || null : undefined,
           ...surchargePayload(),
+          ...peoplePayload(),
           notes: [notes, deviceNotes ? `Device notes: ${deviceNotes}` : null].filter(Boolean).join("\n\n"),
           targetPests,
           conditionsFound,
@@ -826,6 +862,8 @@ export function ServiceCompletionDialog({
               </div>
             </div>
 
+            <TicketPeopleEditor people={ticketPeople} onChange={setEditedPeople} technicians={technicians ?? []} technicianId={technicianId} recorded={ticketPeopleOf(existingServiceRecord)} />
+
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>Service Type</Label>
@@ -972,7 +1010,7 @@ export function ServiceCompletionDialog({
                         <span>
                           <span className="block font-medium">{material.productName || "Material"}</span>
                           <span className="block text-xs text-muted-foreground">
-                            {[material.amountApplied && `${material.amountApplied} ${material.unit}`.trim(), material.dilutionLabel, formatApplicationAreas(material), formatTargetPests(material) && `for ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`].filter(Boolean).join(" - ") || "Tap to edit"}
+                            {[material.amountApplied && `${material.amountApplied} ${material.unit}`.trim(), material.dilutionLabel, formatApplicationAreas(material), formatTargetPests(material) && `for ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`, material.areaTreatedSqft && `${material.areaTreatedSqft} sq ft`].filter(Boolean).join(" - ") || "Tap to edit"}
                           </span>
                         </span>
                         <span className="text-xs text-primary">Edit</span>
@@ -1090,6 +1128,14 @@ export function ServiceCompletionDialog({
                         <Label>Active Ingredient Applied</Label>
                         <Input value={material.activeIngredientAmount} onChange={(event) => updateMaterial(index, "activeIngredientAmount", event.target.value)} placeholder="Calculated" />
                       </div>
+                      {/* Pass 62 (C3.9): only where the record asks for it, or where a number is already there. */}
+                      {(termiteWork && !isBaitApplication(material)) || material.areaTreatedSqft ? (
+                        <div className="space-y-1.5">
+                          <Label>Square Feet Treated</Label>
+                          <Input inputMode="numeric" value={material.areaTreatedSqft} onChange={(event) => updateMaterial(index, "areaTreatedSqft", event.target.value)} placeholder="1200" data-testid={`input-material-sqft-${index}`} />
+                          {material.areaTreatedSqft.trim() && parseSquareFeet(material.areaTreatedSqft) === null ? <p className="text-xs text-destructive">Use a whole number of square feet.</p> : null}
+                        </div>
+                      ) : null}
                     </div>
                     <div className="space-y-1.5">
                       <Label>Material Notes</Label>
@@ -1110,6 +1156,21 @@ export function ServiceCompletionDialog({
               <p className="text-sm font-medium">Future-ready device section</p>
               <p className="text-xs text-muted-foreground">RBS/TBS IDs, GPS locations, and inspection history are staged for a later device-tracking pass.</p>
             </div>
+
+            {/* The business's own number is the office's to fill in, so it is not named here (Ticket Review names it). */}
+            <PesticideRecordGaps input={{
+              businessLicenseNumber: "the office's",
+              technicianName: selectedTechnician?.displayName ?? existingServiceRecord?.technicianName,
+              technicianLicenseNumber: existingServiceRecord && existingServiceRecord.technicianId === technicianId ? existingServiceRecord.technicianLicenseNumber ?? selectedTechnician?.licenseId : selectedTechnician?.licenseId,
+              otherPeople: ticketPeople.map((person) => {
+                const kept = ticketPeopleOf(existingServiceRecord).find((other) => other.technicianId === person.technicianId);
+                const profile = technicians?.find((technician) => technician.id === person.technicianId);
+                return { ...person, name: kept?.name ?? profile?.displayName ?? "Someone on the job", licenseNumber: kept?.licenseNumber ?? profile?.licenseId ?? null };
+              }),
+              targetPests: ticketTargetPests,
+              termiteWork,
+              materials: materials.map((material) => ({ ...material, areaTreatedSqft: parseSquareFeet(material.areaTreatedSqft) })),
+            }} />
 
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               {isOfficeEdit ? (
