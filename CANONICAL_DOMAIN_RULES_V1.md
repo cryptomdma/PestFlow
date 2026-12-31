@@ -2359,9 +2359,12 @@ back to the built-in defaults only while the registry is empty. Rules:
 * Where this document says "manager+" / "support+" / "admin", read: the built-in profile named holds
   the permission by default, and the office may give it to any profile.
 * Since Pass 57 (C5.10) the office's work is four permissions: Edit customers, Schedule work, Manage agreements, and
-  View invoices and balances. The built-in support, manager and admin profiles hold them; the technician's does not.
+  View invoices and payments. The built-in support, manager and admin profiles hold them; the technician's does not.
   Without Schedule work a user works only the visits they lead or support. Reading a customer, a visit and its history
   is open to every role; reading money is not, except the visit's own price and what is due on it today.
+* Since Pass 61 (owner, 2026-12-31) what a customer owes is its own permission, View customer balances: the open balance, its
+  age and money on account, never the invoices, payments or statements behind it. Every built-in profile holds it, the
+  technician's included, and the office may untick it. View invoices and payments includes it.
 * The registry is per process, not per org (exact with one organization); keying it by org is Phase 9.
 
 ---

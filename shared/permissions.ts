@@ -174,6 +174,10 @@ export const PERMISSIONS = {
   // the visit (GET /api/appointments/:id/billing-summary), and the card's
   // last four with VIEW_CARD_ON_FILE.
   VIEW_BILLING: "view_billing",
+  // Pass 61 (owner, 2026-12-31): READ what a customer owes - the open balance, how old it is and money on account - and
+  // no invoice, payment, statement or report. Every built-in profile holds it, the technician included; the office
+  // unticks it in Settings -> Roles. VIEW_BILLING includes it (PERMISSION_INCLUDED_IN).
+  VIEW_BALANCES: "view_balances",
   MANAGE_SETTINGS: "manage_settings",
 } as const;
 
@@ -225,7 +229,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   edit_customers: "Edit customers",
   schedule_work: "Schedule work",
   manage_agreements: "Manage agreements",
-  view_billing: "View invoices and balances",
+  view_billing: "View invoices and payments",
+  view_balances: "View customer balances",
   manage_settings: "Manage Settings",
 };
 
@@ -265,12 +270,22 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   edit_customers: "Add and change customers, locations, contacts, billing profiles, notes and preferred technicians, and log communications.",
   schedule_work: "Use the dispatch board: place, move, crew and cancel visits, add and change services, and work opportunities. A technician works their own visit without it.",
   manage_agreements: "Create, change and cancel agreements.",
-  view_billing: "See invoices, payments, credits, statements, balances and aging. A technician sees their visit's price and what is due today without it.",
+  view_billing: "Open invoices, payments, credits, statements and reports, balances included. A visit's own price and what is due today show without it.",
+  view_balances: "See what a customer owes, how old it is and money on account - on the customer and on the visit in the Tech View. Opens no invoice, payment or report.",
   manage_settings: "Every Settings card - reference lists, templates, zones, rules, role profiles, users and technicians, the payment provider.",
 };
 
-/** The checklist's grouping on the Roles card. Every permission appears in exactly one group. */
-export const PERMISSION_GROUPS: ReadonlyArray<{ label: string; permissions: readonly Permission[] }> = [
+// A permission another one already gives: a profile holding the second passes a check for the first without its own row.
+export const PERMISSION_INCLUDED_IN: Partial<Record<Permission, Permission>> = {
+  view_balances: PERMISSIONS.VIEW_BILLING,
+};
+
+/** The checklist's grouping on the Roles card. Every permission appears in exactly one group - the check below the list does not compile otherwise. */
+export const PERMISSION_GROUPS = [
+  {
+    label: "Customers",
+    permissions: [PERMISSIONS.EDIT_CUSTOMERS, PERMISSIONS.VIEW_BALANCES, PERMISSIONS.VIEW_BILLING],
+  },
   {
     label: "Tickets",
     permissions: [
@@ -314,7 +329,14 @@ export const PERMISSION_GROUPS: ReadonlyArray<{ label: string; permissions: read
   },
   {
     label: "Sales and scheduling",
-    permissions: [PERMISSIONS.ASSIGN_SALE_CREDIT, PERMISSIONS.ASSIGN_OPPORTUNITY, PERMISSIONS.OVERRIDE_TECHNICIAN_EXCLUSION, PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK],
+    permissions: [
+      PERMISSIONS.MANAGE_AGREEMENTS,
+      PERMISSIONS.ASSIGN_SALE_CREDIT,
+      PERMISSIONS.SCHEDULE_WORK,
+      PERMISSIONS.OVERRIDE_TECHNICIAN_EXCLUSION,
+      PERMISSIONS.ASSIGN_OPPORTUNITY,
+      PERMISSIONS.VIEW_OTHER_TECHNICIAN_WORK,
+    ],
   },
   {
     label: "Reports",
@@ -324,7 +346,13 @@ export const PERMISSION_GROUPS: ReadonlyArray<{ label: string; permissions: read
     label: "History and settings",
     permissions: [PERMISSIONS.REVERT_HISTORY, PERMISSIONS.MANAGE_SETTINGS],
   },
-];
+] as const satisfies ReadonlyArray<{ label: string; permissions: readonly Permission[] }>;
+
+// Pass 57 added four permissions and left them out of the list above, so the Roles card had no box for them until Pass
+// 61. A permission in no group is now a type error here that names it.
+type UngroupedPermission = Exclude<Permission, (typeof PERMISSION_GROUPS)[number]["permissions"][number]>;
+const everyPermissionHasABox: [UngroupedPermission] extends [never] ? true : UngroupedPermission = true;
+void everyPermissionHasABox;
 
 /** "Manage Settings" / "Revert history"; the value itself for one not on the list (a row from before a permission was renamed). */
 export function describePermission(permission: string): string {
@@ -352,6 +380,7 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.ADD_FIELD_SURCHARGE,
     PERMISSIONS.TAKE_PAYMENT_FIELD,
     PERMISSIONS.VIEW_CARD_ON_FILE,
+    PERMISSIONS.VIEW_BALANCES,
   ]),
   support: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -375,6 +404,7 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.SCHEDULE_WORK,
     PERMISSIONS.MANAGE_AGREEMENTS,
     PERMISSIONS.VIEW_BILLING,
+    PERMISSIONS.VIEW_BALANCES,
   ]),
   manager: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -413,6 +443,7 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.SCHEDULE_WORK,
     PERMISSIONS.MANAGE_AGREEMENTS,
     PERMISSIONS.VIEW_BILLING,
+    PERMISSIONS.VIEW_BALANCES,
   ]),
   admin: new Set<Permission>(Object.values(PERMISSIONS)),
 };
@@ -513,14 +544,20 @@ export function getPermissionMatrix(): PermissionMatrixEntry[] {
     .sort((left, right) => left.permissions.length - right.permissions.length || left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
 }
 
+function holds(set: ReadonlySet<Permission>, permission: Permission): boolean {
+  const wider = PERMISSION_INCLUDED_IN[permission];
+  return set.has(permission) || (!!wider && set.has(wider));
+}
+
 export function can(role: string, permission: Permission): boolean {
-  return activeRegistry().get(role)?.set.has(permission) ?? false;
+  const entry = activeRegistry().get(role);
+  return !!entry && holds(entry.set, permission);
 }
 
 /** The NAMES of the profiles holding a permission, least to most privileged - for a refusal that says who may ("Manager or Admin"). */
 export function rolesWithPermission(permission: Permission): string[] {
   return getPermissionMatrix()
-    .filter((entry) => entry.permissions.includes(permission))
+    .filter((entry) => holds(new Set(entry.permissions), permission))
     .map((entry) => entry.name);
 }
 

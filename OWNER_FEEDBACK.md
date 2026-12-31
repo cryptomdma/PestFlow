@@ -149,6 +149,10 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 
 ## Users
 
+- [x] **FB-052 — A technician sees what a customer owes, by a toggle** (owner, 2026-12-31)
+  - "I may push back here on the tech not seeing customer balances. This should probably be a toggle in settings."
+  > **Review (2026-12-31):** DONE — Pass 61, `feature/phase-5-technician-balances`. Settings → Roles has "View customer balances", ticked for Technician. It shows the balance on the customer and on the visit's Appointment Details, and opens no invoice, payment or report. Reverses decision 4 of Pass 57 as far as balances go. Found on the way: that list had no box for the four permissions of Pass 57; it has now. Not seen in a real browser.
+
 - [ ] **FB022 - Create/Edit Users**
   - User profiles should be editable (role gated)
   - Create new user (role gated)
