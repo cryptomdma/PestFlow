@@ -420,7 +420,7 @@ so every field action is a route and every screen is data from a read — no pag
 | C4.4b (**Pass 30b**) — **done** (`feature/phase-4-crew-schedule-review`, 2026-10-03; see "Shipped in Pass 30b" at the end of Part D) | **Technician preferences + crew, owner's additions** (`OWNER_FEEDBACK.md` FB-018, FB-019, given after Pass 30 merged). (1) A support technician's copy of the visit on their own row of the board (a second card on the same visit - never a second appointment), and adding a support technician who is already booked during the visit is a prompt: 409 `CREW_SCHEDULE_CONFLICT` listing the clashing visits, resent with `confirmConflicts`. (2) Placing or re-assigning a visit to anyone but the customer's preferred technician is a prompt naming the preference: 409 `PREFERENCE_NOT_HONORED`, resent with `acknowledgePreference` (any role), logged `placement_preference_bypassed`; a manager's exclusion override covers it. | Support schedule copy; double booking; preferred-technician reminder | C4.4 | — |
 | C4.5 (**Pass 31**) — **done** (`feature/phase-4-dispatch-board-settings`, 2026-10-03; see "Shipped in Pass 31" at the end of Part D) | **Dispatch board settings.** Settings → Dispatch Board: **view interval** (the rename; keep 1 h / 2 h, add 30 min), **snap interval** 15 / 30 / 60 (`dispatch_snap_minutes`; drag placement and the sheet's time inputs round to it), default visible hours (the session override stays). As built: `shared/dispatch-board.ts` with one `app_settings` row per value (`dispatch_view_interval_minutes` 30 \| 60 \| 120, `dispatch_snap_minutes` 15 \| 30 \| 60, `dispatch_default_start_hour` / `_end_hour` whole hours 6..21; defaults 120 / 60 / 8 / 18 - today's board), no seed row, read together by `GET /api/settings/dispatch-board` and written by a partial `PATCH` (MANAGE_SETTINGS; 400 `DISPATCH_BOARD_SETTINGS_INVALID` when start >= end or the snap is coarser than the view interval); the board's slots are minutes of day end to end (the 30-minute view), `isSameStart` compares to the minute (a move inside the hour no longer escapes lockTime), the snap rounds the sheet's Start / End on save and every placement start (**there is no drag** - placement is a slot click, a move click-then-confirm; the server never rounds), the Window popover's "View Interval" (was "Slot Interval") and hours are a session override of the settings with the end-hour clamp fixed and a reset, and "in view" is per day (the multi-day spill fixed; a visit past the end hour no longer rides the last slot). | Schedule interval; View Interval | — | — |
 | C4.5b (**Pass 31b**) — **done** (Pass 31's branch and PR, 2026-10-04; see the addendum under "Shipped in Pass 31" at the end of Part D) | **Dispatch board layout** (`OWNER_FEEDBACK.md` FB-021, given while PR #103 was open). (1) A full day fits without horizontal scrolling at every view interval: the page is full-width and the 1-day view's slot columns share it (`minmax(0, 1fr)` over a fixed 160 px technician column; compact padding in the 30-minute view); a 3-day or week view keeps a 96 px floor per column and scrolls. (2) Nothing variable above the navigation row: the in-view figures (Jobs In View, Scheduled Revenue, Board Window, the per-technician cards) moved below the pending queue under "In view", and the selection box moved directly below the board. Client only - no route, no data. | FB-021 | C4.5 | — |
-| C4.6 | **Visit duration on the board** (`OWNER_FEEDBACK.md` FB-020, 2026-10-03). A card spans its planned window - the stored end, else the representative service's duration, else 60 minutes (`plannedWindow`, Pass 30b) - across the slots it covers, instead of sitting in its start slot printing "N min"; a duration change on the sheet re-checks the lead's other visits and prompts on a clash the way Pass 30b's crew add does (today the lead's own placement is never checked - noted in Pass 30b). Board rendering on Pass 31's minute slots; no new data. **Unscheduled**: the owner sequences it against Phase 5. | FB-020 | C4.5 | — |
+| C4.6 (**Pass 63**) — **done** (`feature/phase-4-visit-length-and-clash`, 2026-12-31; see "Shipped in Pass 63" at the end of Part D) | **Visit duration on the board** (`OWNER_FEEDBACK.md` FB-020, 2026-10-03). A card spans its planned window - the stored end, else the representative service's duration, else 60 minutes (`plannedWindow`, Pass 30b) - across the slots it covers, instead of sitting in its start slot printing "N min"; a duration change on the sheet re-checks the lead's other visits and prompts on a clash the way Pass 30b's crew add does (today the lead's own placement is never checked - noted in Pass 30b). Board rendering on Pass 31's minute slots; no new data. **Unscheduled**: the owner sequences it against Phase 5. | FB-020 | C4.5 | — |
 | C4.7 | **Dispatch sheet and queue, the owner's items** (`OWNER_FEEDBACK.md` FB-013 / FB-014 / FB-015, ACCEPTED 2026-10-07 in Pass 36, which touched both surfaces for C5.4's links and built none of the three by the owner's word). (1) **FB-013** - the pending queue row tags a service whose last placement was cancelled or rescheduled from the field: the data exists (`services.lastAppointmentId` → the appointment's `rescheduleRequested` / `cancelRequestedByLabel`; `resolveServiceScheduleState` already answers "Rescheduling" on the Services tab), and the queue still prints the raw `status` badge - humanize it through `SERVICE_SCHEDULE_STATE_LABELS` and add the origin pill. (2) **FB-014** - the sheet's technician select, Scheduled Start / End and the Lock switches (`AppointmentSheet`) lock behind Reschedule (the disposition path, C4.2); FB-019's reminder moves with the technician change. (3) **FB-015** - the always-open add block (`sheet-add-service`) collapses behind an "Add Service" button. Unscheduled - the owner sequences it against Phase 5. | FB-013, FB-014, FB-015 | C4.2, C4.3a | — |
 | C4.8 | **Assigning an opportunity to a group** (owner, 2026-12-20, review of Pass 51's B7: failed payments "should naturally be assigned to an AR manager or at least to the AR department"). Today an assignment rule and the assignee name ONE user (`opportunity_assignment_rules.assignedUserId`, `opportunities.assignedUserId`), so "the AR department" can only be the one person a rule names. This row adds a group as an assignee: what a group is (a role profile, or a named list of users kept in Settings), what "My opportunities" shows a member, whether one member taking a row removes it from the others, who is told, and how a rule names a group. Until it is built the rule "Billing -> the AR person" in Settings -> Opportunities does the routing (DEV_NOTES.md, "Routing failed payments"). Unscheduled. | Pass 51 B7 | C4.1b | What a group is; whether a row is claimed |
 
@@ -6999,6 +6999,30 @@ office's edit, the setting); Passes 56 (108) and 57 (454) re-run, 0 failed; one 
 browser; the owner's database; the smoke scripts of Passes 49 to 54.
 
 
+**Shipped in Pass 63** (`feature/phase-4-visit-length-and-clash`, 2026-12-31) — the C4.6 row as built (FB-020). Decisions in Part E, "Decisions of
+2026-12-31 for Pass 63". Signatures:
+
+```ts
+// shared/appointment-crew.ts: VISIT_SCHEDULE_CONFLICT, describeVisitConflicts(); CrewScheduleConflict += technicianName?
+// shared/dispatch-board.ts: slotSpanFor(startMinutes, lengthMinutes, slotStarts, interval) -> { from, to } | null; packBoardLanes(cards) -> { lanes, count }
+// server/storage.ts: VisitConflictError; visitConflictsTx(tx, appointment, known) - every crew member against findTechnicianConflictsTx (Pass 30b)
+// POST / PATCH /api/appointments and PATCH /api/appointments/:id/services/:serviceId take confirmConflicts; 409 { code, message, conflicts }
+// shared/audit.ts: schedule_conflict_confirmed { via: CREATE | UPDATE | SERVICE_DURATION, conflicts }
+// client/src/pages/schedule.tsx: cardsByTechnician (was the two per-slot maps); ScheduleConflictPrompt, which the crew add uses too
+```
+
+Behavior. The check runs inside the write's transaction, so an unconfirmed clash leaves nothing behind. The board draws the same window the server
+checks. A technician's row is one grid: the slots lie under the cards, each card spans its columns, and cards that share a column take a
+line each. Two cards whose times really overlap read "Double-booked"; two that only share a column do not.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `npm run check` and `npm run build` clean; double boot with
+unchanged counts; 38 API assertions (place, move, reassign, a longer end, a longer service, the support crew, each refused with nothing
+written and then confirmed; shorter, back to back, another day, a cancelled visit and an unchanged save ask nothing), 17 on the pure functions, 21
+driving the real board in jsdom; Passes 56 (108), 57 (454 and 124), 58 (55 and 12), 60 (48) and 62 (52 and 25) re-run, 0 failed. **Not run**: a real
+browser - jsdom has no layout, so the columns and lines are checked and the look is not; the owner's database; the smoke scripts of
+Passes 49 to 54, whose fixtures place visits on top of each other and now need `confirmConflicts: true`.
+
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7757,3 +7781,17 @@ that". Each line below is the session's choice and the owner's to change.
 | 6 | The TPCL number is copied at the post; older tickets print the current one | A record says what was true that day |
 | 7 | It prints on invoices too | 4 TAC 7.145 asks for it there |
 | 8 | Barrier, diagram and tank fields are not built | Nobody has said Heritage does that work |
+
+### Decisions of 2026-12-31 for Pass 63 (C4.6, visit length and double booking)
+
+The owner asked for both in FB-020 (2026-10-03) and put them in MVP on 2026-12-31. The rest is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | A clash asks and can be confirmed; it never forbids | Pass 30b's rule for the crew; dispatch sometimes means it |
+| 2 | Anyone who may schedule may confirm, and history keeps it | Same |
+| 3 | The support crew is checked too when a visit is placed or moved | Their time goes with it |
+| 4 | Making a visit shorter, or saving it unchanged, never asks | Nothing new to decide |
+| 5 | A card fills whole columns rather than exact minutes | A 30-minute visit stays readable in the 2-hour view |
+| 6 | Adding a service to a visit still tells instead of asking | Pass 29's rule for the office |
+| 7 | No drive time between visits | That is distance scheduling, after MVP |

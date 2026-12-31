@@ -217,6 +217,8 @@ import {
   CREW_MEMBER_NOT_FOUND,
   CREW_NOT_EDITABLE,
   CREW_SCHEDULE_CONFLICT,
+  VISIT_SCHEDULE_CONFLICT,
+  describeVisitConflicts,
   describeCrewConflicts,
   plannedWindow,
   windowsOverlap,
@@ -1423,6 +1425,8 @@ export interface UpdateAppointmentServiceInput {
   expectedDurationMinutes?: number | null;
   actorRole?: UserRole | null;
   actor?: AuditActor | null;
+  /** Pass 63: the user confirmed that the longer visit overlaps another. */
+  confirmConflicts?: boolean;
 }
 
 export interface CancelServiceInput {
@@ -1676,11 +1680,23 @@ export class AppointmentCrewError extends Error {
   }
 }
 
+/** Pass 63 (C4.6): a placement, a move or a longer visit that books someone on it twice, not yet confirmed. */
+export class VisitConflictError extends Error {
+  readonly status = 409;
+  readonly code = VISIT_SCHEDULE_CONFLICT;
+  constructor(readonly conflicts: CrewScheduleConflict[]) {
+    super(describeVisitConflicts(conflicts));
+    this.name = "VisitConflictError";
+  }
+}
+
 /** Pass 30: what a placement carries for the exclusion check - the manager's override and who asks. */
 export interface PlacementOptions {
   overrideExclusion?: ExclusionOverrideRequest | null;
   /** Pass 30b: the user confirmed placing someone other than the customer's preferred technician. */
   acknowledgePreference?: boolean;
+  /** Pass 63: the user confirmed booking someone on the visit twice (VISIT_SCHEDULE_CONFLICT). */
+  confirmConflicts?: boolean;
   actorRole?: UserRole | null;
   actor?: AuditActor | null;
 }
@@ -8695,6 +8711,7 @@ export class DatabaseStorage implements IStorage {
 
       // Pass 30: the crew's LEAD mirrors the visit's technician.
       await this.syncCrewLeadTx(tx, appt.id, appt.assignedTechnicianId);
+      const conflicts = this.assertVisitConflictsConfirmed(await this.visitConflictsTx(tx, appt), options.confirmConflicts);
       await this.syncServicesForAppointmentTx(tx, appt);
 
       if (appt.serviceId) {
@@ -8721,6 +8738,7 @@ export class DatabaseStorage implements IStorage {
       }
 
       await this.recordPlacementChecksTx(tx, { appointment: appt, checks, via: "CREATE", previousTechnicianId: null, actor: options.actor });
+      await this.recordConflictsConfirmedTx(tx, appt.id, conflicts, "CREATE", options.actor);
 
       // Pass 32 (C5.1a): the visit's `created` row with its services as the
       // placement left them (SCHEDULED, the technician). The services' own
@@ -8835,6 +8853,16 @@ export class DatabaseStorage implements IStorage {
       if (technicianChanged) {
         await this.syncCrewLeadTx(tx, updatedAppointment.id, updatedAppointment.assignedTechnicianId);
       }
+      // Pass 63 (C4.6): a new time or technician is checked against everything booked then; a new end only against what the
+      // old one did not already overlap, so shortening a double-booked visit asks nothing.
+      const timeOf = (value: Date | null) => value?.getTime() ?? null;
+      const placed = technicianChanged || timeOf(updatedAppointment.scheduledDate) !== timeOf(existingAppointment.scheduledDate);
+      const conflicts = updatedAppointment.status !== "COMPLETED" && (placed || timeOf(updatedAppointment.scheduledEndDate) !== timeOf(existingAppointment.scheduledEndDate))
+        ? this.assertVisitConflictsConfirmed(
+            await this.visitConflictsTx(tx, updatedAppointment, placed ? [] : await this.visitConflictsTx(tx, existingAppointment)),
+            options.confirmConflicts,
+          )
+        : [];
       await this.syncServicesForAppointmentTx(tx, updatedAppointment);
 
       const [linkedAgreement] = await tx.select().from(agreements).where(and(eq(agreements.orgId, this.orgId), eq(agreements.initialAppointmentId, updatedAppointment.id)));
@@ -8843,6 +8871,7 @@ export class DatabaseStorage implements IStorage {
       }
 
       const linkedAfter = await this.getLinkedServicesForAppointmentTx(tx, updatedAppointment.id, updatedAppointment.serviceId);
+      await this.recordConflictsConfirmedTx(tx, updatedAppointment.id, conflicts, "UPDATE", options.actor ?? actor);
       if (notesChanged) {
         await this.recordCompositionChangeTx(tx, {
           actor,
@@ -9110,6 +9139,38 @@ export class DatabaseStorage implements IStorage {
         customerName: candidate.companyName?.trim() || `${candidate.firstName ?? ""} ${candidate.lastName ?? ""}`.trim(),
       }))
       .sort((a, b) => new Date(a.scheduledDate).getTime() - new Date(b.scheduledDate).getTime());
+  }
+
+  // Pass 63 (C4.6): everyone on the visit - its technician and its support crew - against their other visits. `known` are
+  // clashes that were there before the change and are not raised again.
+  private async visitConflictsTx(tx: DbTransaction, appointment: Appointment, known: CrewScheduleConflict[] = []): Promise<CrewScheduleConflict[]> {
+    const conflicts: CrewScheduleConflict[] = [];
+    for (const member of await this.crewMembersTx(tx, appointment.id)) {
+      for (const conflict of await this.findTechnicianConflictsTx(tx, appointment, member.technicianId)) {
+        if (known.some((other) => other.appointmentId === conflict.appointmentId && other.technicianName === member.technicianName)) continue;
+        conflicts.push({ ...conflict, technicianName: member.technicianName });
+      }
+    }
+    return conflicts;
+  }
+
+  // Thrown inside the write's own transaction, so an unconfirmed clash leaves nothing behind.
+  private assertVisitConflictsConfirmed(conflicts: CrewScheduleConflict[], confirmed: boolean | undefined): CrewScheduleConflict[] {
+    if (conflicts.length && !confirmed) {
+      throw new VisitConflictError(conflicts);
+    }
+    return conflicts;
+  }
+
+  private async recordConflictsConfirmedTx(
+    tx: DbTransaction,
+    appointmentId: string,
+    conflicts: CrewScheduleConflict[],
+    via: "CREATE" | "UPDATE" | "SERVICE_DURATION",
+    actor: AuditActor | null | undefined,
+  ): Promise<void> {
+    if (!conflicts.length) return;
+    await this.recordAuditLogTx(tx, { entityType: "appointment", entityId: appointmentId, action: "schedule_conflict_confirmed", actor, after: { via, conflicts } });
   }
 
   // Pass 30b: the board's support cards - every SUPPORT row on a live visit
@@ -10204,6 +10265,9 @@ export class DatabaseStorage implements IStorage {
       if (!Object.keys(changes).length) {
         return { appointment, service, services: linked, scheduledEndDateExtendedMinutes: 0, opportunitiesConverted: 0, flagged: false, nextStop: null };
       }
+      // Pass 63 (C4.6; FB-020): a longer service that makes the visit run into another asks first. Read before the write:
+      // a visit without an end reads its length from the service.
+      const known = extendedMinutes > 0 ? await this.visitConflictsTx(tx, appointment) : [];
 
       const [updatedService] = await tx
         .update(services)
@@ -10227,6 +10291,10 @@ export class DatabaseStorage implements IStorage {
         servicesAfter,
         composition: { action: "UPDATE", serviceId: service.id, changes, scheduledEndDateExtendedMinutes: extendedMinutes },
       });
+      if (extendedMinutes > 0) {
+        const conflicts = this.assertVisitConflictsConfirmed(await this.visitConflictsTx(tx, updatedAppointment, known), input.confirmConflicts);
+        await this.recordConflictsConfirmedTx(tx, appointment.id, conflicts, "SERVICE_DURATION", input.actor);
+      }
       return { appointment: updatedAppointment, service: updatedService, services: servicesAfter, scheduledEndDateExtendedMinutes: extendedMinutes, opportunitiesConverted: 0, flagged: false, nextStop: null };
     });
   }

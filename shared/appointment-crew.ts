@@ -78,6 +78,8 @@ export function windowsOverlap(a: { start: Date; end: Date }, b: { start: Date; 
 
 export interface CrewScheduleConflict {
   appointmentId: string;
+  /** Pass 63 (C4.6): who is booked twice - a placement or a move is checked for everyone on the visit. */
+  technicianName?: string;
   /** The technician's role on the other visit. */
   role: AppointmentCrewRole;
   scheduledDate: string | Date;
@@ -96,6 +98,18 @@ export function describeCrewConflict(conflict: CrewScheduleConflict): string {
 
 export function describeCrewConflicts(technicianName: string, conflicts: CrewScheduleConflict[]): string {
   return `${technicianName} is already booked during this visit: ${conflicts.map(describeCrewConflict).join("; ")}. Confirm to add them anyway.`;
+}
+
+/**
+ * Pass 63 (C4.6, FB-020; owner, 2026-12-31): 409 - placing, moving, reassigning or lengthening a visit would book someone
+ * on it (its technician or a support technician) twice. The body lists `conflicts`; the request is resent with
+ * `confirmConflicts: true` once the user confirms, and the visit's history records what was confirmed.
+ */
+export const VISIT_SCHEDULE_CONFLICT = "VISIT_SCHEDULE_CONFLICT";
+
+export function describeVisitConflicts(conflicts: CrewScheduleConflict[]): string {
+  const names = Array.from(new Set(conflicts.map((conflict) => conflict.technicianName ?? "This technician")));
+  return `${names.join(" and ")} ${names.length === 1 ? "is" : "are"} already booked then: ${conflicts.map((conflict) => (names.length > 1 ? `${conflict.technicianName}, ` : "") + describeCrewConflict(conflict)).join("; ")}.`;
 }
 
 /** Pass 30b: the board's support cards - GET /api/appointment-crews/support?from=&to=. */

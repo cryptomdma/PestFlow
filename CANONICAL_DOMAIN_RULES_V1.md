@@ -2779,6 +2779,12 @@ support technician sees the stop on their own day, read-only; the ticket, its te
 therefore the production ledger stay the lead's - one entry, one technician - until Phase 7's split
 allocation reads the crew.
 
+Since Pass 63 (owner, 2026-12-31; C4.6) **nobody is booked twice without the office saying so**: placing, moving, reassigning or lengthening a
+visit is refused 409 `VISIT_SCHEDULE_CONFLICT` when its planned window overlaps another live visit of its technician or of a support
+technician on it, until the request carries `confirmConflicts`; the visit's history then records `schedule_conflict_confirmed`. The window is the
+stored end, else the service's minutes, else 60; back to back is not an overlap. A new end asks only about visits the old one did not
+already overlap. The field cannot confirm. The office's add of a service to a visit still goes through and says so (Pass 29).
+
 Since Pass 30b (owner) the support technician's time is **booked on the dispatch board**: the visit
 shows on their row too, as a second card on the same visit (never a second appointment - one visit, one
 invoice). Adding a support technician who already has an overlapping visit, as lead or support, asks for
