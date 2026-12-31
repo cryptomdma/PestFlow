@@ -1063,12 +1063,12 @@ export async function registerRoutes(
   // Pass 14 (PLAN_ROADMAP_V2.md C2.4, B20): the customer's aging - per
   // location plus the rollup, Current (0-30) / 31-60 / 61-90 / Over 90
   // days since invoiced, derived from the ledger's stored rollups at read
-  // time (shared/aging.ts), nothing stored. VIEW_BILLING since Pass 57 (C5.10), like
-  // every money read in this file. 404 outside the org.
-  app.get("/api/customers/:id/aging", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
+  // time (shared/aging.ts), nothing stored. VIEW_BALANCES since Pass 61; the
+  // invoices behind the figures come only with VIEW_BILLING. 404 outside the org.
+  app.get("/api/customers/:id/aging", requirePermission(PERMISSIONS.VIEW_BALANCES), async (req, res) => {
     const data = await req.storage.getCustomerAging(req.params.id);
     if (!data) return res.status(404).json({ message: "Customer not found" });
-    res.json(data);
+    res.json(can(req.user!.role, PERMISSIONS.VIEW_BILLING) ? data : { ...data, locations: data.locations.map((location) => ({ ...location, invoices: [] })) });
   });
 
   app.post("/api/customers", requirePermission(PERMISSIONS.EDIT_CUSTOMERS), async (req, res) => {
@@ -1984,9 +1984,10 @@ export async function registerRoutes(
     res.json(data);
   });
 
-  app.get("/api/location-balances/:customerId", requirePermission(PERMISSIONS.VIEW_BILLING), async (req, res) => {
+  app.get("/api/location-balances/:customerId", requirePermission(PERMISSIONS.VIEW_BALANCES), async (req, res) => {
     const data = await req.storage.getLocationBalancesByCustomer(req.params.customerId);
-    res.json(data);
+    // Pass 61: what was ever invoiced is billing, not a balance.
+    res.json(can(req.user!.role, PERMISSIONS.VIEW_BILLING) ? data : data.map(({ totalInvoicedCents: _billing, ...balance }) => balance));
   });
 
   app.get("/api/communications/by-location/:locationId", async (req, res) => {

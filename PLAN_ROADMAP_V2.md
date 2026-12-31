@@ -22,7 +22,7 @@ read Phase 6.
 
 **Pass discipline is unchanged** (`AGENT_WORKING_AGREEMENT.md`): one pass per session, one branch
 from `origin/main`, `npm run check` + double boot + the pass's smoke test before the push, then the
-PR opened by the session (owner, 2026-09-24); never merged by it, never pushed to main. Since 2026-12-24 the session makes
+PR opened by the session (owner, 2026-09-24) and merged by it once its checks pass (owner, 2026-12-27); never pushed to main. Since 2026-12-24 the session makes
 the pass's decisions itself and lists them in the PR ("Who decides"). A pass that changes server code needs the owner's `npm run dev:full`
 restarted before manual testing. Every pass ends by writing the next pass's handoff prompt (the last
 section of `CURRENT_FOCUS.md`, and the session's final message; owner, 2026-09-23). Pass sizes below
@@ -443,6 +443,7 @@ zones from C4.1b, and only the last exists by then.
 | C5.9b | **What Pass 56 left of the users row.** (1) FB022's home / starting address on every user (no column; Smart Schedule's prerequisite, Phase 9). (2) The behaviour-free client `Technician` -> `UserSummary` sweep: the nine files importing `Technician` from `@shared/schema` (batch-invoice-dialog, draft-invoice-for-visit-dialog, service-completion-dialog, technician-preferences, customer-detail, schedule, service-ticket-review, services, technician-work) could read `GET /api/users` through `technicianSummariesFromUsers` and the facade and the alias retire. Neither stands before MVP. | FB022 | C5.9 | — |
 | C5.10 (**Pass 57**) — **done** (`feature/phase-5-workflow-gates`, 2026-12-27; see "Shipped in Pass 57" at the end of Part D) | **What each role may do** (Pass 39's inventory). Until this pass every signed-in role could write customer data, the schedule, services, agreements and opportunities and read all the money. As built (the session's own decisions, Part E "Decisions of 2026-12-27 for Pass 57"): four permissions - `EDIT_CUSTOMERS`, `SCHEDULE_WORK`, `MANAGE_AGREEMENTS`, `VIEW_BILLING` - held by support, manager and admin by default; the Tech View's own writes take the visit's lead or support technician (403 `VISIT_NOT_YOURS`); History's money rows need `VIEW_BILLING`; the sidebar, the Operations Home and the router offer a role only the screens it may open; the Settings cards that still showed working buttons to everyone are disabled, and the Company Settings card that saved nothing is gone. 33 -> 37 permissions, no table, no column, no env. Left as they were: the reads that are not money, `VIEW_COST_MARGIN_LTV` (nothing shows those figures yet), posting a ticket and recording a payment (their own permissions). | (Pass 39 inventory) | C5.6 | — |
 | C5.11 (**Pass 60**) — **done** (`feature/phase-5-production-start`, 2026-12-27; see "Shipped in Pass 60" at the end of Part D) | **A clean first production start** (found by Pass 56, F18 to F20). (1) `server/seed.ts` fills any database without customers with five demo customers, two demo technicians, invoices and agreements - a new production server starts with them too. Production should seed the settings lists (service types, templates, policies, tax) and no people, customers or money. (2) `SESSION_SECRET` unset falls back to a value that is in the repository (`server/auth.ts`); production should refuse to start without one. (3) What is left to run it for real, written down: where it is hosted, HTTPS in front (the session cookie is secure-only in production), database backups, `APP_BASE_URL`, the Stripe and Resend webhooks. Small; before the first real customer is entered. | (Pass 56) | C5.9 | hosting is the owner's |
+| C5.12 (**Pass 61**) — **done** (`feature/phase-5-technician-balances`, 2026-12-31; see "Shipped in Pass 61" at the end of Part D) | **What a technician sees a customer owes** (`OWNER_FEEDBACK.md` FB-052): a permission of its own, "View customer balances", on for every built-in role and a box in Settings -> Roles; the balance on the customer and on the visit. Also the Roles boxes that Pass 57 left out. | (owner, 2026-12-31) | C5.10 | no |
 
 ### Phase 6 — Card / ACH payments and invoice delivery (V1's "Phase 2")
 
@@ -6949,6 +6950,31 @@ duplicate policies; Pass 59's 24, Pass 58's 55, Pass 57's 466 and 124, Pass 56's
 real host; a real browser; the owner's database; the smoke scripts of Passes 49 to 54.
 
 
+**Shipped in Pass 61** (`feature/phase-5-technician-balances`, 2026-12-31) — the C5.12 row as built. Decisions in Part E, "Decisions of 2026-12-31 for
+Pass 61". Signatures:
+
+```ts
+// shared/permissions.ts: VIEW_BALANCES (37 -> 38; the built-ins hold 6 / 22 / 37 / 38); PERMISSION_INCLUDED_IN { view_balances: view_billing },
+//   which can() and rolesWithPermission() read; PERMISSION_GROUPS no longer compiles with a permission in no group
+// server/role-profile-bootstrap.ts: one SEEDED_PROFILE_GRANTS row, all four built-ins
+// server/routes.ts: GET /api/customers/:id/aging and /api/location-balances/:customerId on VIEW_BALANCES; without VIEW_BILLING the first answers
+//   invoices: [] per location and the second leaves out totalInvoicedCents
+// client/src/components/aging-strip.tsx: VisitCustomerBalance({ customerId, locationId }) - Appointment Details on the Tech View
+```
+
+Behavior. The figure is issued invoices still open, so a visit nobody has invoiced is not in it and "Due today" stays apart. Money waiting
+for confirmation is named beside it. **Fixed**: Pass 57 added Edit customers, Schedule work, Manage agreements and View invoices without
+adding them to the Roles card's list, so the office had no way to tick or untick them, though the documents said it did. What the
+built-in roles held was right throughout.
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `npm run check` clean and failing when a permission is left out of
+the list; double boot with unchanged counts, a box unticked by the office staying unticked after a restart; 35 API assertions (the
+technician's figures equal the office's, no invoice in either answer, fourteen money reads still refused, each way of ticking the two boxes),
+25 driving the real client in jsdom (the visit, the customer, the boxes, the toggle there and back off); Pass 57's routes re-walked (454; two of
+its routes moved to this pass's check) and its four screens (124), Passes 56 (108), 58 (55) and 60 (48) re-run, 0 failed. **Not run**: a
+real browser; the owner's database; the smoke scripts of Passes 49 to 54.
+
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7631,7 +7657,7 @@ The owner, 2026-12-27: "I'll let you manage the project to MVP." Each line below
 | 1 | Four permissions, one per kind of work, not one per route | Settings -> Roles stays short |
 | 2 | Support, Manager and Admin hold all four; Technician holds none | Support runs the office's daily work |
 | 3 | A technician reads any customer but changes none; phone and email there call and write instead of opening the log form | Useful at the door, nothing to break |
-| 4 | A technician does not see invoices, payments or balances; the visit's price, what is due today and the card's last four stay | The owner's answers in Passes 38 and 41 |
+| 4 | (Balances: changed by the owner on 2026-12-31, Pass 61) A technician does not see invoices, payments or balances; the visit's price, what is due today and the card's last four stay | The owner's answers in Passes 38 and 41 |
 | 5 | A technician works only visits they lead or are crewed on; a role that opens another technician's day may work it | Their day is already their own (Pass 38) |
 | 6 | A technician does not create agreements | Turn on Manage agreements for the ones who sell |
 | 7 | Screens a role cannot use leave its menu; a link to one says so. A technician starts on the Tech View | Nothing shown that will fail |
@@ -7677,3 +7703,17 @@ The owner, 2026-12-27: "I'll let you manage the project to MVP." Each line below
 | 5 | Going live starts on an empty database, not a copy of the development one | Its customers are made up; the owner may say otherwise |
 | 6 | No host is recommended or signed up for | The owner's choice and cost |
 | 7 | The duplicate policies already in the owner's database stay | Agreements may name either copy; Settings can turn one off |
+
+### Decisions of 2026-12-31 for Pass 61 (C5.12, what a technician sees a customer owes)
+
+The owner, 2026-12-31: "I may push back here on the tech not seeing customer balances. This should probably be a toggle in settings." The
+rest is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | The toggle is a box per role in Settings -> Roles, not a switch of its own | That is where the office decides what a role sees |
+| 2 | On for Technician from the first restart | The owner's push back is that they should see it |
+| 3 | Balance, its age and money on account; not the invoices, payments or statements | A balance is what they need at the door |
+| 4 | On the visit's Appointment Details, not on the day's list | The list stays short |
+| 5 | View invoices and payments includes balances, and is renamed from "View invoices and balances" | Nobody who saw them loses them |
+| 6 | A role the office made gets it only by its box | The office chose what those roles hold |

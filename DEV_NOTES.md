@@ -560,10 +560,10 @@ password (`APP_BASE_URL` must be set). Then change that user's email from `admin
 
 **What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
 - Sign in as `tech@heritage.local`: you land on the Tech View. The menu has Customers, Tech View, Service History, Communications and
-  Settings. Open a customer: no Edit, Add or Invoices tab, no balances; a phone number dials.
+  Settings. Open a customer: no Edit, Add or Invoices tab (balances: see Pass 61 below); a phone number dials.
 - Work a visit as the technician: time in, add a service, post, collect, ask to reschedule. All as before.
 - Sign in as `support@heritage.local`: everything as before.
-- **Settings -> Roles**: four new boxes - Edit customers, Schedule work, Manage agreements, View invoices and balances. Tick one for
+- **Settings -> Roles**: Edit customers, Schedule work, Manage agreements, View invoices and payments (the boxes themselves came with Pass 61). Tick one for
   Technician, sign in again as the technician, and that work is there. Tick Manage agreements for technicians who sell.
 
 `SELECT p.key, x.permission FROM role_profile_permissions x JOIN role_profiles p ON p.id = x.profile_id WHERE x.permission IN
@@ -603,6 +603,18 @@ follow, part 1 for the test on screen.
   `DATABASE_URL`, `SESSION_SECRET` and `APP_BASE_URL` set. Signing in needs HTTPS, so on localhost the page opens and the sign-in does not hold.
 - The demo data goes into a development database that has no service types and no customers.
 - The server's `/api` log lines carry the answers in development only.
+
+### What a technician sees a customer owes - Pass 61
+
+**Restart `npm run dev:full` after the merge.** The first restart prints one line - `[role-profile-bootstrap] Pass 61: view_balances granted to
+...` - and nothing after that. No new env, no new table.
+
+**What to check by hand** (the code was run in a simulated browser; nobody has looked at it):
+- As `tech@heritage.local`, open a visit on the Tech View: under the customer it says the open balance and how old it is, or "No open balance here".
+  "Due today" stays its own figure further down. The customer's page shows the same balances, still with no Invoices tab.
+- Settings -> Roles -> Technician: untick **View customer balances**, save, reload as the technician. Both are gone. Tick it again.
+- The same list now has a box for every permission. "View invoices and payments" brings the balances with it and says so.
+- A role you made yourselves does not have the new box ticked unless it had View invoices and payments.
 
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts

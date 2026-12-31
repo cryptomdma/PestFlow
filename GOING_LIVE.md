@@ -5,18 +5,20 @@ real server. Nothing here has been bought, signed up for or chosen.
 
 ## 1. Your test on screen
 
-Passes 44 to 60 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
+Passes 44 to 61 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
 anything that looks wrong goes into `OWNER_FEEDBACK.md` and is fixed first. "The details" are the sections of `DEV_NOTES.md` named after
 each pass.
 
-Before: merge the open pull requests in order, `git pull`, `npm run dev:full`.
+Before: `git pull`, `npm run dev:full`.
 
 **As the office** (`support@heritage.local`)
 - [ ] Add a customer with a location. Set Construction beside Sq Ft; it shows on the location.
 - [ ] Create a service, place it on the Schedule for the technician, today.
 
 **As the technician** (`tech@heritage.local`)
-- [ ] You land on the Tech View, with no invoices and no balances anywhere. The visit is there; a visit that is not yours is not.
+- [ ] You land on the Tech View, with no Invoices, Payments or Reports in the menu. The visit is there; a visit that is not yours is not.
+- [ ] The visit's Appointment Details and the customer's page say what they owe. Untick "View customer balances" for Technician in Settings ->
+      Roles, reload as the technician, and it is gone from both.
 - [ ] Time in, add a material, post the ticket, collect a check, time out. The date and time on the ticket are right.
 
 **As the office again**
@@ -29,7 +31,8 @@ Before: merge the open pull requests in order, `git pull`, `npm run dev:full`.
 
 **As yourself** (`admin@heritage.local`)
 - [ ] Settings -> Users: add a person, copy their invite link, open it in a private window and set the password. They are signed in.
-- [ ] Settings -> Roles: what Support and Technician may do is what you want. Technicians who sell need Manage agreements.
+- [ ] Settings -> Roles: what Support and Technician may do is what you want. Technicians who sell need Manage agreements. (Until Pass 61 this
+      list had no box for it, nor for Edit customers, Schedule work and the invoices.)
 - [ ] Settings -> Time Zone says Central. Settings -> Material Products: a trap is not Consumable.
 
 ## 2. The real server

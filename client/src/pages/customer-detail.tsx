@@ -387,7 +387,8 @@ interface UpdateLocationProfileResponse {
 interface LocationBalanceSummary {
   locationId: string;
   openBalanceCents: number;
-  totalInvoicedCents: number;
+  /** Only for a role that may open invoices (Pass 61). */
+  totalInvoicedCents?: number;
   invoiceCount: number;
   /** D5: confirmed payments and credit memos not yet applied to any invoice. */
   unappliedBalanceCents: number;
@@ -4344,6 +4345,8 @@ export default function CustomerDetail() {
   // Pass 57 (C5.10): the customer's record is open to every role; changing it and the money on it are not.
   const canEditCustomers = useCan(PERMISSIONS.EDIT_CUSTOMERS);
   const canViewBilling = useCan(PERMISSIONS.VIEW_BILLING);
+  // Pass 61: what the customer owes, without the invoices behind it - a technician's by default.
+  const canViewBalances = useCan(PERMISSIONS.VIEW_BALANCES);
   const [activeTab, setActiveTab] = useState("contacts");
   const requestedTab = searchParams.get("tab");
 
@@ -4375,7 +4378,7 @@ export default function CustomerDetail() {
 
   const { data: contacts } = useQuery<Contact[]>({ queryKey: ["/api/contacts/by-location", activeLocationId], enabled: !!activeLocationId });
   const { data: accountContacts } = useQuery<Contact[]>({ queryKey: ["/api/contacts", customerId], enabled: !!customerId });
-  const { data: locationBalances } = useQuery<LocationBalanceSummary[]>({ queryKey: ["/api/location-balances", customerId], enabled: !!customerId && canViewBilling });
+  const { data: locationBalances } = useQuery<LocationBalanceSummary[]>({ queryKey: ["/api/location-balances", customerId], enabled: !!customerId && canViewBalances });
   // Pass 30 (C4.4): the account's "all locations" preferences (header chips)
   // and what applies at the selected location (profile card chips).
   const { data: activeLocationPreferences } = useLocationTechnicianPreferences(activeLocationId || null);
@@ -4385,7 +4388,7 @@ export default function CustomerDetail() {
   // Pass 49 (C6.5): the customer's returned payments still needing follow-up, at any location.
   const { data: returnedAlerts } = useReturnedPaymentAlerts(customerId);
   const [openReturnedPaymentId, setOpenReturnedPaymentId] = useState<string | null>(null);
-  const { data: customerAging, isLoading: customerAgingLoading } = useQuery<CustomerAging>({ queryKey: ["/api/customers", customerId, "aging"], enabled: !!customerId && canViewBilling });
+  const { data: customerAging, isLoading: customerAgingLoading } = useQuery<CustomerAging>({ queryKey: ["/api/customers", customerId, "aging"], enabled: !!customerId && canViewBalances });
 
   const { data: locationCounts } = useQuery<{ contacts: number; appointments: number; agreements: number; services: number; invoices: number; communications: number; opportunities: number }>({
     queryKey: ["/api/location-counts", activeLocationId],
@@ -4640,7 +4643,7 @@ export default function CustomerDetail() {
                       {/* Pass 40 (C6.1; B18): the card the profile charges - brand and last four, never a token. */}
                       {locationBilling?.paymentMethod ? <span data-testid="chip-billing-card"> · {describeStoredPaymentMethodShort(locationBilling.paymentMethod)}</span> : null}
                     </Badge>
-                    {canViewBilling ? <CustomerAgingChips aging={customerAging} locationCount={allLocations?.length ?? 0} /> : null}
+                    {canViewBalances ? <CustomerAgingChips aging={customerAging} locationCount={allLocations?.length ?? 0} /> : null}
                     {(returnedAlerts ?? []).map((alert) => (
                       <button key={alert.paymentId} type="button" onClick={() => setOpenReturnedPaymentId(alert.paymentId)} title={`${alert.locationName} - ${alert.returnLabel}. Open the payment.`} data-testid={`chip-returned-payment-${alert.paymentId}`}>
                         <Badge variant="destructive" className="text-xs">{describeReturnedAlert(alert)}</Badge>
@@ -4701,7 +4704,7 @@ export default function CustomerDetail() {
                   </div>
                   <div className="pl-5 w-full space-y-0.5">
                     <p className="text-xs text-muted-foreground leading-4">{secondaryText}</p>
-                    {canViewBilling ? <p className="text-[11px] font-medium text-muted-foreground">{balanceText}</p> : null}
+                    {canViewBalances ? <p className="text-[11px] font-medium text-muted-foreground">{balanceText}</p> : null}
                   </div>
                 </DropdownMenuItem>
               )})}
@@ -4859,7 +4862,7 @@ export default function CustomerDetail() {
               customerId={customerId}
               locationId={activeLocationId}
               footer={
-                canViewBilling ? <LocationAgingSummaryRow
+                canViewBalances ? <LocationAgingSummaryRow
                   aging={customerAging?.locations.find((entry) => entry.locationId === activeLocationId) ?? null}
                   asOf={customerAging?.asOf}
                   isLoading={customerAgingLoading}

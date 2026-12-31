@@ -19,11 +19,13 @@ entry points (`CLAUDE.md`, etc.) point here rather than duplicating these rules.
   owner's start-of-session message, in full - the pass and its roadmap row, the branch name and
   the merge to confirm on main, the recorded decisions and any open flag, the ground truth with
   file:line citations, what to build and what not to touch, the environment and verification
-  steps, and this agreement's closing lines ("one pass, one branch, push, open the PR and stop. I
-  merge."). It goes in two places: replacing the "Handoff prompt
+  steps, and this agreement's closing lines ("one pass, one branch, open the PR, merge it once its
+  checks pass"). It goes in two places: replacing the "Handoff prompt
   for the next session" section at the end of `CURRENT_FOCUS.md`, in the same PR as the code, and
   as the last thing in the session's final message. The owner pastes it to start the next session.
-- The agent opens the PR; the human merges it. Never merge, never push to main.
+- The agent opens the PR and merges it once the pass's checks have passed (owner, 2026-12-27: "You merge them"), with a merge
+  commit, never by pushing to main. A PR with a failed check, a comment nobody answered or a step under "Still ask first" waits
+  for the owner.
 
 ## Who decides (owner, 2026-12-24)
 
@@ -43,7 +45,7 @@ so have it do it's best." So:
 - **Still ask first** about: anything that spends money, or sends to or charges a real customer; deleting or rewriting stored
   customer or money records beyond the pass's own migration; reversing something the owner decided; overriding a vendor's
   dashboard setting in code.
-- What has not changed: the owner merges. Never merge, never push to main.
+- Merging: the owner merged until 2026-12-27; since then the session merges its own PR once its checks pass. Never push to main.
 
 ## Keeping docs current
 

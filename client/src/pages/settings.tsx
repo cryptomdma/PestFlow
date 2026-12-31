@@ -29,7 +29,7 @@ import { dollarsToCents, centsToDollars, centsToDollarString, formatCents } from
 import { describeBillingPlanBehavior } from "@shared/billing-plan";
 import { describeInitialCharge, initialChargeFromTemplate, initialChargeToTemplate } from "@shared/initial-charge";
 import { InitialChargeFormFields, initialChargeFieldsFrom, initialChargeFormStateFrom, validateInitialChargeFormState } from "@/components/initial-charge-fields";
-import { PERMISSION_DESCRIPTIONS, PERMISSION_GROUPS, PERMISSION_VALUES, PERMISSIONS, can, describePermission, describePermissionHolders } from "@shared/permissions";
+import { PERMISSION_DESCRIPTIONS, PERMISSION_GROUPS, PERMISSION_INCLUDED_IN, PERMISSION_VALUES, PERMISSIONS, can, describePermission, describePermissionHolders } from "@shared/permissions";
 import { cloneRoleProfileName, deriveRoleProfileKey, describeRoleProfileUsage, type RoleProfileSummary } from "@shared/role-profiles";
 import { Checkbox } from "@/components/ui/checkbox";
 import { describeUserRole, selectableUsers, sortUsersByName, userDisplayName } from "@shared/users";
@@ -1748,12 +1748,16 @@ function RoleProfileForm({ profile, ownRoleKey, onClose }: { profile?: RoleProfi
               <div className="grid gap-1.5 sm:grid-cols-2">
                 {group.permissions.map((permission) => {
                   const locked = isOwnProfile && permission === PERMISSIONS.MANAGE_SETTINGS && (profile?.permissions ?? []).includes(PERMISSIONS.MANAGE_SETTINGS);
+                  // Pass 61: a box a wider ticked one already covers shows ticked and says which.
+                  const wider = PERMISSION_INCLUDED_IN[permission];
+                  const included = wider && permissions.has(wider) ? wider : null;
                   return (
                     <label key={permission} className="flex items-start gap-2 text-sm" title={PERMISSION_DESCRIPTIONS[permission]}>
-                      <Checkbox checked={permissions.has(permission)} onCheckedChange={(checked) => togglePermission(permission, checked === true)} disabled={locked} className="mt-0.5" data-testid={`checkbox-permission-${permission}`} />
+                      <Checkbox checked={!!included || permissions.has(permission)} onCheckedChange={(checked) => togglePermission(permission, checked === true)} disabled={locked || !!included} className="mt-0.5" data-testid={`checkbox-permission-${permission}`} />
                       <span>
                         {describePermission(permission)}
                         {locked ? <span className="block text-xs text-muted-foreground">Your own role - stays on</span> : null}
+                        {included ? <span className="block text-xs text-muted-foreground">Comes with "{describePermission(included)}"</span> : null}
                       </span>
                     </label>
                   );

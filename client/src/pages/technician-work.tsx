@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ServiceCompletionDialog } from "@/components/service-completion-dialog";
 import { CollectPaymentDialog, resolveVisitDesignation } from "@/components/collect-payment-dialog";
 import { DraftInvoiceVoidPrompt, getDraftInvoiceDecisionRequired, type DraftInvoiceRef } from "@/components/draft-invoice-void-prompt";
+import { VisitCustomerBalance } from "@/components/aging-strip";
 import { ServiceBillingBlock, VisitDueTodayTotal, VisitInitialChargeCallout, describeBillingSource, useVisitBillingSummary } from "@/components/visit-billing-summary";
 import { ServiceWorkKindBadge } from "@/components/service-work-kind-badge";
 import { FieldAddedBadge } from "@/components/field-added-badge";
@@ -542,6 +543,10 @@ export default function TechnicianWork() {
                 {/* Pass 41 (C6.2a): the card on file - the icon for everyone, the card behind a click. */}
                 <div className="mt-1">
                   <CardOnFileIndicator locationId={detailVisit.location?.id ?? detailVisit.appointment.locationId} idPrefix="tech-detail" />
+                </div>
+                {/* Pass 61: what the customer owes, for a role that may see it (Settings -> Roles). */}
+                <div className="mt-1">
+                  <VisitCustomerBalance customerId={detailVisit.customer?.id ?? detailVisit.appointment.customerId} locationId={detailLocationId} />
                 </div>
                 <div className="mt-3 grid gap-2 rounded-md border bg-background p-2 text-xs sm:grid-cols-3">
                   <div>

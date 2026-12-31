@@ -2,7 +2,8 @@
 
 Before doing anything else this session, read in order:
 1. `AGENT_WORKING_AGREEMENT.md` — how a session works here. The most important rule: **one pass per
-   session, one branch, push, open the PR and stop — never merge, never push to main.** And since
+   session, one branch, open the PR, merge it once its checks pass (owner, 2026-12-27: "You merge
+   them") — never push to main.** And since
    2026-12-24: **make the pass's decisions yourself and list them in the PR** ("Who decides") — no
    numbered questions before building.
 2. `CANONICAL_DOMAIN_RULES_V1.md` — the domain model. Measure any change against this.

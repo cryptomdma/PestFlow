@@ -55,7 +55,9 @@ Pass 51b are merged (PR #123); Pass 52 (emailing the invoices nobody sent, C6.3d
 payments send a receipt and who a refund notice goes to, C6.3g - FB-029 and FB-030) is merged (PR #125); Pass 54 (the invoice
 email's wording editable per organization, C6.3i part 1 - FB-031) is merged (PR #126); Pass 55 (a copy to the office on the
 emails that leave, C6.3i part 2, with the owner's FB-032 - every Send dialog opens minimized) is merged (PR #127); Pass 56
-(passwords and invites, C5.9) is PR #129, awaiting merge; Pass 57 (what each role may do, C5.10) is PR #130 on top of it; Pass 58 (the organization's time zone, C5.5) is PR #131 on top of that; Pass 59 (the ticket review screen and two fields, C3.8) is PR #132 on top of 58; Pass 60 (a clean first production start, C5.11) is pushed on top of 59. Since 2026-12-24 the session decides and lists its choices in
+(passwords and invites, C5.9), Pass 57 (what each role may do, C5.10), Pass 58 (the organization's time zone, C5.5), Pass 59 (the ticket
+review screen and two fields, C3.8) and Pass 60 (a clean first production start, C5.11) are merged (PRs #129 to #133); Pass 61 (what a
+technician sees a customer owes, C5.12) is `feature/phase-5-technician-balances`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
 the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is the owner's
 hands-on test** (`GOING_LIVE.md`, part 1); what it finds comes first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
@@ -73,7 +75,7 @@ review, invoices, payments and customer email are built. What still stands in th
 4. ~~C3.8 with four of the owner's field notes: the ticket review screen (FB-002, FB-047, FB-048), construction type (FB-041), consumable
    (FB-045)~~ (Pass 59)
 5. ~~C5.11 - a clean first production start~~ (Pass 60)
-6. **The owner's hands-on pass** over Passes 44 to 60, which no session has seen on a screen; what it finds comes first. The list is
+6. **The owner's hands-on pass** over Passes 44 to 61, which no session has seen on a screen; what it finds comes first. The list is
    `GOING_LIVE.md`, part 1; part 2 is what a real server needs.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.6 to C4.8, C5.9b, Phases 7 to 9, and the other
@@ -2597,10 +2599,18 @@ the printed link to a paid first invoice over the built server (48 assertions), 
 re-checked. **Not run:** a real host, a real browser, the owner's database. Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-27
 for Pass 60".
 
+Pass 61 (`feature/phase-5-technician-balances`, 2026-12-31, C5.12 with FB-052). **A technician sees what a customer owes, and the office can switch it off.**
+"View customer balances" is a box per role in Settings -> Roles, ticked for Technician: the balance shows on the customer and on the visit's
+Appointment Details, and no invoice, payment or report opens with it. **Also fixed:** that list had no box for the four permissions of
+Pass 57, Manage agreements among them; a permission left out of it no longer compiles. 37 -> 38 permissions, one grant on the first restart; no
+table, column or env. **Verified** in a cloud container on seeded data: check clean, double boot, 35 API assertions, 25 driving the real client
+in jsdom, Passes 56, 57, 58 and 60 re-checked. **Not run:** a real browser, the owner's database. The owner's test is `DEV_NOTES.md` "What a
+technician sees a customer owes - Pass 61". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2026-12-31 for Pass 61".
+
 Next up: **the owner's hands-on test** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
 five of the open ones went in with Pass 59 (FB-002 with four of the nineteen). Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
-surfaces, disputes, tap to pay) and the wording of the other email templates. Seventeen passes (44 to 60) have not been seen on a screen
+surfaces, disputes, tap to pay) and the wording of the other email templates. Eighteen passes (44 to 61) have not been seen on a screen
 by a session; the owner's hands-on findings, when there are any, come first.
 
 Phase 1's ordered plan, impact analysis, conflict resolutions, and per-pass verification steps live in
@@ -2858,16 +2868,16 @@ pointer and that prompt.
 ## Handoff prompt for the next session
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner pastes it to start the next
-session. Written 2026-12-27, after Pass 60 was pushed as `feature/phase-5-production-start`. Its line numbers are from the finished
-Pass 60 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
+session. Written 2026-12-31, after Pass 61 was pushed as `feature/phase-5-technician-balances`. Its line numbers are from the finished
+Pass 61 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 61 — what my hands-on test found (number 6 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
+Start Pass 62 — what my hands-on test found (number 6 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
 then OWNER_FEEDBACK.md: the new entries at the top of each section are the test's findings. Fix those, grouped by screen. If there are none,
 MVP is reached: say so, and offer the first after-MVP rows listed under "The way to MVP" instead of starting one.
 
-Branch feature/phase-5-hands-on-findings from origin/main. Confirm main contains Passes 56 to 60 (PRs #129 to #132 and
-feature/phase-5-production-start). If one is still open, branch from the last, say so in the PR and carry on.
+Branch feature/phase-5-hands-on-findings from origin/main. Confirm main contains Passes 56 to 61 (PRs #129 to #133 and
+feature/phase-5-technician-balances).
 
 How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Make the pass's product and design decisions yourself, the way I have decided before (roadmap Part E, OWNER_FEEDBACK.md). Do not send
@@ -2876,7 +2886,7 @@ How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
   beyond the pass's own migration, reversing something I decided, or overriding a vendor's dashboard setting in code.
 - I control payment methods and Stripe's own customer emails in the Stripe dashboard, and the sender domain at Resend.
 - The CRM's purpose is an intuitive UI: build the feature without crowding a screen.
-- Keep the pass to its row. One pass, one branch, one PR. I merge.
+- Keep the pass to its row. One pass, one branch, one PR. You merge it once its checks pass (my word, 2026-12-27).
 - My field notes of 2026-12-26 are FB-033 to FB-051; four of them went in with Pass 59; the rest wait for MVP.
 
 What to build: the findings, nothing else. A finding that is a wish rather than a defect gets a review line and waits.
@@ -2942,5 +2952,5 @@ In a cloud session there is no copy of my database: use db:push and the seed on 
 
 Verify as every pass: npm run check; double boot; a check per finding that failed before the fix. State plainly what was not seen on a screen.
 
-Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's, push, open the PR and stop. I merge.
+Working agreement as always: one pass, one branch, replace this handoff prompt with the next pass's, open the PR, merge it once its checks pass. Never push to main.
 ```

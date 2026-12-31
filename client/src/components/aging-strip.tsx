@@ -1,9 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Clock, PiggyBank, ReceiptText } from "lucide-react";
+import { useCan } from "@/hooks/use-auth";
 import { formatCents } from "@shared/money";
+import { PERMISSIONS } from "@shared/permissions";
 import {
   AGING_BASIS_LABEL,
   AGING_BUCKET_LABELS,
@@ -79,6 +82,37 @@ export function CustomerAgingChips({ aging, locationCount }: { aging: CustomerAg
         </Badge>
       ) : null}
     </>
+  );
+}
+
+/**
+ * What the customer owes, on the visit in the Tech View (Pass 61; owner, 2026-12-31): one line about this location, and
+ * the account's total when other locations owe too. It is issued invoices only, so it stands beside the visit's "Due
+ * today" and never includes a visit nobody has invoiced. Nothing for a role without View customer balances.
+ */
+export function VisitCustomerBalance({ customerId, locationId }: { customerId: string | null | undefined; locationId: string | null | undefined }) {
+  const canViewBalances = useCan(PERMISSIONS.VIEW_BALANCES);
+  const { data, isError } = useQuery<CustomerAging>({ queryKey: ["/api/customers", customerId, "aging"], enabled: !!customerId && canViewBalances });
+  if (!canViewBalances || !customerId) return null;
+  if (isError) return <p className="text-sm text-muted-foreground" data-testid="text-visit-customer-balance">Balance could not be loaded.</p>;
+  if (!data) return <Skeleton className="h-5 w-40" />;
+  const here = data.locations.find((entry) => entry.locationId === locationId) ?? emptyAgingFigures();
+  const pendingCents = here.pendingAppliedCents + here.pendingUnappliedCents;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 text-sm" data-testid="text-visit-customer-balance" title="Issued invoices still open at this location. Today's visit is not in it until it is invoiced.">
+      <ReceiptText className="h-3.5 w-3.5 text-muted-foreground" />
+      {here.openBalanceCents > 0 ? (
+        <span>
+          Open balance <span className="font-semibold tabular-nums">{formatCents(here.openBalanceCents)}</span>
+          {here.oldestBucket ? <span className={agingBucketToneClass(here.oldestBucket) || "text-muted-foreground"}>, oldest {here.oldestBucket === "CURRENT" ? AGING_BUCKET_RANGES.CURRENT : AGING_BUCKET_LABELS[here.oldestBucket]}</span> : null}
+        </span>
+      ) : (
+        <span className="text-muted-foreground">No open balance here</span>
+      )}
+      {data.rollup.openBalanceCents > here.openBalanceCents ? <span className="text-muted-foreground tabular-nums">{formatCents(data.rollup.openBalanceCents)} across all locations</span> : null}
+      {here.onAccountCents > 0 ? <span className="text-muted-foreground tabular-nums">{formatCents(here.onAccountCents)} on account</span> : null}
+      {pendingCents > 0 ? <span className="text-muted-foreground tabular-nums">{formatCents(pendingCents)} pending confirmation</span> : null}
+    </div>
   );
 }
 
