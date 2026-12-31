@@ -1,3 +1,4 @@
+import type { TicketPerson } from "@shared/pesticide-record";
 // Pure rendering layer for server/documents/** - no DB access here. All
 // data is assembled once by storage.ts's getInvoiceDocumentContext and
 // passed in, so the renderers stay deterministic and easy to test: the
@@ -21,6 +22,8 @@ export interface InvoiceDocumentBranding {
   remitToAddress: string | null;
   remitToEmail: string | null;
   remitToPhone: string | null;
+  /** Pass 62 (C3.9): the business's license number; null prints nothing. */
+  businessLicenseNumber: string | null;
 }
 
 export interface InvoiceDocumentContext {
@@ -141,6 +144,9 @@ export interface ServiceReportMaterialLine {
   device: string | null;
   applicationAreas: string[];
   targetPests: string[];
+  /** Pass 62 (C3.9). */
+  areaTreatedSqft: number | null;
+  activeIngredientAmount: string | null;
 }
 
 export interface ServiceReportDocumentContext {
@@ -150,12 +156,16 @@ export interface ServiceReportDocumentContext {
   preview: boolean;
   /** The customer's display name (company first). */
   customerName: string;
+  /** Pass 62 (C3.9): who is billed, by the invoice's own Bill To rule; null when none resolves. */
+  billTo: { name: string; address: string | null } | null;
   /** Where the work was done, as every document prints a location. Null only for a ticket with no location. */
   serviceLocation: { name: string; address: string | null } | null;
   serviceTypeName: string | null;
   /** The compliance snapshot (canon §12): copied onto the ticket at post, never today's profile. */
   technicianName: string | null;
   technicianLicenseNumber: string | null;
+  /** Pass 62 (C3.9): everybody else on the job, as copied onto the ticket. */
+  otherPeople: TicketPerson[];
   /** The ticket's stored set: its picks plus every material's pests (Pass 21). */
   targetPests: string[];
   /** Derived from the materials' areas (Pass 20), else the ticket's own text. */

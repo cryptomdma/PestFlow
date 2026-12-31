@@ -1,5 +1,6 @@
 import PDFDocument from "pdfkit";
 import { formatCents } from "@shared/money";
+import { describeAreaTreated, describeBusinessLicense, describeTicketPerson } from "@shared/pesticide-record";
 import type { ServiceReportDocumentContext, ServiceReportMaterialLine } from "./types";
 
 // The service report (PLAN_ROADMAP_V2.md C3.5, Pass 22; B11; canon §12): the
@@ -54,8 +55,10 @@ function amountCell(line: ServiceReportMaterialLine): string {
 function dilutionCell(line: ServiceReportMaterialLine): string {
   const label = (line.dilutionLabel ?? "").trim();
   const rate = (line.dilutionRate ?? "").trim();
-  if (label && rate && label !== rate) return `${label} (${rate})`;
-  return label || rate || "-";
+  // Pass 62 (C3.9): the active ingredient applied, as the ticket recorded it, under the mix it came from.
+  const active = (line.activeIngredientAmount ?? "").trim();
+  const mix = label && rate && label !== rate ? `${label} (${rate})` : label || rate;
+  return [mix, active && `Active: ${active}`].filter(Boolean).join("\n") || "-";
 }
 
 function methodCell(line: ServiceReportMaterialLine): string {
@@ -153,7 +156,7 @@ export function drawServiceReport(doc: Doc, context: ServiceReportDocumentContex
   // ---- Header: the org and its letterhead lines, the title and the dates on the right.
   doc.font("Helvetica-Bold").fontSize(20).fillColor(accent).text(context.branding.orgName, LEFT, y, { width: 300 });
   let leftY = doc.y + 2;
-  const letterhead = [context.branding.remitToAddress, context.branding.remitToEmail, context.branding.remitToPhone].filter((line): line is string => !!line);
+  const letterhead = [describeBusinessLicense(context.branding.businessLicenseNumber), context.branding.remitToAddress, context.branding.remitToEmail, context.branding.remitToPhone].filter((line): line is string => !!line);
   if (letterhead.length) {
     doc.font("Helvetica").fontSize(9).fillColor(MUTED).text(letterhead.join("\n"), LEFT, leftY, { width: 300 });
     leftY = doc.y;
@@ -187,7 +190,14 @@ export function drawServiceReport(doc: Doc, context: ServiceReportDocumentContex
     partiesBottom = Math.max(partiesBottom, doc.y);
   };
   const columnWidth = 165;
-  partyBlock("Customer", [context.customerName], LEFT, columnWidth);
+  partyBlock(
+    "Customer",
+    context.billTo
+      ? [context.customerName, `Bill to: ${[context.billTo.name === context.customerName ? null : context.billTo.name, context.billTo.address].filter(Boolean).join(", ") || context.billTo.name}`]
+      : [context.customerName],
+    LEFT,
+    columnWidth,
+  );
   partyBlock(
     "Service location",
     context.serviceLocation ? [context.serviceLocation.name, context.serviceLocation.address].filter((line): line is string => !!line) : ["Location not on record"],
@@ -215,6 +225,7 @@ export function drawServiceReport(doc: Doc, context: ServiceReportDocumentContex
   const detailRows: Row[] = [
     { cells: ["Service type", context.serviceTypeName ?? "-"], mutedCells: [0] },
   ];
+  if (context.otherPeople.length) detailRows.push({ cells: ["Also on this job", context.otherPeople.map(describeTicketPerson).join("\n")], mutedCells: [0] });
   // Pass 23 (C3.6): the field surcharge, as the invoice will carry it - in
   // addition to the service, its own line.
   if (context.surchargeCents != null) {
@@ -254,7 +265,7 @@ export function drawServiceReport(doc: Doc, context: ServiceReportDocumentContex
           amountCell(line),
           dilutionCell(line),
           methodCell(line),
-          listCell(line.applicationAreas),
+          [listCell(line.applicationAreas), describeAreaTreated(line.areaTreatedSqft)].filter((part) => part && part !== "-").join("\n") || "-",
           listCell(line.targetPests),
         ],
       })),

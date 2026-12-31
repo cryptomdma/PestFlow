@@ -74,6 +74,7 @@ import {
 } from "@shared/dispatch-board";
 import { BILLING_PROFILE_STATUSES, BILLING_TYPES, INVOICE_TERMS } from "@shared/billing-profile-defaults";
 import { MAX_SURCHARGE_LABEL_LENGTH } from "@shared/field-surcharge";
+import { MAX_AREA_TREATED_SQFT, MAX_BUSINESS_LICENSE_LENGTH, TICKET_PERSON_ROLES } from "@shared/pesticide-record";
 import {
   INITIAL_CHARGE_AMOUNT_MODES,
   INITIAL_CHARGE_COLLECTORS,
@@ -379,7 +380,13 @@ export async function registerRoutes(
   const ticketDateSchema = z
     .union([z.date(), z.string().refine((value) => /^\d{4}-\d{2}-\d{2}$|(Z|[+-]\d{2}:?\d{2})$/.test(value), "Send a day or a time with its zone").transform(parseDayOrInstant)])
     .pipe(z.date());
-  const serviceRecordSchema = insertServiceRecordSchema.omit({ serviceDate: true }).extend({
+  // Pass 62 (C3.9): who else was on the job, and the square feet a product was put on. The names, the licenses and the
+  // business's number are copied by the server, so no body carries them.
+  const ticketPeopleSchema = z.array(z.object({ technicianId: z.string().min(1), role: z.enum(TICKET_PERSON_ROLES) }).strict()).max(20);
+  const ticketMaterialSchema = insertProductApplicationSchema.omit({ serviceRecordId: true }).extend({
+    areaTreatedSqft: z.number().int().min(1).max(MAX_AREA_TREATED_SQFT).nullable().optional(),
+  });
+  const serviceRecordSchema = insertServiceRecordSchema.omit({ serviceDate: true, otherPeople: true, businessLicenseNumber: true }).extend({
     serviceDate: ticketDateSchema,
   }).superRefine((value, ctx) => {
     if (!value.serviceId) {
@@ -418,7 +425,8 @@ export async function registerRoutes(
     followUpRequired: z.boolean().optional(),
     followUpNotes: z.string().nullable().optional(),
     customerSignature: z.boolean().nullable().optional(),
-    productApplications: z.array(insertProductApplicationSchema.omit({ serviceRecordId: true })).optional(),
+    otherPeople: ticketPeopleSchema.optional(),
+    productApplications: z.array(ticketMaterialSchema).optional(),
     serviceTypeId: z.string().nullable().optional(),
     priceCents: z.number().int().nullable().optional(),
     // Pass 23 (C3.6): the field surcharge line - omitted keeps it, null or
@@ -436,6 +444,7 @@ export async function registerRoutes(
   const completeServiceSchema = z.object({
     appointmentId: z.string().nullable().optional(),
     technicianId: z.string().nullable().optional(),
+    otherPeople: ticketPeopleSchema.optional(),
     serviceDate: ticketDateSchema,
     serviceTypeId: z.string().nullable().optional(),
     priceCents: z.number().int().nullable().optional(),
@@ -448,7 +457,7 @@ export async function registerRoutes(
     followUpNotes: z.string().nullable().optional(),
     customerSignature: z.boolean().nullable().optional(),
     confirmed: z.boolean().nullable().optional(),
-    productApplications: z.array(insertProductApplicationSchema.omit({ serviceRecordId: true })).optional(),
+    productApplications: z.array(ticketMaterialSchema).optional(),
     // Pass 23 (C3.6): the surcharge line; a post writes the ticket whole, so
     // an omitted or zero amount means none. Same gate and audit row as the
     // PATCH's.
@@ -3872,6 +3881,7 @@ export async function registerRoutes(
     remitToAddress: z.string().nullable().optional(),
     remitToEmail: z.string().nullable().optional(),
     remitToPhone: z.string().nullable().optional(),
+    businessLicenseNumber: z.string().trim().max(MAX_BUSINESS_LICENSE_LENGTH).nullable().optional(),
   });
 
   app.get("/api/organization", async (req, res) => {

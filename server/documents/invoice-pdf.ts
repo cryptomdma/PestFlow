@@ -2,6 +2,7 @@ import PDFDocument from "pdfkit";
 import { formatCents } from "@shared/money";
 import { NO_CHARGE_LABEL } from "@shared/invoice-status";
 import { drawServiceReport } from "./service-report-pdf";
+import { describeBusinessLicense } from "@shared/pesticide-record";
 import type { InvoiceDocumentContext } from "./types";
 
 // Deterministic PDF generation: the same context must always produce the
@@ -59,7 +60,7 @@ export function renderInvoicePdf(context: InvoiceDocumentContext): Promise<Buffe
       partiesBottom = Math.max(partiesBottom, doc.y);
     };
 
-    const remitLines = [context.branding.remitToName, context.branding.remitToAddress, context.branding.remitToEmail, context.branding.remitToPhone].filter(
+    const remitLines = [context.branding.remitToName, context.branding.remitToAddress, context.branding.remitToEmail, context.branding.remitToPhone, describeBusinessLicense(context.branding.businessLicenseNumber)].filter(
       (line): line is string => !!line,
     );
     partyBlock("REMIT TO", remitLines, partyColumns.remit);

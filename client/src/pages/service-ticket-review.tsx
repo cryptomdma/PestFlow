@@ -1,3 +1,5 @@
+import { PesticideRecordGaps, useBusinessLicenseNumber } from "@/components/pesticide-record";
+import { describeAreaTreated, describeTicketPerson, isTermiteWork, ticketPeopleOf } from "@shared/pesticide-record";
 import { orgDayKey, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -356,6 +358,7 @@ function ReopenTicketDialog({ open, onOpenChange, onSubmit, isPending }: { open:
 }
 
 export default function ServiceTicketReview() {
+  const businessLicenseNumber = useBusinessLicenseNumber();
   const { toast } = useToast();
   const { user } = useAuth();
   const [, setLocation] = useLocation();
@@ -776,6 +779,7 @@ export default function ServiceTicketReview() {
                   <p className="text-xs uppercase tracking-wide text-muted-foreground">Technician</p>
                   <p className="mt-1 font-medium">{selectedRecord.technicianName || "Not captured"}</p>
                   <p className="text-xs text-muted-foreground">License {selectedRecord.technicianLicenseNumber || "N/A"}</p>
+                  {ticketPeopleOf(selectedRecord).map((person) => <p key={person.technicianId} className="mt-1 text-sm" data-testid={`text-review-person-${person.technicianId}`}>{describeTicketPerson(person)}</p>)}
                 </div>
                 <div className="rounded-md border p-3">
                   <p className="text-xs uppercase tracking-wide text-muted-foreground">Timing</p>
@@ -821,7 +825,7 @@ export default function ServiceTicketReview() {
                       <div key={material.id} className="rounded-md bg-muted/20 p-2 text-sm">
                         <p className="font-medium">{material.productName}</p>
                         <p className="text-xs text-muted-foreground">
-                          {[material.epaRegNumber && `EPA ${material.epaRegNumber}`, material.dilutionLabel, material.amountApplied && `${material.amountApplied} ${material.unit || ""}`.trim(), formatApplicationAreas(material), formatTargetPests(material) && `Pests: ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`].filter(Boolean).join(" | ")}
+                          {[material.epaRegNumber && `EPA ${material.epaRegNumber}`, material.dilutionLabel, material.amountApplied && `${material.amountApplied} ${material.unit || ""}`.trim(), formatApplicationAreas(material), formatTargetPests(material) && `Pests: ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`, describeAreaTreated(material.areaTreatedSqft)].filter(Boolean).join(" | ")}
                         </p>
                         {material.applicationMethod ? <p className="text-xs text-muted-foreground">Method: {material.applicationMethod}</p> : null}
                       </div>
@@ -829,6 +833,23 @@ export default function ServiceTicketReview() {
                   </div>
                 )}
               </div>
+              {/* Pass 62 (C3.9): what the state record would still miss, before the ticket is finalized. */}
+              {businessLicenseNumber !== undefined ? (
+                <PesticideRecordGaps input={{
+                  businessLicenseNumber: selectedRecord.businessLicenseNumber ?? businessLicenseNumber,
+                  technicianName: selectedRecord.technicianName,
+                  technicianLicenseNumber: selectedRecord.technicianLicenseNumber,
+                  otherPeople: ticketPeopleOf(selectedRecord),
+                  targetPests: selectedRecord.targetPests,
+                  termiteWork: isTermiteWork({
+                    serviceTypeName: serviceTypeById.get(selectedRecord.serviceTypeId ?? "")?.name,
+                    serviceTypeCategory: serviceTypeById.get(selectedRecord.serviceTypeId ?? "")?.category,
+                    targetPests: selectedRecord.targetPests,
+                    materials: selectedMaterials,
+                  }),
+                  materials: selectedMaterials,
+                }} />
+              ) : null}
               {selectedRecord.reopenedAt ? (
                 <div className="rounded-md border p-3 text-sm" data-testid="block-reopen-audit">
                   <p className="font-medium">Reopen Audit</p>

@@ -1,3 +1,4 @@
+import { MAX_BUSINESS_LICENSE_LENGTH } from "@shared/pesticide-record";
 import { DEFAULT_ORG_TIME_ZONE, ORG_TIME_ZONE_OPTIONS, describeTimeZone, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -169,6 +170,7 @@ function OrganizationBrandingCard() {
     remitToAddress: "",
     remitToEmail: "",
     remitToPhone: "",
+    businessLicenseNumber: "",
   });
 
   useEffect(() => {
@@ -180,6 +182,7 @@ function OrganizationBrandingCard() {
         remitToAddress: org.remitToAddress ?? "",
         remitToEmail: org.remitToEmail ?? "",
         remitToPhone: org.remitToPhone ?? "",
+        businessLicenseNumber: org.businessLicenseNumber ?? "",
       });
     }
   }, [org]);
@@ -193,6 +196,7 @@ function OrganizationBrandingCard() {
         remitToAddress: data.remitToAddress.trim() || null,
         remitToEmail: data.remitToEmail.trim() || null,
         remitToPhone: data.remitToPhone.trim() || null,
+        businessLicenseNumber: data.businessLicenseNumber.trim() || null,
       };
       const response = await apiRequest("PATCH", "/api/organization/branding", payload);
       return response.json();
@@ -211,7 +215,7 @@ function OrganizationBrandingCard() {
       </CardHeader>
       <CardContent>
         <form onSubmit={(e) => { e.preventDefault(); mutation.mutate(form); }} className="space-y-4">
-          <p className="text-xs text-muted-foreground">Used on generated invoice PDFs and statements.</p>
+          <p className="text-xs text-muted-foreground">Used on invoices, statements and service reports.</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5"><Label>Logo URL</Label><Input value={form.logoUrl} onChange={(e) => setForm((p) => ({ ...p, logoUrl: e.target.value }))} placeholder="https://..." /></div>
             <div className="space-y-1.5"><Label>Primary Color</Label><Input type="text" value={form.primaryColorHex} onChange={(e) => setForm((p) => ({ ...p, primaryColorHex: e.target.value }))} placeholder="#2563eb" /></div>
@@ -223,6 +227,13 @@ function OrganizationBrandingCard() {
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5"><Label>Remit To Address</Label><Textarea value={form.remitToAddress} onChange={(e) => setForm((p) => ({ ...p, remitToAddress: e.target.value }))} className="resize-none" /></div>
             <div className="space-y-1.5"><Label>Remit To Phone</Label><Input value={form.remitToPhone} onChange={(e) => setForm((p) => ({ ...p, remitToPhone: e.target.value }))} /></div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Business License # (TPCL)</Label>
+              <Input value={form.businessLicenseNumber} maxLength={MAX_BUSINESS_LICENSE_LENGTH} onChange={(e) => setForm((p) => ({ ...p, businessLicenseNumber: e.target.value }))} data-testid="input-business-license" />
+              <p className="text-xs text-muted-foreground">Printed on service reports and invoices, and copied onto each ticket when it is posted.</p>
+            </div>
           </div>
           <div className="flex justify-end"><Button type="submit" disabled={mutation.isPending || !canManageSettings} title={canManageSettings ? undefined : `Changing the branding needs ${describePermissionHolders(PERMISSIONS.MANAGE_SETTINGS)} (Manage Settings)`}>{mutation.isPending ? "Saving..." : "Save Branding"}</Button></div>
         </form>

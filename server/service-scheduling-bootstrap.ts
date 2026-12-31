@@ -205,6 +205,10 @@ export async function bootstrapServiceSchedulingFoundation(): Promise<void> {
   // Pass 59 (FB-045, FB-041): both before the seed and the account bootstrap, which read these tables whole.
   await db.execute(sql`ALTER TABLE material_products ADD COLUMN IF NOT EXISTS is_consumable boolean NOT NULL DEFAULT true`);
   await db.execute(sql`ALTER TABLE locations ADD COLUMN IF NOT EXISTS construction_type text`);
+  // Pass 62 (C3.9): the state pesticide record's missing pieces.
+  await db.execute(sql`ALTER TABLE service_records ADD COLUMN IF NOT EXISTS business_license_number text`);
+  await db.execute(sql`ALTER TABLE service_records ADD COLUMN IF NOT EXISTS other_people jsonb`);
+  await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS area_treated_sqft integer`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS material_products_active_idx ON material_products (is_active)`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS material_product_id varchar REFERENCES material_products(id)`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS dilution_label text`);

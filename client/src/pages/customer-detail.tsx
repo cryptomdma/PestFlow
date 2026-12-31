@@ -1,3 +1,4 @@
+import { describeTicketPerson, ticketPeopleOf } from "@shared/pesticide-record";
 import { CONSTRUCTION_TYPE_OPTIONS, describeConstructionType } from "@shared/construction-type";
 import { orgToday } from "@shared/org-time";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -3623,6 +3624,7 @@ function ServiceDetailModal({
           </div>
           {serviceRecord.technicianName && <p><span className="font-medium">Technician:</span> {serviceRecord.technicianName}</p>}
           {serviceRecord.technicianLicenseNumber && <p><span className="font-medium">License #:</span> {serviceRecord.technicianLicenseNumber}</p>}
+          {ticketPeopleOf(serviceRecord).length > 0 && <p><span className="font-medium">Also on this job:</span> {ticketPeopleOf(serviceRecord).map(describeTicketPerson).join("; ")}</p>}
           {appointment && <p><span className="font-medium">Duration:</span> {formatDuration(appointment.durationMinutes)}</p>}
           {serviceRecord.finalizedAt && <p><span className="font-medium">Finalized:</span> {formatDateTimeValue(serviceRecord.finalizedAt)}{serviceRecord.finalizedByLabel ? ` by ${serviceRecord.finalizedByLabel}` : ""}</p>}
           {serviceRecord.reopenedAt && <p><span className="font-medium">Reopened:</span> {formatDateTimeValue(serviceRecord.reopenedAt)}{serviceRecord.reopenedByLabel ? ` by ${serviceRecord.reopenedByLabel}` : ""}</p>}

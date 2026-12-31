@@ -29,6 +29,7 @@ export async function bootstrapOrganizations(): Promise<void> {
   await db.execute(sql`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS remit_to_address text`);
   await db.execute(sql`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS remit_to_email text`);
   await db.execute(sql`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS remit_to_phone text`);
+  await db.execute(sql`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS business_license_number text`);
   // Sensible starting values, not a claim of real business data - editable
   // via PATCH /api/organization/branding, never overwritten once set.
   await db.execute(sql`

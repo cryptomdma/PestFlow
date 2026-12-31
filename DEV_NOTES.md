@@ -616,6 +616,20 @@ follow, part 1 for the test on screen.
 - The same list now has a box for every permission. "View invoices and payments" brings the balances with it and says so.
 - A role you made yourselves does not have the new box ticked unless it had View invoices and payments.
 
+### The state pesticide record - Pass 62 (C3.9)
+
+**Restart `npm run dev:full` after the merge.** Four columns are added on the first restart, silently. No new env.
+
+**What to check by hand** (simulated browser only so far):
+- Settings -> Organization Branding: **Business License # (TPCL)**. It prints on service reports and invoices, and is copied onto each ticket when
+  it is posted. Tickets posted before you enter it print the current one.
+- A ticket: **Also on this job** starts with the visit's support crew. Add anyone who applied, supervised or trained; each line carries
+  their license as it was that day.
+- A termite ticket (the service's name or category says termite, or a termite is among the pests): each material asks for **Square Feet
+  Treated**, except bait. Leave it empty and an amber line says so, on the ticket and in Ticket Review. Nothing is blocked.
+- Open the service report from Ticket Review and read it against 4 TAC 7.144. What has no field yet is listed in
+  `CANONICAL_DOMAIN_RULES_V1.md` section 12.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`
