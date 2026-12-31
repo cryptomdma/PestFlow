@@ -39,7 +39,7 @@ import { BATCH_EMAIL_MAX_INVOICES, EMAIL_ADDRESS_MAX, EMAIL_LOG_MAX_LIMIT, EMAIL
 import { ZodError, z } from "zod";
 import type { Request } from "express";
 import { requirePermission } from "./auth";
-import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PaymentReturnError, PlacementRefusedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
+import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PaymentReturnError, PlacementRefusedError, VisitConflictError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
 import { AUTO_CHARGE_AUTHORIZATION_METHODS, AUTO_CHARGE_AUTHORIZATION_NOTE_MAX, PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { registerPublicPayRoutes } from "./public-pay-routes";
@@ -335,6 +335,7 @@ export async function registerRoutes(
   const appointmentServiceUpdateSchema = z.object({
     serviceTypeId: z.string().min(1).optional(),
     expectedDurationMinutes: z.number().int().min(0).nullable().optional(),
+    confirmConflicts: z.boolean().optional(),
   }).strict().superRefine((value, ctx) => {
     if (value.serviceTypeId === undefined && value.expectedDurationMinutes === undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["serviceTypeId"], message: "Name the type or the duration to change" });
@@ -371,10 +372,14 @@ export async function registerRoutes(
   const createAppointmentSchema = appointmentSchema.extend({
     overrideExclusion: exclusionOverrideSchema.optional(),
     acknowledgePreference: z.boolean().optional(),
+    // Pass 63 (C4.6): the user confirmed a double booking (VISIT_SCHEDULE_CONFLICT).
+    confirmConflicts: z.boolean().optional(),
   });
   const updateAppointmentSchema = appointmentSchema.partial().extend({
     overrideExclusion: exclusionOverrideSchema.optional(),
     acknowledgePreference: z.boolean().optional(),
+    // Pass 63 (C4.6): the user confirmed a double booking (VISIT_SCHEDULE_CONFLICT).
+    confirmConflicts: z.boolean().optional(),
   });
   // A bare day is that day here (Pass 58), and a time with no zone is refused: the server's own clock is nobody's.
   const ticketDateSchema = z
@@ -845,6 +850,7 @@ export async function registerRoutes(
       code: err.code,
       ...(err instanceof AppointmentCrewError && err.conflicts.length ? { conflicts: err.conflicts } : {}),
     });
+  const respondVisitConflict = (res: any, err: VisitConflictError) => res.status(err.status).json({ message: err.message, code: err.code, conflicts: err.conflicts });
   const technicianPreferenceSetSchema = z.object({
     technicianId: z.string().min(1),
     kind: z.enum(TECHNICIAN_PREFERENCE_KINDS),
@@ -3053,7 +3059,7 @@ export async function registerRoutes(
 
   app.post("/api/appointments", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
-      const { overrideExclusion, acknowledgePreference, ...validated } = createAppointmentSchema.parse(req.body);
+      const { overrideExclusion, acknowledgePreference, confirmConflicts, ...validated } = createAppointmentSchema.parse(req.body);
       const data = await req.storage.createAppointment({
         ...validated,
         scheduledDate: validated.scheduledDate,
@@ -3062,6 +3068,7 @@ export async function registerRoutes(
       }, {
         overrideExclusion: overrideExclusion ?? null,
         acknowledgePreference: acknowledgePreference === true,
+        confirmConflicts: confirmConflicts === true,
         actorRole: req.user!.role as UserRole,
         actor: getAuditActor(req),
       });
@@ -3073,13 +3080,14 @@ export async function registerRoutes(
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (e instanceof PlacementRefusedError) return respondPlacementRefused(res, e);
+      if (e instanceof VisitConflictError) return respondVisitConflict(res, e);
       res.status(400).json({ message: e.message });
     }
   });
 
   app.patch("/api/appointments/:id", requirePermission(PERMISSIONS.SCHEDULE_WORK), async (req, res) => {
     try {
-      const { overrideExclusion, acknowledgePreference, ...validated } = updateAppointmentSchema.parse(req.body);
+      const { overrideExclusion, acknowledgePreference, confirmConflicts, ...validated } = updateAppointmentSchema.parse(req.body);
       // Pass 28: the actor signs the appointment_composition_changed row a
       // change of the visit's instructions (notes) writes. Pass 30: a change
       // of technician runs the exclusion check (the override and the role).
@@ -3091,6 +3099,7 @@ export async function registerRoutes(
       }, getAuditActor(req), {
         overrideExclusion: overrideExclusion ?? null,
         acknowledgePreference: acknowledgePreference === true,
+        confirmConflicts: confirmConflicts === true,
         actorRole: req.user!.role as UserRole,
         actor: getAuditActor(req),
       });
@@ -3100,6 +3109,7 @@ export async function registerRoutes(
       if (e instanceof ZodError) return handleZodError(res, e);
       if (e instanceof AppointmentDispositionError) return respondAppointmentDispositionError(res, e);
       if (e instanceof PlacementRefusedError) return respondPlacementRefused(res, e);
+      if (e instanceof VisitConflictError) return respondVisitConflict(res, e);
       res.status(400).json({ message: e.message });
     }
   });
@@ -3225,6 +3235,8 @@ export async function registerRoutes(
         serviceId: req.params.serviceId,
         serviceTypeId: validated.serviceTypeId,
         expectedDurationMinutes: validated.expectedDurationMinutes,
+        // Pass 63: only the office may book over another visit; the field is refused, as its add is (NEXT_STOP_OVERLAP).
+        confirmConflicts: validated.confirmConflicts === true && can(req.user!.role, PERMISSIONS.SCHEDULE_WORK),
         actorRole: req.user!.role as UserRole,
         actor: getAuditActor(req),
       });
@@ -3232,6 +3244,7 @@ export async function registerRoutes(
     } catch (e: any) {
       if (e instanceof ZodError) return handleZodError(res, e);
       if (e instanceof ServiceCompositionError) return respondServiceCompositionError(res, e);
+      if (e instanceof VisitConflictError) return respondVisitConflict(res, e);
       res.status(400).json({ message: e.message });
     }
   });

@@ -175,6 +175,10 @@ export type AuditEntityType =
  *  (CREATE | UPDATE) and the preferred technicians passed over. A crew ADD
  *  confirmed over a schedule conflict records `conflictsAcknowledged` in its
  *  appointment_crew_changed row.
+ *  `schedule_conflict_confirmed` (Pass 63, C4.6): a visit was placed, moved,
+ *  re-assigned or lengthened onto time someone on it already had booked, after
+ *  the user confirmed. On the `appointment`; the after carries `via` (CREATE |
+ *  UPDATE | SERVICE_DURATION) and the visits it overlaps.
  *  `created` / `status_changed` / `deleted` (Pass 32, C5.1a): the three
  *  generic rows every non-financial entity writes, the entity type carrying
  *  the noun. A create has no before; a delete (deleteService's hard delete,
@@ -342,6 +346,7 @@ export type AuditAction =
   | "placement_exclusion_overridden"
   | "appointment_crew_changed"
   | "placement_preference_bypassed"
+  | "schedule_conflict_confirmed"
   | "agreement_type_merged";
 
 const ENTITY_TYPE_LABELS: Record<AuditEntityType, string> = {
@@ -452,6 +457,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   placement_exclusion_overridden: "Excluded technician scheduled (override)",
   appointment_crew_changed: "Crew changed",
   placement_preference_bypassed: "Preferred technician passed over (confirmed)",
+  schedule_conflict_confirmed: "Double booking confirmed",
   agreement_type_merged: "Agreement type merged",
 };
 

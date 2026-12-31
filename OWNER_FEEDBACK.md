@@ -132,10 +132,11 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 
 ## Schedule Board
 
-- [ ] **FB-020 — Adjust time block to match visit duration**
+- [x] **FB-020 — Adjust time block to match visit duration**
   - The service/visit duration should be accurately reflected on the schedule board.
   - Adjust if duration is modified and apply conflict resolution prompt to this use case if a conflict exists.
   > **Review (2026-10-03):** QUALIFIED — agreed; not built in Pass 31. Today a card sits in its start slot and prints "N min"; spanning the slots the visit covers needs the minute-based slots Pass 31 (roadmap C4.5) just built, so it is its own rendering pass. Two qualifications: the span should be the planned window Pass 30b defined (the stored end, else the representative service's duration, else 60 minutes - `plannedWindow`), and the conflict prompt on a duration change is the lead-visit clash check Pass 30b noted as not built (today only a support add is checked). Roadmap: `PLAN_ROADMAP_V2.md` Phase 4 table, new row **C4.6**, unscheduled - the owner sequences it against Phase 5 (the next pass in phase order is Pass 32, C5.1a).
+  > **Review (2026-12-31):** DONE — Pass 63, `feature/phase-4-visit-length-and-clash` (roadmap C4.6). A card covers the slots its visit takes, and placing, moving, reassigning or lengthening a visit onto booked time asks first. Not seen in a real browser.
 - [ ] **FB-037 — Technician time blocks on the dispatch board** (owner's field notes, 2026-12-26)
   - Add a time block feature to the dispatch board.
   - Allow recurring blocks by day of week, day of month, etc.

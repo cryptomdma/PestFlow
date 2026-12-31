@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CardOnFileIndicator } from "@/components/card-on-file-indicator";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearch } from "wouter";
@@ -51,6 +51,9 @@ import {
 } from "@shared/technician-preferences";
 import {
   CREW_SCHEDULE_CONFLICT,
+  VISIT_SCHEDULE_CONFLICT,
+  plannedWindow,
+  windowsOverlap,
   describeCrewConflict,
   describeCrewRefusal,
   type AppointmentCrew,
@@ -67,7 +70,8 @@ import {
   formatHourOfDay,
   formatMinutesOfDay,
   minutesOfDay,
-  slotStartFor,
+  packBoardLanes,
+  slotSpanFor,
   slotStartsForWindow,
   snapDateToInterval,
   visibleEndHourFor,
@@ -230,7 +234,7 @@ function pluralize(count: number, noun: string, plural?: string) {
 
 // Pass 30 (C4.4): what a placement resends after a manager's override;
 // Pass 30b: or after the user confirmed passing over the preferred technician.
-type PlacementConfirmations = { overrideExclusion?: ExclusionOverrideRequest; acknowledgePreference?: boolean };
+type PlacementConfirmations = { overrideExclusion?: ExclusionOverrideRequest; acknowledgePreference?: boolean; confirmConflicts?: boolean };
 type SchedulePlacementVariables = { service: Service; technician: Technician; slotDate: Date } & PlacementConfirmations;
 type AppointmentUpdateVariables = { id: string; payload: Record<string, unknown> };
 type ExclusionRetry =
@@ -244,11 +248,40 @@ function invalidateSupportAssignments() {
   });
 }
 
-/** Pass 30b: the 409 body of a support technician who is already booked, or null. */
-function getCrewConflicts(error: unknown): { message: string; conflicts: CrewScheduleConflict[] } | null {
-  if (!(error instanceof ApiError) || getApiErrorCode(error) !== CREW_SCHEDULE_CONFLICT) return null;
+/** The 409 body of someone who is already booked then, or null: a support technician being added (Pass 30b), a visit being placed, moved or lengthened (Pass 63). */
+function getScheduleConflicts(error: unknown, code: string): { message: string; conflicts: CrewScheduleConflict[] } | null {
+  if (!(error instanceof ApiError) || getApiErrorCode(error) !== code) return null;
   const body = error.body as { message?: string; conflicts?: CrewScheduleConflict[] };
   return { message: body.message ?? "", conflicts: body.conflicts ?? [] };
+}
+
+/** "Already booked then": the visits in the way, and a way through. A dispatcher sometimes means it. */
+function ScheduleConflictPrompt({ conflict, confirmLabel, isPending, onCancel, onConfirm }: {
+  conflict: { message: string; conflicts: CrewScheduleConflict[] } | null;
+  confirmLabel: string;
+  isPending: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog open={!!conflict} onOpenChange={(next) => { if (!next) onCancel(); }}>
+      <DialogContent className="sm:max-w-md" data-testid="dialog-crew-conflict">
+        <DialogHeader>
+          <DialogTitle>Already booked then</DialogTitle>
+          <DialogDescription>These visits overlap. You can go ahead anyway; the visit's history records it.</DialogDescription>
+        </DialogHeader>
+        <ul className="space-y-1 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+          {conflict?.conflicts.map((entry) => (
+            <li key={`${entry.technicianName ?? ""}-${entry.appointmentId}`} data-testid={`text-crew-conflict-${entry.appointmentId}`}>{entry.technicianName ? `${entry.technicianName}, ` : ""}{describeCrewConflict(entry)}</li>
+          ))}
+        </ul>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" onClick={onCancel}>Go back</Button>
+          <Button type="button" variant="destructive" disabled={isPending} onClick={onConfirm} data-testid="button-crew-conflict-confirm">{confirmLabel}</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /**
@@ -311,7 +344,7 @@ function AppointmentCrewBlock({
         setOverridePrompt({ refusal, variables });
         return;
       }
-      const conflicts = getCrewConflicts(error);
+      const conflicts = getScheduleConflicts(error, CREW_SCHEDULE_CONFLICT);
       if (conflicts && !variables.confirmConflicts) {
         setConflictPrompt({ ...conflicts, variables });
         return;
@@ -394,31 +427,13 @@ function AppointmentCrewBlock({
           addMutation.mutate({ ...overridePrompt.variables, overrideExclusion: { reason } });
         }}
       />
-      <Dialog open={!!conflictPrompt} onOpenChange={(next) => { if (!next) setConflictPrompt(null); }}>
-        <DialogContent className="sm:max-w-md" data-testid="dialog-crew-conflict">
-          <DialogHeader>
-            <DialogTitle>Schedule conflict</DialogTitle>
-            <DialogDescription>{conflictPrompt?.message}</DialogDescription>
-          </DialogHeader>
-          <ul className="space-y-1 rounded-md border bg-muted/30 px-3 py-2 text-sm">
-            {conflictPrompt?.conflicts.map((conflict) => (
-              <li key={conflict.appointmentId} data-testid={`text-crew-conflict-${conflict.appointmentId}`}>{describeCrewConflict(conflict)}</li>
-            ))}
-          </ul>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setConflictPrompt(null)}>Cancel</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={addMutation.isPending}
-              onClick={() => conflictPrompt && addMutation.mutate({ ...conflictPrompt.variables, confirmConflicts: true })}
-              data-testid="button-crew-conflict-confirm"
-            >
-              Add anyway
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ScheduleConflictPrompt
+        conflict={conflictPrompt}
+        confirmLabel="Add anyway"
+        isPending={addMutation.isPending}
+        onCancel={() => setConflictPrompt(null)}
+        onConfirm={() => conflictPrompt && addMutation.mutate({ ...conflictPrompt.variables, confirmConflicts: true })}
+      />
     </div>
   );
 }
@@ -1360,28 +1375,6 @@ export default function Schedule() {
     return [...base, ...extras];
   }, [technicianById, technicians, viewportAppointments]);
 
-  // Pass 31: one key shape for both maps and the grid - technician, day,
-  // slot start in minutes of day. A start no slot covers (none in practice,
-  // since viewportAppointments is already inside the window) has no key.
-  const slotKeyFor = useCallback((technicianId: string, scheduledDate: Date | string): string | null => {
-    const scheduled = new Date(scheduledDate);
-    const slotStart = slotStartFor(minutesOfDay(scheduled), slotStarts, viewIntervalMinutes);
-    return slotStart === null ? null : `${technicianId}:${formatDateInputValue(scheduled)}:${slotStart}`;
-  }, [slotStarts, viewIntervalMinutes]);
-
-  const appointmentsByTechnicianAndSlot = useMemo(() => {
-    const map = new Map<string, Appointment[]>();
-    for (const appointment of viewportAppointments) {
-      if (!appointment.assignedTechnicianId) continue;
-      const key = slotKeyFor(appointment.assignedTechnicianId, appointment.scheduledDate);
-      if (!key) continue;
-      const items = map.get(key) ?? [];
-      items.push(appointment);
-      map.set(key, items);
-    }
-    return map;
-  }, [slotKeyFor, viewportAppointments]);
-
   // Pass 30b (owner, 2026-10-03): a support technician's copy of each visit
   // they are crewed on - a second card on their row, so their time reads as
   // booked. It is the same visit (one appointment, one invoice): the card
@@ -1389,20 +1382,36 @@ export default function Schedule() {
   const { data: supportAssignments } = useQuery<SupportAssignment[]>({
     queryKey: [`/api/appointment-crews/support?from=${viewportBounds.start.toISOString()}&to=${viewportBounds.end.toISOString()}`],
   });
-  const supportAppointmentsBySlot = useMemo(() => {
+  // Pass 63 (C4.6; FB-020): each technician's cards, a visit covering the slots from its start to its planned end - the
+  // same window the server checks (plannedWindow). Cards that share a slot sit on separate lines of the row, and one
+  // whose time really overlaps another of the technician's visits says so.
+  const cardsByTechnician = useMemo(() => {
+    const drafts = new Map<string, Array<{ appointment: Appointment; support: boolean; from: number; to: number; window: { start: Date; end: Date } }>>();
+    const place = (technicianId: string, appointment: Appointment, support: boolean) => {
+      const window = plannedWindow(appointment.scheduledDate, appointment.scheduledEndDate, appointment.serviceId ? serviceById.get(appointment.serviceId)?.expectedDurationMinutes : null);
+      const dayIndex = boardDates.findIndex((date) => formatDateInputValue(date) === formatDateInputValue(window.start));
+      const span = slotSpanFor(minutesOfDay(window.start), (window.end.getTime() - window.start.getTime()) / 60000, slotStarts, viewIntervalMinutes);
+      if (dayIndex < 0 || !span) return;
+      const offset = dayIndex * slotStarts.length;
+      drafts.set(technicianId, [...(drafts.get(technicianId) ?? []), { appointment, support, from: offset + span.from, to: offset + span.to, window }]);
+    };
+    for (const appointment of viewportAppointments) {
+      if (appointment.assignedTechnicianId) place(appointment.assignedTechnicianId, appointment, false);
+    }
     const byId = new Map(viewportAppointments.map((appointment) => [appointment.id, appointment]));
-    const map = new Map<string, Appointment[]>();
     for (const assignment of supportAssignments ?? []) {
       const appointment = byId.get(assignment.appointmentId);
-      if (!appointment) continue;
-      const key = slotKeyFor(assignment.technicianId, appointment.scheduledDate);
-      if (!key) continue;
-      const items = map.get(key) ?? [];
-      items.push(appointment);
-      map.set(key, items);
+      if (appointment) place(assignment.technicianId, appointment, true);
     }
-    return map;
-  }, [slotKeyFor, supportAssignments, viewportAppointments]);
+    return new Map(Array.from(drafts, ([technicianId, cards]) => {
+      const sorted = [...cards].sort((x, y) => x.window.start.getTime() - y.window.start.getTime() || x.appointment.id.localeCompare(y.appointment.id));
+      const { lanes, count } = packBoardLanes(sorted);
+      return [technicianId, {
+        lanes: count,
+        cards: sorted.map((card, index) => ({ ...card, lane: lanes[index], doubleBooked: sorted.some((other) => other !== card && windowsOverlap(card.window, other.window)) })),
+      }] as const;
+    }));
+  }, [boardDates, serviceById, slotStarts, supportAssignments, viewIntervalMinutes, viewportAppointments]);
 
   const selectedService = useMemo(() => (pendingServices ?? []).find((service) => service.id === selectedServiceId) ?? null, [pendingServices, selectedServiceId]);
   const selectedAppointment = useMemo(() => boardAppointments.find((appointment) => appointment.id === selectedAppointmentId) ?? null, [boardAppointments, selectedAppointmentId]);
@@ -1497,6 +1506,9 @@ export default function Schedule() {
   // preferred technician comes back 409 PREFERENCE_NOT_HONORED; any role
   // confirms and the request is resent with acknowledgePreference. Both
   // prompts resend the same request with what was confirmed so far.
+  // Pass 63 (C4.6): a placement, a move or a longer visit that books someone twice comes back 409
+  // VISIT_SCHEDULE_CONFLICT; the same request is resent once the user says so.
+  const [conflictPrompt, setConflictPrompt] = useState<{ message: string; conflicts: CrewScheduleConflict[]; confirmLabel: string; confirm: () => void } | null>(null);
   const [preferencePrompt, setPreferencePrompt] = useState<{ refusal: PreferenceNotHonoredRefusal; retry: ExclusionRetry } | null>(null);
   const promptPlacementCheck = (error: unknown, retry: ExclusionRetry, sent: PlacementConfirmations) => {
     const exclusion = getTechnicianExcludedRefusal(error);
@@ -1508,6 +1520,11 @@ export default function Schedule() {
     const preference = getPreferenceNotHonoredRefusal(error);
     if (preference && !sent.acknowledgePreference) {
       setPreferencePrompt({ refusal: preference, retry });
+      return true;
+    }
+    const conflict = getScheduleConflicts(error, VISIT_SCHEDULE_CONFLICT);
+    if (conflict && !sent.confirmConflicts) {
+      setConflictPrompt({ ...conflict, confirmLabel: retry.kind === "schedule" ? "Schedule anyway" : "Save anyway", confirm: () => resendPlacement(retry, { ...sent, confirmConflicts: true }) });
       return true;
     }
     return false;
@@ -1529,7 +1546,7 @@ export default function Schedule() {
   const preferencesFor = (locationId: string | null | undefined): EffectiveTechnicianPreference[] => (locationId && effectivePreferences?.[locationId]) || [];
 
   const scheduleMutation = useMutation({
-    mutationFn: async ({ service, technician, slotDate, overrideExclusion, acknowledgePreference }: SchedulePlacementVariables) => {
+    mutationFn: async ({ service, technician, slotDate, overrideExclusion, acknowledgePreference, confirmConflicts }: SchedulePlacementVariables) => {
       const endDate = service.expectedDurationMinutes ? new Date(slotDate.getTime() + service.expectedDurationMinutes * 60 * 1000) : null;
       const response = await apiRequest("POST", "/api/appointments", {
         customerId: service.customerId,
@@ -1549,6 +1566,7 @@ export default function Schedule() {
         notes: service.notes || null,
         overrideExclusion,
         acknowledgePreference,
+        confirmConflicts,
       });
       return response.json() as Promise<WithInitialChargeDue<Appointment>>;
     },
@@ -1560,9 +1578,11 @@ export default function Schedule() {
       // sheet's Add. They used to PATCH the service directly, which did
       // neither and wrote no audit row.
       let extrasFailed: string | null = null;
+      let nextStopWarning: string | null = null;
       for (const serviceId of additionalServiceIds) {
         try {
-          await apiRequest("POST", `/api/appointments/${createdAppointment.id}/services`, { serviceId });
+          const added = await (await apiRequest("POST", `/api/appointments/${createdAppointment.id}/services`, { serviceId })).json() as AppointmentCompositionResult;
+          nextStopWarning = describeNextStopWarning(added.nextStop);
         } catch (error) {
           extrasFailed = describeCompositionRefusal(getApiErrorCode(error)) ?? getApiErrorMessage(error);
         }
@@ -1581,7 +1601,7 @@ export default function Schedule() {
       if (extrasFailed) {
         toast({ title: "Service scheduled, but a grouped service was not added", description: extrasFailed, variant: "destructive" });
       } else {
-        toast({ title: additionalServiceIds.length ? "Grouped services scheduled" : "Service scheduled" });
+        toast({ title: additionalServiceIds.length ? "Grouped services scheduled" : "Service scheduled", description: nextStopWarning ?? undefined });
       }
       const returnTo = params.get("returnTo");
       // Pass 11d: the office's prompt at scheduling. The server said whether
@@ -1706,7 +1726,14 @@ export default function Schedule() {
       invalidateComposition(result.appointment.locationId);
       toast({ title: "Service updated", description: describeCompositionResult(result) });
     },
-    onError: (error: Error) => toast({ title: "Unable to update service", description: describeCompositionError(error), variant: "destructive" }),
+    onError: (error: Error, variables) => {
+      const conflict = getScheduleConflicts(error, VISIT_SCHEDULE_CONFLICT);
+      if (conflict && !variables.payload.confirmConflicts) {
+        setConflictPrompt({ ...conflict, confirmLabel: "Save anyway", confirm: () => updateVisitServiceMutation.mutate({ ...variables, payload: { ...variables.payload, confirmConflicts: true } }) });
+        return;
+      }
+      toast({ title: "Unable to update service", description: describeCompositionError(error), variant: "destructive" });
+    },
   });
   const isComposing = addServiceMutation.isPending || removeServiceMutation.isPending || updateVisitServiceMutation.isPending;
   const [cancelServiceTarget, setCancelServiceTarget] = useState<Service | null>(null);
@@ -2080,9 +2107,13 @@ export default function Schedule() {
                     </div>
                   )))}
                 </div>
-                {visibleTechnicians.map((technician) => (
-                  <div key={technician.id} className="grid border-b last:border-b-0" style={{ gridTemplateColumns: boardGridTemplate }}>
-                    <div className="border-r px-3 py-3">
+                {visibleTechnicians.map((technician) => {
+                  const row = cardsByTechnician.get(technician.id);
+                  // One line for the slots' times, one per lane of cards, and what is left - always enough to click on beside a card.
+                  const gridTemplateRows = `auto ${"auto ".repeat(row?.lanes ?? 0)}minmax(28px, 1fr)`;
+                  return (
+                  <div key={technician.id} className="grid min-h-[108px] border-b last:border-b-0" style={{ gridTemplateColumns: boardGridTemplate, gridTemplateRows }}>
+                    <div className="border-r px-3 py-3" style={{ gridColumn: 1, gridRow: "1 / -1" }}>
                       <div className="flex items-center gap-2">
                         <span className="h-3 w-3 rounded-full" style={{ backgroundColor: technician.color || DEFAULT_TECHNICIAN_COLOR }} />
                         <div>
@@ -2094,151 +2125,156 @@ export default function Schedule() {
                         </div>
                       </div>
                     </div>
-                    {boardDates.flatMap((date) => slotStarts.map((slotStart) => {
+                    {boardDates.flatMap((date, dayIndex) => slotStarts.map((slotStart, slotIndex) => {
                       const slotDate = buildSlotDate(date, slotStart);
-                      const slotKey = `${technician.id}:${formatDateInputValue(slotDate)}:${slotStart}`;
-                      const slotAppointments = appointmentsByTechnicianAndSlot.get(slotKey) ?? [];
-                      const slotSupportAppointments = supportAppointmentsBySlot.get(slotKey) ?? [];
+                      const column = dayIndex * slotStarts.length + slotIndex;
+                      const slotTaken = !!row?.cards.some((card) => card.from <= column && column <= card.to);
                       const slotActionable = !!selectedService || !!selectedAppointment;
                       return (
                         <div
-                          key={slotKey}
-                          className={`min-h-[108px] border-r ${denseColumns ? "px-1 py-1.5" : "px-2 py-2"} align-top transition-colors ${slotActionable ? "cursor-pointer hover:bg-primary/5" : "hover:bg-muted/20"}`}
+                          key={`${technician.id}:${formatDateInputValue(slotDate)}:${slotStart}`}
+                          className={`border-r ${denseColumns ? "px-1 py-1.5" : "px-2 py-2"} transition-colors ${slotActionable ? "cursor-pointer hover:bg-primary/5" : "hover:bg-muted/20"}`}
+                          style={{ gridColumn: column + 2, gridRow: "1 / -1" }}
                           onClick={() => slotActionable && handleSlotClick(technician, slotDate)}
+                          data-testid={`slot-${technician.id}-${formatDateInputValue(slotDate)}-${slotStart}`}
                         >
                           <div className="text-[11px] text-muted-foreground">{formatMinutesOfDay(slotStart)}</div>
-                          <div className="mt-2 space-y-2">
-                            {slotAppointments.map((appointment) => {
-                              const linkedServices = servicesByAppointmentId.get(appointment.id)
-                                ?? (appointment.serviceId ? [serviceById.get(appointment.serviceId)].filter((service): service is Service => !!service && service.status !== "CANCELLED") : []);
-                              const linkedService = linkedServices[0] ?? null;
-                              const customer = customerById.get(appointment.customerId);
-                              const location = appointment.locationId ? locationById.get(appointment.locationId) : undefined;
-                              const customerLabel = getCustomerLabel(customer, location);
-                              const locationLabel = getLocationLabel(location);
-                              const serviceTypeName = serviceTypeNameById.get(appointment.serviceTypeId || linkedService?.serviceTypeId || "") || "Service";
-                              const durationMinutes = getAppointmentDurationMinutes(appointment, linkedService || undefined);
-                              const technicianName = appointment.assignedTechnicianId ? technicianById.get(appointment.assignedTechnicianId)?.displayName || appointment.assignedTo || "Technician" : appointment.assignedTo || "Unassigned";
-                              const isSelected = selectedAppointmentId === appointment.id;
-                              const hasLocks = appointment.lockTime || appointment.lockTechnician;
-                              const siblingCount = Math.max(linkedServices.length - 1, 0);
-                              const linkedServiceRecords = linkedServices
-                                .map((service) => serviceRecordByServiceId.get(service.id))
-                                .filter((record): record is ServiceRecord => !!record);
-                              const anyTicketPosted = linkedServiceRecords.length > 0 || linkedServices.some((service) => service.status === "COMPLETED");
-                              const allTicketsFinalized = linkedServices.length > 0
-                                && linkedServices.every((service) => serviceRecordByServiceId.get(service.id)?.confirmed);
-                              const isCompletedAppointment = appointment.status === "COMPLETED" && allTicketsFinalized;
-                              const isPendingOfficeReview = anyTicketPosted && !allTicketsFinalized;
-                              // Pass 27b: no red tone - a CANCELED placement is not a card (isBoardPlacement).
-                              const statusTone = isCompletedAppointment
-                                ? "border-green-600 bg-green-100 text-green-950"
-                                : isPendingOfficeReview || appointment.status === "IN_PROGRESS"
-                                  ? "border-yellow-500 bg-yellow-50 text-yellow-950"
-                                  : "border-blue-500 bg-blue-50 text-blue-950";
-                              const mutedTextTone = isCompletedAppointment
-                                ? "text-green-900"
-                                : isPendingOfficeReview || appointment.status === "IN_PROGRESS"
-                                  ? "text-yellow-900"
-                                  : "text-blue-900";
-                              const locationHref = location ? `/customers/${appointment.customerId}?locationId=${location.id}` : `/customers/${appointment.customerId}`;
-
-                              return (
-                                <HoverCard key={appointment.id} openDelay={150}>
-                                  <HoverCardTrigger asChild>
-                                    <div
-                                      className={`rounded-md border ${denseColumns ? "px-1.5 py-1.5" : "px-2 py-2"} text-xs shadow-sm transition-colors ${statusTone} ${isSelected ? "border-primary ring-1 ring-primary" : ""}`}
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        handleAppointmentCardClick(appointment);
-                                      }}
-                                    >
-                                      <div className="flex items-start justify-between gap-2">
-                                        <div className="min-w-0">
-                                          {/* Pass 36 (C5.4): a real link (middle-click, a new tab) - it was a button calling setLocation. */}
-                                          <Link href={locationHref} className="block truncate text-left font-medium underline-offset-2 hover:underline" onClick={stopLinkPropagation} data-testid={`link-card-location-${appointment.id}`}>
-                                            {customerLabel}
-                                          </Link>
-                                          <button type="button" className={`mt-0.5 block truncate text-left underline-offset-2 hover:underline ${mutedTextTone}`} onClick={(event) => { event.stopPropagation(); if (linkedService?.id) setDetailServiceId(linkedService.id); }}>
-                                            {serviceTypeName}
-                                          </button>
-                                          {siblingCount > 0 ? <p className={`mt-1 text-[11px] ${mutedTextTone}`}>+ {siblingCount} other service{siblingCount === 1 ? "" : "s"}</p> : null}
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                          {hasLocks ? <Lock className={`h-3.5 w-3.5 ${mutedTextTone}`} /> : null}
-                                          <button type="button" className={`rounded p-1 transition-colors hover:bg-muted hover:text-foreground ${mutedTextTone}`} onClick={(event) => { event.stopPropagation(); setEditingAppointmentId(appointment.id); }} aria-label="Edit appointment">
-                                            <Settings2 className="h-3.5 w-3.5" />
-                                          </button>
-                                        </div>
-                                      </div>
-                                      <div className={`mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] ${mutedTextTone}`}>
-                                        <span>{new Date(appointment.scheduledDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
-                                        {durationMinutes ? <span>{durationMinutes} min</span> : null}
-                                      </div>
-                                    </div>
-                                  </HoverCardTrigger>
-                                  <HoverCardContent align="start" className="w-72 p-3">
-                                    <div className="space-y-2 text-xs">
-                                      {/* Pass 36 (C5.4; B23): the hover card's names link out; the clicks stop short of the
-                                          slot behind the card, whose click would place or move. */}
-                                      <div>
-                                        <Link href={customerPath(appointment.customerId)} className="block font-semibold hover:underline" onClick={stopLinkPropagation} data-testid={`link-hover-customer-${appointment.id}`}>{customerLabel}</Link>
-                                        <Link href={locationHref} className="block text-muted-foreground hover:underline" onClick={stopLinkPropagation} data-testid={`link-hover-location-${appointment.id}`}>{locationLabel}</Link>
-                                      </div>
-                                      <div className="grid grid-cols-2 gap-2">
-                                        <div><p className="uppercase tracking-wide text-muted-foreground">Service</p><p className="mt-1">{serviceTypeName}</p></div>
-                                        <div><p className="uppercase tracking-wide text-muted-foreground">Technician</p><p className="mt-1">{technicianName}</p></div>
-                                        <div><p className="uppercase tracking-wide text-muted-foreground">Time</p><p className="mt-1">{new Date(appointment.scheduledDate).toLocaleString()}</p></div>
-                                        <div><p className="uppercase tracking-wide text-muted-foreground">Duration</p><p className="mt-1">{durationMinutes ? `${durationMinutes} min` : "Not set"}</p></div>
-                                        <div><p className="uppercase tracking-wide text-muted-foreground">Status</p><p className="mt-1">{describeAppointmentStatus(appointment)}</p></div>
-                                        <div><p className="uppercase tracking-wide text-muted-foreground">Revenue</p><p className="mt-1">{formatCurrency(linkedServices.reduce((sum, service) => sum + (service.priceCents ?? 0), 0))}</p></div>
-                                      </div>
-                                      {siblingCount > 0 ? <div className="rounded-md border bg-muted/20 px-2 py-2 text-[11px]">This appointment includes {linkedServices.length} services in one visit.</div> : null}
-                                      {hasLocks ? <div className="rounded-md border bg-muted/20 px-2 py-2 text-[11px]">Lock state: {appointment.lockTime ? "Time locked" : "Time flexible"} | {appointment.lockTechnician ? "Technician locked" : "Technician flexible"}</div> : null}
-                                    </div>
-                                  </HoverCardContent>
-                                </HoverCard>
-                              );
-                            })}
-                            {/* Pass 30b (owner, 2026-10-03): the support technician's copy of a visit - dashed,
-                                not selectable for a move (the lead's card moves the visit); a click opens its sheet. */}
-                            {slotSupportAppointments.map((appointment) => {
-                              const customer = customerById.get(appointment.customerId);
-                              const location = appointment.locationId ? locationById.get(appointment.locationId) : undefined;
-                              const leadName = appointment.assignedTechnicianId ? technicianById.get(appointment.assignedTechnicianId)?.displayName || appointment.assignedTo || "the lead" : "no lead";
-                              const supportService = servicesByAppointmentId.get(appointment.id)?.[0] ?? (appointment.serviceId ? serviceById.get(appointment.serviceId) : undefined);
-                              const supportMinutes = getAppointmentDurationMinutes(appointment, supportService || undefined);
-                              return (
-                                <div
-                                  key={`support-${appointment.id}`}
-                                  className={`cursor-pointer rounded-md border border-dashed border-slate-400 bg-slate-50 ${denseColumns ? "px-1.5 py-1.5" : "px-2 py-2"} text-xs text-slate-800`}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setEditingAppointmentId(appointment.id);
-                                  }}
-                                  title="Support on this visit - the lead's card moves it"
-                                  data-testid={`card-support-${appointment.id}-${technician.id}`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    {/* Pass 36 (C5.4): the name links to the location; the card's own click still opens the sheet. */}
-                                    <Link href={locationPath(appointment.customerId, appointment.locationId)} className="block min-w-0 truncate font-medium hover:underline" onClick={stopLinkPropagation} data-testid={`link-support-customer-${appointment.id}`}>{getCustomerLabel(customer, location)}</Link>
-                                    <Badge variant="outline" className="text-[10px]">Support</Badge>
-                                  </div>
-                                  <p className="mt-0.5 truncate text-[11px] text-slate-600">With {leadName}</p>
-                                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                                    <span>{new Date(appointment.scheduledDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
-                                    {supportMinutes ? <span>{supportMinutes} min</span> : null}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                            {!slotAppointments.length && slotActionable ? <div className="rounded-md border border-dashed px-2 py-3 text-center text-[11px] text-primary">{selectedService ? "Place service here" : "Move here"}</div> : null}
-                          </div>
+                          {!slotTaken && slotActionable ? <div className="mt-2 rounded-md border border-dashed px-2 py-3 text-center text-[11px] text-primary">{selectedService ? "Place service here" : "Move here"}</div> : null}
                         </div>
                       );
                     }))}
+                    {/* The slots' times sit on the first line; this keeps that line's height, since the cells span every line. */}
+                    <div className="pointer-events-none h-7" style={{ gridColumn: 1, gridRow: 1 }} aria-hidden="true" />
+                    {(row?.cards ?? []).map(({ appointment, support, from, to, lane, doubleBooked }) => {
+                      const cell = { gridColumn: `${from + 2} / ${to + 3}`, gridRow: lane + 2 };
+                      if (support) {
+                        const customer = customerById.get(appointment.customerId);
+                        const location = appointment.locationId ? locationById.get(appointment.locationId) : undefined;
+                        const leadName = appointment.assignedTechnicianId ? technicianById.get(appointment.assignedTechnicianId)?.displayName || appointment.assignedTo || "the lead" : "no lead";
+                        const supportService = servicesByAppointmentId.get(appointment.id)?.[0] ?? (appointment.serviceId ? serviceById.get(appointment.serviceId) : undefined);
+                        const supportMinutes = getAppointmentDurationMinutes(appointment, supportService || undefined);
+                        return (
+                          <div
+                            key={`support-${appointment.id}-${technician.id}`}
+                            style={cell}
+                            className={`relative m-1 min-w-0 cursor-pointer rounded-md border border-dashed border-slate-400 bg-slate-50 ${denseColumns ? "px-1.5 py-1.5" : "px-2 py-2"} text-xs text-slate-800`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setEditingAppointmentId(appointment.id);
+                            }}
+                            title="Support on this visit - the lead's card moves it"
+                            data-testid={`card-support-${appointment.id}-${technician.id}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              {/* Pass 36 (C5.4): the name links to the location; the card's own click still opens the sheet. */}
+                              <Link href={locationPath(appointment.customerId, appointment.locationId)} className="block min-w-0 truncate font-medium hover:underline" onClick={stopLinkPropagation} data-testid={`link-support-customer-${appointment.id}`}>{getCustomerLabel(customer, location)}</Link>
+                              <Badge variant="outline" className="text-[10px]">Support</Badge>
+                            </div>
+                            <p className="mt-0.5 truncate text-[11px] text-slate-600">With {leadName}</p>
+                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                              <span>{new Date(appointment.scheduledDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+                              {supportMinutes ? <span>{supportMinutes} min</span> : null}
+                            </div>
+                            {doubleBooked ? <p className="mt-1 text-[11px] font-semibold text-red-700">Double-booked</p> : null}
+                          </div>
+                        );
+                      }
+                      const linkedServices = servicesByAppointmentId.get(appointment.id)
+                        ?? (appointment.serviceId ? [serviceById.get(appointment.serviceId)].filter((service): service is Service => !!service && service.status !== "CANCELLED") : []);
+                      const linkedService = linkedServices[0] ?? null;
+                      const customer = customerById.get(appointment.customerId);
+                      const location = appointment.locationId ? locationById.get(appointment.locationId) : undefined;
+                      const customerLabel = getCustomerLabel(customer, location);
+                      const locationLabel = getLocationLabel(location);
+                      const serviceTypeName = serviceTypeNameById.get(appointment.serviceTypeId || linkedService?.serviceTypeId || "") || "Service";
+                      const durationMinutes = getAppointmentDurationMinutes(appointment, linkedService || undefined);
+                      const technicianName = appointment.assignedTechnicianId ? technicianById.get(appointment.assignedTechnicianId)?.displayName || appointment.assignedTo || "Technician" : appointment.assignedTo || "Unassigned";
+                      const isSelected = selectedAppointmentId === appointment.id;
+                      const hasLocks = appointment.lockTime || appointment.lockTechnician;
+                      const siblingCount = Math.max(linkedServices.length - 1, 0);
+                      const linkedServiceRecords = linkedServices
+                        .map((service) => serviceRecordByServiceId.get(service.id))
+                        .filter((record): record is ServiceRecord => !!record);
+                      const anyTicketPosted = linkedServiceRecords.length > 0 || linkedServices.some((service) => service.status === "COMPLETED");
+                      const allTicketsFinalized = linkedServices.length > 0
+                        && linkedServices.every((service) => serviceRecordByServiceId.get(service.id)?.confirmed);
+                      const isCompletedAppointment = appointment.status === "COMPLETED" && allTicketsFinalized;
+                      const isPendingOfficeReview = anyTicketPosted && !allTicketsFinalized;
+                      // Pass 27b: no red tone - a CANCELED placement is not a card (isBoardPlacement).
+                      const statusTone = isCompletedAppointment
+                        ? "border-green-600 bg-green-100 text-green-950"
+                        : isPendingOfficeReview || appointment.status === "IN_PROGRESS"
+                          ? "border-yellow-500 bg-yellow-50 text-yellow-950"
+                          : "border-blue-500 bg-blue-50 text-blue-950";
+                      const mutedTextTone = isCompletedAppointment
+                        ? "text-green-900"
+                        : isPendingOfficeReview || appointment.status === "IN_PROGRESS"
+                          ? "text-yellow-900"
+                          : "text-blue-900";
+                      const locationHref = location ? `/customers/${appointment.customerId}?locationId=${location.id}` : `/customers/${appointment.customerId}`;
+                      return (
+                        <HoverCard key={appointment.id} openDelay={150}>
+                          <HoverCardTrigger asChild>
+                            <div
+                              style={cell}
+                              data-testid={`card-visit-${appointment.id}`}
+                              className={`relative m-1 min-w-0 rounded-md border ${denseColumns ? "px-1.5 py-1.5" : "px-2 py-2"} text-xs shadow-sm transition-colors ${statusTone} ${isSelected ? "border-primary ring-1 ring-primary" : ""}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleAppointmentCardClick(appointment);
+                              }}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  {/* Pass 36 (C5.4): a real link (middle-click, a new tab) - it was a button calling setLocation. */}
+                                  <Link href={locationHref} className="block truncate text-left font-medium underline-offset-2 hover:underline" onClick={stopLinkPropagation} data-testid={`link-card-location-${appointment.id}`}>
+                                    {customerLabel}
+                                  </Link>
+                                  <button type="button" className={`mt-0.5 block truncate text-left underline-offset-2 hover:underline ${mutedTextTone}`} onClick={(event) => { event.stopPropagation(); if (linkedService?.id) setDetailServiceId(linkedService.id); }}>
+                                    {serviceTypeName}
+                                  </button>
+                                  {siblingCount > 0 ? <p className={`mt-1 text-[11px] ${mutedTextTone}`}>+ {siblingCount} other service{siblingCount === 1 ? "" : "s"}</p> : null}
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  {hasLocks ? <Lock className={`h-3.5 w-3.5 ${mutedTextTone}`} /> : null}
+                                  <button type="button" className={`rounded p-1 transition-colors hover:bg-muted hover:text-foreground ${mutedTextTone}`} onClick={(event) => { event.stopPropagation(); setEditingAppointmentId(appointment.id); }} aria-label="Edit appointment">
+                                    <Settings2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className={`mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] ${mutedTextTone}`}>
+                                <span>{new Date(appointment.scheduledDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+                                {durationMinutes ? <span>{durationMinutes} min</span> : null}
+                              </div>
+                              {doubleBooked ? <p className="mt-1 text-[11px] font-semibold text-red-700" data-testid={`text-double-booked-${appointment.id}`}>Double-booked</p> : null}
+                            </div>
+                          </HoverCardTrigger>
+                          <HoverCardContent align="start" className="w-72 p-3">
+                            <div className="space-y-2 text-xs">
+                              {/* Pass 36 (C5.4; B23): the hover card's names link out; the clicks stop short of the
+                                  slot behind the card, whose click would place or move. */}
+                              <div>
+                                <Link href={customerPath(appointment.customerId)} className="block font-semibold hover:underline" onClick={stopLinkPropagation} data-testid={`link-hover-customer-${appointment.id}`}>{customerLabel}</Link>
+                                <Link href={locationHref} className="block text-muted-foreground hover:underline" onClick={stopLinkPropagation} data-testid={`link-hover-location-${appointment.id}`}>{locationLabel}</Link>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div><p className="uppercase tracking-wide text-muted-foreground">Service</p><p className="mt-1">{serviceTypeName}</p></div>
+                                <div><p className="uppercase tracking-wide text-muted-foreground">Technician</p><p className="mt-1">{technicianName}</p></div>
+                                <div><p className="uppercase tracking-wide text-muted-foreground">Time</p><p className="mt-1">{new Date(appointment.scheduledDate).toLocaleString()}</p></div>
+                                <div><p className="uppercase tracking-wide text-muted-foreground">Duration</p><p className="mt-1">{durationMinutes ? `${durationMinutes} min` : "Not set"}</p></div>
+                                <div><p className="uppercase tracking-wide text-muted-foreground">Status</p><p className="mt-1">{describeAppointmentStatus(appointment)}</p></div>
+                                <div><p className="uppercase tracking-wide text-muted-foreground">Revenue</p><p className="mt-1">{formatCurrency(linkedServices.reduce((sum, service) => sum + (service.priceCents ?? 0), 0))}</p></div>
+                              </div>
+                              {siblingCount > 0 ? <div className="rounded-md border bg-muted/20 px-2 py-2 text-[11px]">This appointment includes {linkedServices.length} services in one visit.</div> : null}
+                              {hasLocks ? <div className="rounded-md border bg-muted/20 px-2 py-2 text-[11px]">Lock state: {appointment.lockTime ? "Time locked" : "Time flexible"} | {appointment.lockTechnician ? "Technician locked" : "Technician flexible"}</div> : null}
+                            </div>
+                          </HoverCardContent>
+                        </HoverCard>
+                      );
+                    })}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -2485,6 +2521,18 @@ export default function Schedule() {
           setPreferencePrompt(null);
           if (!pending) return;
           resendPlacement(pending.retry, { acknowledgePreference: true });
+        }}
+      />
+
+      <ScheduleConflictPrompt
+        conflict={conflictPrompt}
+        confirmLabel={conflictPrompt?.confirmLabel ?? "Go ahead"}
+        isPending={scheduleMutation.isPending || updateAppointmentMutation.isPending || updateVisitServiceMutation.isPending}
+        onCancel={() => setConflictPrompt(null)}
+        onConfirm={() => {
+          const pending = conflictPrompt;
+          setConflictPrompt(null);
+          pending?.confirm();
         }}
       />
 

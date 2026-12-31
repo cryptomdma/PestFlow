@@ -257,3 +257,29 @@ export function snapDateToInterval(date: Date, snapMinutes: number): Date {
   const rounded = Math.round(minutes / snap) * snap;
   return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, rounded, 0, 0);
 }
+
+/** Pass 63 (C4.6; FB-020): the slots a visit covers, by index - from the one it starts in to the one it ends in, cut at the window's end. Null when it starts outside the window. */
+export function slotSpanFor(startMinutes: number, lengthMinutes: number, slotStarts: number[], viewIntervalMinutes: number): { from: number; to: number } | null {
+  const from = slotStarts.findIndex((slotStart) => startMinutes >= slotStart && startMinutes < slotStart + viewIntervalMinutes);
+  if (from < 0) return null;
+  const end = startMinutes + Math.max(lengthMinutes, 1);
+  let to = from;
+  while (to + 1 < slotStarts.length && slotStarts[to + 1] < end) to += 1;
+  return { from, to };
+}
+
+/**
+ * Pass 63: which line of a technician's row each card sits on, so that no two cards that share a slot cover each other.
+ * The cards come sorted by start; each takes the first line that is free from its first slot on. `from` and `to` count
+ * across every day on the board.
+ */
+export function packBoardLanes(cards: ReadonlyArray<{ from: number; to: number }>): { lanes: number[]; count: number } {
+  const lastTo: number[] = [];
+  const lanes = cards.map((card) => {
+    const free = lastTo.findIndex((to) => to < card.from);
+    const lane = free < 0 ? lastTo.length : free;
+    lastTo[lane] = card.to;
+    return lane;
+  });
+  return { lanes, count: lastTo.length };
+}

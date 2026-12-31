@@ -5,7 +5,7 @@ real server. Nothing here has been bought, signed up for or chosen.
 
 ## 1. Your test on screen
 
-Passes 44 to 62 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
+Passes 44 to 63 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
 anything that looks wrong goes into `OWNER_FEEDBACK.md` and is fixed first. "The details" are the sections of `DEV_NOTES.md` named after
 each pass.
 
@@ -13,7 +13,9 @@ Before: `git pull`, `npm run dev:full`.
 
 **As the office** (`support@heritage.local`)
 - [ ] Add a customer with a location. Set Construction beside Sq Ft; it shows on the location.
-- [ ] Create a service, place it on the Schedule for the technician, today.
+- [ ] Create a service, place it on the Schedule for the technician, today. Its card covers the time it takes, in the 30-minute, 1-hour and
+      2-hour views.
+- [ ] Place a second visit on top of it. You are told what is in the way; go back once, then go ahead. Both cards read Double-booked.
 
 **As the technician** (`tech@heritage.local`)
 - [ ] You land on the Tech View, with no Invoices, Payments or Reports in the menu. The visit is there; a visit that is not yours is not.

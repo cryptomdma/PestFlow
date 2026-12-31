@@ -63,6 +63,8 @@ export interface NewPlacedServiceRequest {
 export interface AppointmentServiceUpdateRequest {
   serviceTypeId?: string;
   expectedDurationMinutes?: number | null;
+  /** Pass 63: the user confirmed that the longer visit overlaps another (VISIT_SCHEDULE_CONFLICT). */
+  confirmConflicts?: boolean;
 }
 
 /** The body of POST /api/services/:id/cancel - the disposition's CANCEL semantics for one service. */

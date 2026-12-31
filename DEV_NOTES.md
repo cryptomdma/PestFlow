@@ -630,6 +630,19 @@ follow, part 1 for the test on screen.
 - Open the service report from Ticket Review and read it against 4 TAC 7.144. What has no field yet is listed in
   `CANONICAL_DOMAIN_RULES_V1.md` section 12.
 
+### Visit length and double booking on the board - Pass 63 (C4.6)
+
+**Restart `npm run dev:full` after the merge.** Nothing prints; no new env, table or column.
+
+**What to check by hand** (simulated browser only, which has no layout: nobody has SEEN the cards stretch):
+- A two-hour visit covers two columns in the 1-hour view, four in the 30-minute view, one in the 2-hour view. Two short visits in one
+  column sit one above the other. A visit that runs past the last column is cut there.
+- Place, move or reassign a visit onto time the technician already has: "Already booked then" lists the visits in the way. **Go back** changes
+  nothing; **Schedule anyway** / **Save anyway** does it, and the visit's History says "Double booking confirmed".
+- The same when you change a visit's end, or a service's minutes, so that it runs into another. Making it shorter never asks.
+- A visit with a support technician is checked for them too.
+- To double-book on purpose, click the strip under the card.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`
