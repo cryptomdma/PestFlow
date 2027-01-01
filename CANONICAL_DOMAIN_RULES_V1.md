@@ -1256,6 +1256,13 @@ treatment's number of tanks, gallons per tank and start and stop times (the visi
 ingredient's percentage by itself (the dilution's label says it). Records are read one ticket at a time - there is no list to hand over for a
 period. Contracts (4 TAC 7.145) need the license number too, and PestFlow prints no contract yet.
 
+### Canonical rule — files people add (Pass 65; owner, 2027-01-01)
+
+A graph or a photo belongs to a location, a label to a material product, and the two documents of the Department of Agriculture (the Consumer
+Information Sheet, the guide for builders and consumers) to the organization. They are kept in the database (`stored_files`). A label and each state document is one at a time: a
+new one takes the old one's place. Removing or replacing archives; nothing is deleted, because what went out with a disclosure may have to be
+shown for two years. Everybody who can open the customer can open its files. A file is checked when it is added: a PDF, JPEG or PNG that can be printed.
+
 ### Canonical rule — lockdown after posting (PLAN_BILLING_V1.1 D9, enforced server-side in Pass 16)
 
 A posted ticket is **locked from the technician**: a re-post over a ticket in office review

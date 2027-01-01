@@ -67,6 +67,8 @@ import { UserLoginLinkDialog } from "@/components/user-login-link-dialog";
 import { describeUserLogin, type UserLoginLinkInfo } from "@shared/user-login";
 import { Switch } from "@/components/ui/switch";
 import { ServiceWorkKindBadge } from "@/components/service-work-kind-badge";
+import { ProductLabelControl, StateDocumentsCard } from "@/components/stored-files";
+import type { StoredFileInfo } from "@shared/stored-files";
 import { TREATMENT_MEASUREMENTS, TREATMENT_MEASUREMENT_LABELS, normalizeTreatmentMeasurement } from "@shared/pesticide-record";
 import { SERVICE_WORK_KINDS, describeServiceWorkKind, formatServiceWorkKind, normalizeServiceWorkKind, type ServiceWorkKind } from "@shared/service-kind";
 import { Plus, Settings as SettingsIcon, Wrench, FileText, ShieldCheck, FlaskConical, Bug, CreditCard, CalendarClock, Percent, Scale, Building2, Receipt, MapPin, UserCheck, ArrowUp, ArrowDown, AlertTriangle, LayoutGrid, Tag, Shield, UserCog, History, Clock } from "lucide-react";
@@ -2190,6 +2192,7 @@ export default function Settings() {
   const [materialUnitsText, setMaterialUnitsText] = useState("");
   const [applicationAreasText, setApplicationAreasText] = useState("");
   const { data: serviceTypes, isLoading } = useQuery<ServiceType[]>({ queryKey: ["/api/service-types"] });
+  const { data: productLabels } = useQuery<StoredFileInfo[]>({ queryKey: ["/api/product-labels"] });
   // Pass 12: the org's users; since Pass 38 each row carries its technician block too.
   const { data: orgUsers } = useQuery<UserSummary[]>({ queryKey: ["/api/users"] });
   const orgUserById = useMemo(() => new Map((orgUsers ?? []).map((user) => [user.id, user])), [orgUsers]);
@@ -2493,6 +2496,7 @@ export default function Settings() {
       </div>
 
       <OrganizationBrandingCard />
+      <StateDocumentsCard />
 
       <TimeZoneCard />
 
@@ -2987,7 +2991,10 @@ export default function Settings() {
                       {product.manufacturer || "No manufacturer"} | AI {product.activeIngredientPercent ?? "not set"}% | Default unit: {product.defaultUnit || "not set"} | Default area: {product.defaultApplicationArea || "not set"}
                     </p>
                   </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                  <ProductLabelControl productId={product.id} label={productLabels?.find((label) => label.materialProductId === product.id)} canManage={canManageSettings} />
                   <Button variant="outline" size="sm" onClick={() => { setEditingMaterialProduct(product); setMaterialDialogOpen(true); }} disabled={!canManageSettings} title={canManageSettings ? undefined : settingsManagedBy}>Edit</Button>
+                  </div>
                 </div>
               ))}
             </div>

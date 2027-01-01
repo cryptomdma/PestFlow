@@ -1667,6 +1667,28 @@ export const documents = pgTable("documents", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+// Pass 65 (PLAN_ROADMAP_V2.md C3.11a): files people add - shared/stored-files.ts. Archived when removed or replaced, never
+// deleted: a disclosure printed with one may have to be shown for two years.
+export const storedFiles = pgTable("stored_files", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  kind: text("kind").notNull(),
+  locationId: varchar("location_id").references(() => locations.id),
+  materialProductId: varchar("material_product_id").references(() => materialProducts.id),
+  fileName: text("file_name").notNull(),
+  mimeType: text("mime_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  pageCount: integer("page_count"),
+  contentHash: text("content_hash").notNull(),
+  contentBase64: text("content_base64").notNull(),
+  uploadedByUserId: varchar("uploaded_by_user_id"),
+  uploadedByLabel: text("uploaded_by_label"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  archivedAt: timestamp("archived_at"),
+  archivedByLabel: text("archived_by_label"),
+});
+export type StoredFile = typeof storedFiles.$inferSelect;
+
 // Append-only, immutable comp basis ledger - PLAN_BILLING_V1.md §1.6.2:
 // "PestFlow computes earnings. QuickBooks pays them." Phase 1 builds only
 // this basis; the comp-plan/rate engine that reads it is Phase 2/3. Never

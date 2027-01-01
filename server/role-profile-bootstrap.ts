@@ -35,6 +35,8 @@ const SEEDED_PROFILE_GRANTS: ReadonlyArray<{ permission: Permission; keys: reado
   // Pass 61: what a customer owes, the technician included (owner, 2026-12-31). An office-made role gets it only by its
   // box, or with View invoices and payments, which includes it.
   { permission: PERMISSIONS.VIEW_BALANCES, keys: ["technician", "support", "manager", "admin"], addedIn: "Pass 61" },
+  // Pass 65 (C3.11): every built-in, the technician included - a licensed technician may write a termite estimate.
+  { permission: PERMISSIONS.PREPARE_DISCLOSURES, keys: ["technician", "support", "manager", "admin"], addedIn: "Pass 65" },
 ];
 
 // Pass 37 (PLAN_ROADMAP_V2.md C5.6; B16): the role-profile tables and the

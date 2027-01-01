@@ -60,7 +60,8 @@ review screen and two fields, C3.8) and Pass 60 (a clean first production start,
 technician sees a customer owes, C5.12) is PR #134, merged; Pass 62 (the state
 pesticide record, C3.9) is PR #135, merged; Pass 63 (visit length and
 double booking on the board, C4.6) is PR #136, merged; Pass 64 (linear feet on termite work, C3.10) is
-`feature/phase-3-termite-measurements`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
+PR #137, merged; Pass 65 (graphs, photos and labels, C3.11a) is
+`feature/phase-3-stored-files`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
 the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is the owner's
 hands-on test** (`GOING_LIVE.md`, part 1); what it finds comes first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
@@ -81,9 +82,9 @@ review, invoices, payments and customer email are built. What still stands in th
 6. ~~C3.9 - the state pesticide record: TPCL number, everyone on the job with their license, square feet on termite work~~ (Pass 62; owner,
    2026-12-31)
 7. ~~C4.6 - a double-booking warning, with visits at their real length on the board~~ (Pass 63; FB-020; owner, 2026-12-31)
-   Then, on the owner's word of 2027-01-01: ~~C3.10 - linear feet on termite work, asked for by service type~~ (Pass 64; FB-053). Whether the
-   termite disclosure documents (C3.11, FB-054) belong here is the owner's open question.
-8. **The owner's hands-on pass** over Passes 44 to 64, which no session has seen on a screen; what it finds comes first. The list is
+   Then, on the owner's word of 2027-01-01: ~~C3.10 - linear feet on termite work, asked for by service type~~ (Pass 64; FB-053);
+   ~~C3.11a - graphs, photos and labels~~ (Pass 65; FB-054); C3.11b - the termite disclosure as one PDF to sign on paper (Pass 66).
+8. **The owner's hands-on pass** over Passes 44 to 65, which no session has seen on a screen; what it finds comes first. The list is
    `GOING_LIVE.md`, part 1; part 2 is what a real server needs.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.7, C4.8, C5.9b, Phases 7 to 9, and the other
@@ -2636,6 +2637,12 @@ square feet on a pretreatment. Nothing is blocked. Two columns on the first rest
 check and build clean, double boot, 22 API assertions, 27 driving the real client in jsdom, Passes 56, 57, 62 and 63 re-checked. **Not run:** a real
 browser, the owner's database. The owner's test is `DEV_NOTES.md` "Linear feet on termite work - Pass 64". Decisions: `PLAN_ROADMAP_V2.md` Part E,
 "Decisions of 2027-01-01 for Pass 64".
+
+Pass 65 (`feature/phase-3-stored-files`, 2027-01-01, C3.11a with FB-054). **PestFlow keeps files.** A graph or photo on a location (its new Documents tab), a label on a
+product, the Department's two documents in Settings; in the database, so a backup holds them. One table and one permission on the first restart; **`npm install`
+first** (pdf-lib); no env. **Verified** in a cloud container on seeded data: check and build clean, double boot, 36 API assertions, 14 driving the real client in
+jsdom, Passes 57, 61, 62 and 64 re-checked. **Not run:** a real browser, the owner's database. The owner's test is `DEV_NOTES.md` "Graphs, photos and labels -
+Pass 65". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2027-01-01 for Passes 65 and 66".
 
 Next up: **the owner's hands-on test** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;

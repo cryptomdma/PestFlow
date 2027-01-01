@@ -347,6 +347,9 @@ export type AuditAction =
   | "appointment_crew_changed"
   | "placement_preference_bypassed"
   | "schedule_conflict_confirmed"
+  // Pass 65 (C3.11a), on the location: a graph or photo added / removed. The snapshot names the file, never its content.
+  | "file_added"
+  | "file_removed"
   | "agreement_type_merged";
 
 const ENTITY_TYPE_LABELS: Record<AuditEntityType, string> = {
@@ -458,6 +461,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   appointment_crew_changed: "Crew changed",
   placement_preference_bypassed: "Preferred technician passed over (confirmed)",
   schedule_conflict_confirmed: "Double booking confirmed",
+  file_added: "File added",
+  file_removed: "File removed",
   agreement_type_merged: "Agreement type merged",
 };
 
