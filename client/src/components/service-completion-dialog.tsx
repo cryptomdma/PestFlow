@@ -23,7 +23,7 @@ import { applicationAreasOf, deriveTicketTargetPests, formatApplicationAreas, fo
 import { ListMultiSelect } from "@/components/list-multi-select";
 import { DEFAULT_SURCHARGE_LABEL, MAX_SURCHARGE_LABEL_LENGTH, resolveFieldSurchargeGate, surchargeOf } from "@shared/field-surcharge";
 import { PesticideRecordGaps, TicketPeopleEditor } from "@/components/pesticide-record";
-import { isBaitApplication, isTermiteWork, ticketPeopleOf, type TicketPersonInput } from "@shared/pesticide-record";
+import { isBaitApplication, isTermiteWork, measurementAskedFor, ticketPeopleOf, type TicketPersonInput } from "@shared/pesticide-record";
 import type { AppointmentCrew } from "@shared/appointment-crew";
 import { describeBillingProfileTerms } from "@shared/billing-profile-defaults";
 import { describeInvoiceTerms } from "@shared/invoice-detail";
@@ -53,8 +53,9 @@ interface MaterialLine {
   targetPests: string[];
   epaRegNumber: string;
   activeIngredientAmount: string;
-  /** Pass 62 (C3.9): square feet, as typed; asked for on termite work other than bait. */
+  /** Pass 62 (C3.9), Pass 64: how much was treated, as typed. */
   areaTreatedSqft: string;
+  areaTreatedLinearFt: string;
   notes: string;
 }
 
@@ -107,6 +108,7 @@ function emptyMaterial(): MaterialLine {
     epaRegNumber: "",
     activeIngredientAmount: "",
     areaTreatedSqft: "",
+    areaTreatedLinearFt: "",
     notes: "",
   };
 }
@@ -142,6 +144,7 @@ function materialFromApplication(application: ProductApplication): MaterialLine 
     epaRegNumber: application.epaRegNumber || "",
     activeIngredientAmount: application.activeIngredientAmount || "",
     areaTreatedSqft: application.areaTreatedSqft != null ? String(application.areaTreatedSqft) : "",
+    areaTreatedLinearFt: application.areaTreatedLinearFt != null ? String(application.areaTreatedLinearFt) : "",
     notes: application.notes || "",
   };
 }
@@ -207,7 +210,7 @@ function getDraftKey(serviceId?: string | null) {
 }
 
 /** "1,200" as 1200; anything that is not a whole number of at least one is not sent. */
-function parseSquareFeet(value: string): number | null {
+function parseFeet(value: string): number | null {
   const feet = Number(value.replace(/,/g, "").trim());
   return Number.isInteger(feet) && feet > 0 ? feet : null;
 }
@@ -402,7 +405,10 @@ export function ServiceCompletionDialog({
   // summary line shows it; the ticket-level control edits only the picks.
   const ticketTargetPests = useMemo(() => deriveTicketTargetPests(targetPestOptions, targetPests, materials), [materials, targetPestOptions, targetPests]);
   const ticketServiceType = serviceTypes?.find((type) => type.id === (ticketServiceTypeId || service?.serviceTypeId));
-  const termiteWork = isTermiteWork({ serviceTypeName: ticketServiceType?.name, serviceTypeCategory: ticketServiceType?.category, targetPests: ticketTargetPests });
+  const treatedWork = { serviceTypeName: ticketServiceType?.name, serviceTypeCategory: ticketServiceType?.category, targetPests: ticketTargetPests };
+  // Pass 64: which measurement this type of service asks for (Settings, Service Types).
+  const measurement = measurementAskedFor({ ...treatedWork, treatmentMeasurement: ticketServiceType?.treatmentMeasurement });
+  const measuresTreatment = measurement !== "NONE" || isTermiteWork(treatedWork);
   const materialOnlyTargetPests = useMemo(
     () => ticketTargetPests.filter((pest) => !targetPests.some((pick) => matchListEntry([pest], pick) !== null)),
     [targetPests, ticketTargetPests],
@@ -525,7 +531,8 @@ export function ServiceCompletionDialog({
       amountApplied: material.amountApplied || null,
       unit: material.unit || null,
       activeIngredientAmount: material.activeIngredientAmount || null,
-      areaTreatedSqft: parseSquareFeet(material.areaTreatedSqft),
+      areaTreatedSqft: parseFeet(material.areaTreatedSqft),
+      areaTreatedLinearFt: parseFeet(material.areaTreatedLinearFt),
       applicationMethod: material.applicationMethod || null,
       device: material.device || null,
       applicationAreas: material.applicationAreas.filter((area) => area.trim()),
@@ -1010,7 +1017,7 @@ export function ServiceCompletionDialog({
                         <span>
                           <span className="block font-medium">{material.productName || "Material"}</span>
                           <span className="block text-xs text-muted-foreground">
-                            {[material.amountApplied && `${material.amountApplied} ${material.unit}`.trim(), material.dilutionLabel, formatApplicationAreas(material), formatTargetPests(material) && `for ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`, material.areaTreatedSqft && `${material.areaTreatedSqft} sq ft`].filter(Boolean).join(" - ") || "Tap to edit"}
+                            {[material.amountApplied && `${material.amountApplied} ${material.unit}`.trim(), material.dilutionLabel, formatApplicationAreas(material), formatTargetPests(material) && `for ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`, material.areaTreatedLinearFt && `${material.areaTreatedLinearFt} linear ft`, material.areaTreatedSqft && `${material.areaTreatedSqft} sq ft`].filter(Boolean).join(" - ") || "Tap to edit"}
                           </span>
                         </span>
                         <span className="text-xs text-primary">Edit</span>
@@ -1128,14 +1135,17 @@ export function ServiceCompletionDialog({
                         <Label>Active Ingredient Applied</Label>
                         <Input value={material.activeIngredientAmount} onChange={(event) => updateMaterial(index, "activeIngredientAmount", event.target.value)} placeholder="Calculated" />
                       </div>
-                      {/* Pass 62 (C3.9): only where the record asks for it, or where a number is already there. */}
-                      {(termiteWork && !isBaitApplication(material)) || material.areaTreatedSqft ? (
-                        <div className="space-y-1.5">
-                          <Label>Square Feet Treated</Label>
-                          <Input inputMode="numeric" value={material.areaTreatedSqft} onChange={(event) => updateMaterial(index, "areaTreatedSqft", event.target.value)} placeholder="1200" data-testid={`input-material-sqft-${index}`} />
-                          {material.areaTreatedSqft.trim() && parseSquareFeet(material.areaTreatedSqft) === null ? <p className="text-xs text-destructive">Use a whole number of square feet.</p> : null}
+                      {/* Pass 62 (C3.9), Pass 64: both on termite work and wherever the service type asks for one, or where a number is already there. */}
+                      {(measuresTreatment && !isBaitApplication(material)) || material.areaTreatedLinearFt || material.areaTreatedSqft ? ([
+                        { field: "areaTreatedLinearFt", label: "Linear Feet Treated", unit: "linear feet", asked: measurement !== "SQUARE_FT" && measurement !== "NONE", example: "180", testId: "linear-ft" },
+                        { field: "areaTreatedSqft", label: "Square Feet Treated", unit: "square feet", asked: measurement !== "LINEAR_FT" && measurement !== "NONE", example: "1200", testId: "sqft" },
+                      ] as const).map(({ field, label, unit, asked, example, testId }) => (
+                        <div key={field} className="space-y-1.5">
+                          <Label>{label}{asked ? null : <span className="font-normal text-muted-foreground"> (optional)</span>}</Label>
+                          <Input inputMode="numeric" value={material[field]} onChange={(event) => updateMaterial(index, field, event.target.value)} placeholder={example} data-testid={`input-material-${testId}-${index}`} />
+                          {material[field].trim() && parseFeet(material[field]) === null ? <p className="text-xs text-destructive">Use a whole number of {unit}.</p> : null}
                         </div>
-                      ) : null}
+                      )) : null}
                     </div>
                     <div className="space-y-1.5">
                       <Label>Material Notes</Label>
@@ -1168,8 +1178,8 @@ export function ServiceCompletionDialog({
                 return { ...person, name: kept?.name ?? profile?.displayName ?? "Someone on the job", licenseNumber: kept?.licenseNumber ?? profile?.licenseId ?? null };
               }),
               targetPests: ticketTargetPests,
-              termiteWork,
-              materials: materials.map((material) => ({ ...material, areaTreatedSqft: parseSquareFeet(material.areaTreatedSqft) })),
+              measurement,
+              materials: materials.map((material) => ({ ...material, areaTreatedSqft: parseFeet(material.areaTreatedSqft), areaTreatedLinearFt: parseFeet(material.areaTreatedLinearFt) })),
             }} />
 
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

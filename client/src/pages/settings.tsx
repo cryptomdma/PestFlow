@@ -67,6 +67,7 @@ import { UserLoginLinkDialog } from "@/components/user-login-link-dialog";
 import { describeUserLogin, type UserLoginLinkInfo } from "@shared/user-login";
 import { Switch } from "@/components/ui/switch";
 import { ServiceWorkKindBadge } from "@/components/service-work-kind-badge";
+import { TREATMENT_MEASUREMENTS, TREATMENT_MEASUREMENT_LABELS, normalizeTreatmentMeasurement } from "@shared/pesticide-record";
 import { SERVICE_WORK_KINDS, describeServiceWorkKind, formatServiceWorkKind, normalizeServiceWorkKind, type ServiceWorkKind } from "@shared/service-kind";
 import { Plus, Settings as SettingsIcon, Wrench, FileText, ShieldCheck, FlaskConical, Bug, CreditCard, CalendarClock, Percent, Scale, Building2, Receipt, MapPin, UserCheck, ArrowUp, ArrowDown, AlertTriangle, LayoutGrid, Tag, Shield, UserCog, History, Clock } from "lucide-react";
 import type { AgreementCancellationPolicy, AgreementTemplate, AgreementType, BillingPlan, BillingProfileTemplate, MaterialProduct, OpportunityAssignmentRule, OpportunityCategory, OpportunityDisposition, Organization, ServiceType, TargetPest, TaxRate, TaxRule, UserSummary, Zone } from "@shared/schema";
@@ -253,6 +254,8 @@ function ServiceTypeForm({ serviceType, onClose }: { serviceType?: ServiceType |
     category: serviceType?.category ?? "",
     // Pass 24 (C3.7): the type's default work kind (shared/service-kind.ts).
     workKind: normalizeServiceWorkKind(serviceType?.workKind) as ServiceWorkKind,
+    // Pass 64: which measurement a ticket of this type is asked for (shared/pesticide-record.ts).
+    treatmentMeasurement: normalizeTreatmentMeasurement(serviceType?.treatmentMeasurement),
     opportunityLeadDays: serviceType?.opportunityLeadDays ? String(serviceType.opportunityLeadDays) : "",
     opportunityLabel: serviceType?.opportunityLabel ?? "",
   });
@@ -303,6 +306,16 @@ function ServiceTypeForm({ serviceType, onClose }: { serviceType?: ServiceType |
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground" data-testid="text-st-work-kind-help">{describeServiceWorkKind(form.workKind)} Each service starts with this kind and may be re-designated per service.</p>
+      </div>
+      <div className="space-y-1.5">
+        <Label>Area Treated</Label>
+        <Select value={form.treatmentMeasurement} onValueChange={(value) => setForm((p) => ({ ...p, treatmentMeasurement: normalizeTreatmentMeasurement(value) }))}>
+          <SelectTrigger data-testid="select-st-measurement"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {TREATMENT_MEASUREMENTS.map((entry) => <SelectItem key={entry} value={entry}>{TREATMENT_MEASUREMENT_LABELS[entry]}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground" data-testid="text-st-measurement-help">What the ticket asks for on each product other than bait. Automatic is linear feet on termite work and square feet on a pretreatment. A missing one is pointed out and never stops a post.</p>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5"><Label>Opportunity Lead Days</Label><Input type="number" min="0" value={form.opportunityLeadDays} onChange={(e) => setForm((p) => ({ ...p, opportunityLeadDays: e.target.value }))} /></div>
@@ -2491,7 +2504,7 @@ export default function Settings() {
           {canManageSettings ? (
             <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) setEditingServiceType(null); }}>
               <DialogTrigger asChild><Button size="sm" data-testid="button-add-service-type" onClick={() => setEditingServiceType(null)}><Plus className="h-3 w-3 mr-1" /> Add Type</Button></DialogTrigger>
-              <DialogContent><DialogHeader><DialogTitle>{editingServiceType ? "Edit Service Type" : "New Service Type"}</DialogTitle></DialogHeader><ServiceTypeForm serviceType={editingServiceType} onClose={() => { setDialogOpen(false); setEditingServiceType(null); }} /></DialogContent>
+              <DialogContent className="max-h-[90vh] overflow-y-auto"><DialogHeader><DialogTitle>{editingServiceType ? "Edit Service Type" : "New Service Type"}</DialogTitle></DialogHeader><ServiceTypeForm serviceType={editingServiceType} onClose={() => { setDialogOpen(false); setEditingServiceType(null); }} /></DialogContent>
             </Dialog>
           ) : (
             <p className="text-xs text-muted-foreground" data-testid="text-service-types-admin-only">Service types are managed by {settingsManagers} (Manage Settings).</p>
@@ -2516,6 +2529,7 @@ export default function Settings() {
                       {st.category && <Badge variant="outline" className="text-xs">{st.category}</Badge>}
                       <ServiceWorkKindBadge workKind={st.workKind} className="text-xs" />
                       {st.opportunityLeadDays ? <Badge variant="secondary" className="text-xs">{st.opportunityLeadDays}d opportunity</Badge> : null}
+                      {st.treatmentMeasurement !== "AUTO" ? <Badge variant="secondary" className="text-xs">Area treated: {TREATMENT_MEASUREMENT_LABELS[normalizeTreatmentMeasurement(st.treatmentMeasurement)].toLowerCase()}</Badge> : null}
                     </div>
                     {st.description && <p className="text-xs text-muted-foreground mt-0.5">{st.description}</p>}
                     {st.opportunityLabel && <p className="text-xs text-muted-foreground mt-0.5">Opportunity: {st.opportunityLabel}</p>}

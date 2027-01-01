@@ -1225,6 +1225,7 @@ const PRODUCT_APPLICATION_SNAPSHOT_FIELDS = [
   "applicationAreas",
   "targetPests",
   "areaTreatedSqft",
+  "areaTreatedLinearFt",
   "notes",
 ] as const;
 type ProductApplicationSnapshot = Record<(typeof PRODUCT_APPLICATION_SNAPSHOT_FIELDS)[number], string | string[] | number | null>;
@@ -21407,6 +21408,7 @@ export class DatabaseStorage implements IStorage {
       applicationAreas: applicationAreasOf(row),
       targetPests: targetPestsOf(row),
       areaTreatedSqft: row.areaTreatedSqft ?? null,
+      areaTreatedLinearFt: row.areaTreatedLinearFt ?? null,
       activeIngredientAmount: row.activeIngredientAmount ?? null,
     };
   }
