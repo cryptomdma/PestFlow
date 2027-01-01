@@ -61,7 +61,8 @@ technician sees a customer owes, C5.12) is PR #134, merged; Pass 62 (the state
 pesticide record, C3.9) is PR #135, merged; Pass 63 (visit length and
 double booking on the board, C4.6) is PR #136, merged; Pass 64 (linear feet on termite work, C3.10) is
 PR #137, merged; Pass 65 (graphs, photos and labels, C3.11a) is
-`feature/phase-3-stored-files`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
+PR #138, merged; Pass 66 (the termite disclosure, C3.11b) is
+`feature/phase-3-termite-disclosure`, merged by the session once its checks pass. Since 2026-12-24 the session decides and lists its choices in
 the PR (`AGENT_WORKING_AGREEMENT.md`, "Who decides"), and rows are picked by "The way to MVP" below; **next is the owner's
 hands-on test** (`GOING_LIVE.md`, part 1); what it finds comes first. The roadmap
 sequences every remaining item below; this file keeps the status pointer and, as its last
@@ -83,8 +84,8 @@ review, invoices, payments and customer email are built. What still stands in th
    2026-12-31)
 7. ~~C4.6 - a double-booking warning, with visits at their real length on the board~~ (Pass 63; FB-020; owner, 2026-12-31)
    Then, on the owner's word of 2027-01-01: ~~C3.10 - linear feet on termite work, asked for by service type~~ (Pass 64; FB-053);
-   ~~C3.11a - graphs, photos and labels~~ (Pass 65; FB-054); C3.11b - the termite disclosure as one PDF to sign on paper (Pass 66).
-8. **The owner's hands-on pass** over Passes 44 to 65, which no session has seen on a screen; what it finds comes first. The list is
+   ~~C3.11a - graphs, photos and labels~~ (Pass 65; FB-054); ~~C3.11b - the termite disclosure as one PDF to sign on paper~~ (Pass 66).
+8. **The owner's hands-on pass** over Passes 44 to 66, which no session has seen on a screen; what it finds comes first. The list is
    `GOING_LIVE.md`, part 1; part 2 is what a real server needs.
 
 Everything else waits until after: C6.3i part 3, C6.3e, C6.3f, C6.4 (ACH), C4.7, C4.8, C5.9b, Phases 7 to 9, and the other
@@ -2644,6 +2645,12 @@ first** (pdf-lib); no env. **Verified** in a cloud container on seeded data: che
 jsdom, Passes 57, 61, 62 and 64 re-checked. **Not run:** a real browser, the owner's database. The owner's test is `DEV_NOTES.md` "Graphs, photos and labels -
 Pass 65". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2027-01-01 for Passes 65 and 66".
 
+Pass 66 (`feature/phase-3-termite-disclosure`, 2027-01-01, C3.11b with FB-054). **A termite estimate prints with its disclosure.** On a location's Documents tab: four kinds of form, an
+amber line for what is missing, one PDF with the state's wording, blank signature lines, the graph, the labels and the state's documents. Printed, it
+never changes. One table on the first restart; no env. **Verified** in a cloud container on seeded data: check and build clean, double boot, 55 API assertions, 21
+driving the real client in jsdom, Passes 57 and 62 to 65 re-checked, the pages looked at. **Not run:** a real browser, a real label, the owner's database. The owner's test is
+`DEV_NOTES.md` "The termite disclosure - Pass 66". Decisions: `PLAN_ROADMAP_V2.md` Part E, "Decisions of 2027-01-01 for Passes 65 and 66".
+
 Next up: **the owner's hands-on test** - see "The way to MVP" above; the handoff prompt at the end of this file starts it. The
 owner's nineteen field notes of 2026-12-26 are `OWNER_FEEDBACK.md` FB-033 to FB-051, grouped by size in `PLAN_ROADMAP_V2.md` Part C;
 five of the open ones went in with Pass 59 (FB-002 with four of the nineteen). Also unplaced: FB-012 (collapse two cards on the location's Invoices tab), the Pass 41 leftovers on the C6.2e row (charging from other
@@ -2905,16 +2912,16 @@ pointer and that prompt.
 ## Handoff prompt for the next session
 
 Replaced at the end of every pass (`AGENT_WORKING_AGREEMENT.md`, the end-of-pass step). The owner pastes it to start the next
-session. Written 2027-01-01, after Pass 64 was pushed as `feature/phase-3-termite-measurements`. Its line numbers are from the finished
-Pass 64 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
+session. Written 2027-01-01, after Pass 66 was pushed as `feature/phase-3-termite-disclosure`. Its line numbers are from the finished
+Pass 66 tree; they drift, the names do not - grep the names. Data figures about the owner's database are from 2026-12-22.
 
 ```
-Start Pass 65 — what my hands-on test found (number 8 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
+Start Pass 67 — what my hands-on test found (number 8 under "The way to MVP" in CURRENT_FOCUS.md). Read the CLAUDE.md docs in order first,
 then OWNER_FEEDBACK.md: the new entries at the top of each section are the test's findings. Fix those, grouped by screen. If there are none,
 MVP is reached: say so, and offer the first after-MVP rows listed under "The way to MVP" instead of starting one.
 
-Branch feature/phase-5-hands-on-findings from origin/main. Confirm main contains Passes 56 to 64 (PRs #129 to #136 and
-feature/phase-3-termite-measurements).
+Branch feature/phase-5-hands-on-findings from origin/main. Confirm main contains Passes 56 to 66 (PRs #129 to #138 and
+feature/phase-3-termite-disclosure).
 
 How we work (changed 2026-12-24 - AGENT_WORKING_AGREEMENT.md "Who decides"):
 - Make the pass's product and design decisions yourself, the way I have decided before (roadmap Part E, OWNER_FEEDBACK.md). Do not send

@@ -5,7 +5,7 @@ real server. Nothing here has been bought, signed up for or chosen.
 
 ## 1. Your test on screen
 
-Passes 44 to 65 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
+Passes 44 to 66 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
 anything that looks wrong goes into `OWNER_FEEDBACK.md` and is fixed first. "The details" are the sections of `DEV_NOTES.md` named after
 each pass.
 
@@ -25,6 +25,8 @@ Before: `git pull`, **`npm install`** (Pass 65 uses one more package), `npm run 
 **As the office** (`support@heritage.local`)
 - [ ] Add a customer with a location. Set Construction beside Sq Ft; it shows on the location.
 - [ ] The location's **Documents** tab: **Add graph** with a phone photo of a hand-drawn graph. It comes up the right way round and opens large.
+- [ ] Same tab: **New disclosure** -> Termites, existing structure. Fill it in as you would on paper; the amber line shrinks as you go. Preview, then
+      **Print to sign**. Read the PDF against 4 TAC 7.174: the form, your graph, the label and the Consumer Information Sheet are in it. Sign one on paper.
 - [ ] Create a service, place it on the Schedule for the technician, today. Its card covers the time it takes, in the 30-minute, 1-hour and
       2-hour views.
 - [ ] Place a second visit on top of it. You are told what is in the way; go back once, then go ahead. Both cards read Double-booked.

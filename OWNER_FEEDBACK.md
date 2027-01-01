@@ -134,10 +134,11 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
   - "Linear feet is typically a more relavant measurement, as Sq ft only applies to pretreatments. ... Make sure a field exists for both measurents, but keep the requirement as an attributiom in settings for the user admin."
   > **Review (2027-01-01):** DONE — Pass 64, `feature/phase-3-termite-measurements` (roadmap C3.10). Both fields on every termite material but bait; each service type says which one its tickets ask for.
 
-- [ ] **FB-054 — Termite disclosure documents** (owner, in session, 2027-01-01)
+- [x] **FB-054 — Termite disclosure documents** (owner, in session, 2027-01-01)
   - "... along with tda compliant disclosure forms, including a graph, estimate, warranty and chemical details."
   - 2027-01-01: "Yes, add it to the MVP" (the form as one PDF to sign on paper).
   > **Review (2027-01-01, Pass 65):** ACCEPTED — the files it needs are built (`feature/phase-3-stored-files`); the form is Pass 66.
+  > **Review (2027-01-01, Pass 66):** DONE — `feature/phase-3-termite-disclosure` (roadmap C3.11b): estimate, graph, warranty, chemical details, labels and the state's wording in one PDF to sign on paper. Emailing it and drawing the graph in PestFlow are for after MVP.
   > **Review (2027-01-01):** QUALIFIED — scoped, not built; the owner says whether it goes in MVP. Roadmap row C3.11 has the sizes. FB-017 (warranty information) belongs with it.
 
 ## Schedule Board

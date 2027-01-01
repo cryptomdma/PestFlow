@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { DisclosuresPanel } from "@/components/termite-disclosure";
 import { LocationFilesPanel } from "@/components/stored-files";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -5019,6 +5020,7 @@ export default function CustomerDetail() {
 
           {/* Pass 65 (C3.11): the graphs and photos, and the termite disclosures made from them. */}
           <TabsContent value="documents" className="mt-4 space-y-3">
+            <DisclosuresPanel locationId={activeLocationId} key={`disclosures-${activeLocationId}`} />
             <LocationFilesPanel locationId={activeLocationId} />
           </TabsContent>
 

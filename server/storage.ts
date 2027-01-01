@@ -1,4 +1,6 @@
 import type { StoredFileInfo, StoredFileKind } from "@shared/stored-files";
+import { disclosureContentSchema, emptyDisclosureContent, missingFromDisclosure, warrantyWordingOf, type DisclosureContent, type DisclosureDetail, type DisclosureProductLine, type DisclosureSummary, type DisclosureWorkKind } from "@shared/termite-disclosure";
+import { assembleDisclosure, renderDisclosureForm, type DisclosureFormContext } from "./documents/disclosure-pdf";
 import { ticketPeopleOf, type TicketPerson, type TicketPersonInput } from "@shared/pesticide-record";
 import { formatOrgDate, getOrgTimeZone, orgDayKey, orgDayRange, orgDayStart, orgToday, setOrgTimeZone, ORG_TIME_ZONE_SETTING_KEY } from "@shared/org-time";
 import {
@@ -22,7 +24,7 @@ import {
   agreementCancellationPolicies,
   billingPlans,
   appSettings,
-  serviceRecords, productApplications, materialProducts, storedFiles, type StoredFile, targetPests, invoices, invoiceLineItems, invoiceCounters, communications,
+  serviceRecords, productApplications, materialProducts, storedFiles, type StoredFile, termiteDisclosures, type TermiteDisclosure, targetPests, invoices, invoiceLineItems, invoiceCounters, communications,
   payments, paymentApplications, creditMemos, creditApplications,
   billingProfiles, billingProfileTemplates, customerNotes,
   taxRates, taxRules, taxExemptionCertificates,
@@ -827,6 +829,15 @@ export interface AuditLogEntry {
 // passes its `tx` and gets the audit row committed atomically with the
 // mutation it describes.
 type AuditLogWriter = Pick<typeof db, "insert">;
+
+/** Pass 66 (C3.11b): a printed disclosure is what the customer was given. */
+export class DisclosurePrintedError extends Error {
+  readonly status = 409;
+  readonly code = "DISCLOSURE_PRINTED";
+  constructor() {
+    super("This disclosure was printed, so it stays as it is. Make a copy to change it.");
+  }
+}
 
 /** Pass 65 (C3.11a): a checked file (server/documents/file-check.ts) and what it belongs to. */
 export interface AddStoredFileInput {
@@ -2503,6 +2514,14 @@ export interface IStorage {
   getStoredFile(id: string): Promise<StoredFile | undefined>;
   addStoredFile(input: AddStoredFileInput, actor?: AuditActor): Promise<StoredFileInfo | undefined>;
   archiveStoredFile(id: string, actor?: AuditActor): Promise<StoredFileInfo | undefined>;
+  // Pass 66 (C3.11b): the termite disclosures (shared/termite-disclosure.ts).
+  getDisclosures(locationId: string): Promise<DisclosureSummary[]>;
+  getDisclosure(id: string): Promise<DisclosureDetail | undefined>;
+  createDisclosure(locationId: string, input: { workKind?: DisclosureWorkKind; copyOf?: string }, actor: AuditActor): Promise<DisclosureDetail | undefined>;
+  updateDisclosure(id: string, input: { content: DisclosureContent; preparedByUserId: string | null }): Promise<DisclosureDetail | undefined>;
+  printDisclosure(id: string, actor: AuditActor): Promise<DisclosureDetail | undefined>;
+  discardDisclosure(id: string): Promise<boolean>;
+  getDisclosurePdf(id: string): Promise<{ content: Buffer; fileName: string } | undefined>;
   getTargetPests(includeInactive?: boolean): Promise<TargetPest[]>;
   createTargetPest(data: InsertTargetPest): Promise<TargetPest>;
   updateTargetPest(id: string, data: Partial<InsertTargetPest>): Promise<TargetPest | undefined>;
@@ -11510,6 +11529,202 @@ export class DatabaseStorage implements IStorage {
       if (row?.locationId) await this.recordAuditLogTx(tx, { entityType: "location", entityId: row.locationId, action: "file_removed", actor, before: { kind: row.kind, fileName: row.fileName } });
       return row;
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Termite disclosures (Pass 66, C3.11b; shared/termite-disclosure.ts)
+  // ---------------------------------------------------------------------------
+
+  private async disclosureRowTx(reader: DbReader, id: string): Promise<TermiteDisclosure | undefined> {
+    const [row] = await reader.select().from(termiteDisclosures).where(and(eq(termiteDisclosures.orgId, this.orgId), eq(termiteDisclosures.id, id), isNull(termiteDisclosures.discardedAt)));
+    return row;
+  }
+
+  // Everything a draft needs beyond its own row, read once: who and where, the products with their labels, the graphs, the state's
+  // documents, and what is missing. `files` are in the order they go behind the form.
+  private async disclosurePartsTx(reader: DbReader, row: TermiteDisclosure) {
+    const content = disclosureContentSchema.parse(row.content);
+    const workKind = row.workKind as DisclosureWorkKind;
+    const parties = await this.serviceReportPartiesTx(reader, { customerId: row.customerId, locationId: row.locationId, serviceTypeId: null });
+    const preparer = await this.technicianProfileTx(reader, row.preparedByUserId);
+    const preparedBy = preparer ? { name: preparer.displayName, licenseNumber: preparer.licenseId?.trim() || null } : null;
+    const productIds = content.products.map((product) => product.materialProductId);
+    const productRows = productIds.length ? await reader.select({ id: materialProducts.id, name: materialProducts.name, epaRegNumber: materialProducts.epaRegNumber }).from(materialProducts).where(and(eq(materialProducts.orgId, this.orgId), inArray(materialProducts.id, productIds))) : [];
+    const kept: StoredFileInfo[] = await reader.select(this.storedFileInfoColumns).from(storedFiles).where(and(
+      eq(storedFiles.orgId, this.orgId),
+      isNull(storedFiles.archivedAt),
+      or(
+        inArray(storedFiles.kind, ["CONSUMER_INFORMATION_SHEET", "BUILDERS_GUIDE"]),
+        and(eq(storedFiles.kind, "LOCATION_DIAGRAM"), eq(storedFiles.locationId, row.locationId)),
+        productIds.length ? and(eq(storedFiles.kind, "PRODUCT_LABEL"), inArray(storedFiles.materialProductId, productIds)) : undefined,
+      ),
+    ));
+    const products: DisclosureProductLine[] = [];
+    const labels: StoredFileInfo[] = [];
+    for (const entry of content.products) {
+      const product = productRows.find((candidate) => candidate.id === entry.materialProductId);
+      if (!product) continue;
+      const label = kept.find((file) => file.kind === "PRODUCT_LABEL" && file.materialProductId === product.id);
+      if (label) labels.push(label);
+      products.push({ name: product.name, epaRegNumber: product.epaRegNumber?.trim() || null, concentration: entry.concentration, hasLabel: !!label });
+    }
+    const diagrams = content.diagramIds.map((id) => kept.find((file) => file.id === id && file.kind === "LOCATION_DIAGRAM")).filter((file): file is StoredFileInfo => !!file);
+    const consumerSheet = kept.find((file) => file.kind === "CONSUMER_INFORMATION_SHEET");
+    const buildersGuide = workKind === "PRE_CONSTRUCTION" ? kept.find((file) => file.kind === "BUILDERS_GUIDE") : undefined;
+    const pdfDiagrams = diagrams.filter((file) => file.mimeType === "application/pdf");
+    const missing = missingFromDisclosure({
+      workKind,
+      content,
+      business: { address: parties.branding.remitToAddress, phone: parties.branding.remitToPhone, licenseNumber: parties.branding.businessLicenseNumber },
+      propertyAddress: parties.serviceLocation?.address?.trim() || null,
+      products,
+      diagramCount: diagrams.length,
+      preparedBy,
+      hasConsumerSheet: !!consumerSheet,
+      hasBuildersGuide: !!buildersGuide,
+    });
+    return {
+      content, workKind, parties, preparedBy, products, missing,
+      pictures: diagrams.filter((file) => file.mimeType !== "application/pdf"),
+      files: [...pdfDiagrams, ...labels, ...(consumerSheet ? [consumerSheet] : []), ...(buildersGuide ? [buildersGuide] : [])],
+      attached: {
+        diagramPages: pdfDiagrams.reduce((pages, file) => pages + (file.pageCount ?? 1), 0),
+        labels: products.filter((product) => product.hasLabel).map((product) => product.name),
+        consumerSheet: !!consumerSheet,
+        buildersGuide: !!buildersGuide,
+      },
+    };
+  }
+
+  private async storedFileContentsTx(reader: DbReader, ids: readonly string[]): Promise<Array<{ mimeType: string; content: Buffer }>> {
+    if (!ids.length) return [];
+    const rows = await reader.select({ id: storedFiles.id, mimeType: storedFiles.mimeType, contentBase64: storedFiles.contentBase64 }).from(storedFiles).where(and(eq(storedFiles.orgId, this.orgId), inArray(storedFiles.id, [...ids])));
+    return ids.map((id) => rows.find((row) => row.id === id)).filter((row): row is (typeof rows)[number] => !!row).map((row) => ({ mimeType: row.mimeType, content: Buffer.from(row.contentBase64, "base64") }));
+  }
+
+  private async disclosureFormTx(reader: DbReader, row: TermiteDisclosure, draft: boolean) {
+    const parts = await this.disclosurePartsTx(reader, row);
+    const dateForMetadata = parts.content.estimateDate ?? row.createdAt.toISOString().slice(0, 10);
+    const context: DisclosureFormContext = {
+      workKind: parts.workKind,
+      draft,
+      dateForMetadata,
+      branding: parts.parties.branding,
+      customer: { name: parts.parties.customerName, address: parts.parties.billTo?.address ?? null },
+      property: { name: parts.parties.locationName ?? "", address: parts.parties.serviceLocation?.address ?? "" },
+      content: parts.content,
+      products: parts.products,
+      preparedBy: parts.preparedBy,
+      pictures: await this.storedFileContentsTx(reader, parts.pictures.map((file) => file.id)),
+      attached: parts.attached,
+    };
+    return { form: await renderDisclosureForm(context), parts, dateForMetadata };
+  }
+
+  private disclosureSummary(row: TermiteDisclosure, preparedByName: string | null): DisclosureSummary {
+    const content = disclosureContentSchema.parse(row.content);
+    return { id: row.id, workKind: row.workKind as DisclosureWorkKind, status: row.printedAt ? "PRINTED" : "DRAFT", estimateDate: content.estimateDate, priceCents: content.priceCents, preparedByName, printedAt: row.printedAt, updatedAt: row.updatedAt };
+  }
+
+  private async disclosureDetailTx(reader: DbReader, row: TermiteDisclosure): Promise<DisclosureDetail> {
+    const base = { locationId: row.locationId, preparedByUserId: row.preparedByUserId };
+    if (row.printedAt) return { ...this.disclosureSummary(row, row.preparedByName), ...base, content: disclosureContentSchema.parse(row.content), missing: [] };
+    const parts = await this.disclosurePartsTx(reader, row);
+    return { ...this.disclosureSummary(row, parts.preparedBy?.name ?? null), ...base, content: parts.content, missing: parts.missing };
+  }
+
+  async getDisclosures(locationId: string): Promise<DisclosureSummary[]> {
+    const rows = await db.select().from(termiteDisclosures).where(and(eq(termiteDisclosures.orgId, this.orgId), eq(termiteDisclosures.locationId, locationId), isNull(termiteDisclosures.discardedAt))).orderBy(desc(termiteDisclosures.createdAt));
+    const names = new Map<string, string>();
+    for (const id of Array.from(new Set(rows.filter((row) => !row.printedAt).map((row) => row.preparedByUserId)))) {
+      const person = await this.technicianProfileTx(db, id);
+      if (id && person) names.set(id, person.displayName);
+    }
+    return rows.map((row) => this.disclosureSummary(row, row.printedAt ? row.preparedByName : names.get(row.preparedByUserId ?? "") ?? null));
+  }
+
+  async getDisclosure(id: string): Promise<DisclosureDetail | undefined> {
+    const row = await this.disclosureRowTx(db, id);
+    return row ? this.disclosureDetailTx(db, row) : undefined;
+  }
+
+  // A new one starts with today, the location's latest graph, the person writing it when they hold a license, and the warranty wording
+  // of the last one printed of its kind. A copy starts with everything but the date.
+  async createDisclosure(locationId: string, input: { workKind?: DisclosureWorkKind; copyOf?: string }, actor: AuditActor): Promise<DisclosureDetail | undefined> {
+    const [location] = await db.select({ id: locations.id, customerId: locations.customerId }).from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, locationId)));
+    if (!location) return undefined;
+    const source = input.copyOf ? await this.disclosureRowTx(db, input.copyOf) : undefined;
+    if (input.copyOf && source?.locationId !== locationId) return undefined;
+    const workKind = (source?.workKind as DisclosureWorkKind | undefined) ?? input.workKind ?? "POST_CONSTRUCTION";
+    let content: DisclosureContent;
+    let preparedByUserId: string | null = source?.preparedByUserId ?? null;
+    if (source) content = { ...disclosureContentSchema.parse(source.content), estimateDate: orgToday() };
+    else {
+      const [last] = await db.select({ content: termiteDisclosures.content }).from(termiteDisclosures).where(and(eq(termiteDisclosures.orgId, this.orgId), eq(termiteDisclosures.workKind, workKind), isNotNull(termiteDisclosures.printedAt))).orderBy(desc(termiteDisclosures.printedAt)).limit(1);
+      const [graph] = await this.getStoredFiles({ locationId, kinds: ["LOCATION_DIAGRAM"] });
+      content = { ...emptyDisclosureContent(), ...(last ? warrantyWordingOf(disclosureContentSchema.parse(last.content)) : {}), estimateDate: orgToday(), diagramIds: graph ? [graph.id] : [] };
+      const author = await this.technicianProfileTx(db, actor.userId);
+      preparedByUserId = author?.licenseId?.trim() ? author.id : null;
+    }
+    const [row] = await db.insert(termiteDisclosures).values({ orgId: this.orgId, customerId: location.customerId, locationId, workKind, content, preparedByUserId, createdByLabel: actor.actorLabel ?? null }).returning();
+    return this.disclosureDetailTx(db, row);
+  }
+
+  async updateDisclosure(id: string, input: { content: DisclosureContent; preparedByUserId: string | null }): Promise<DisclosureDetail | undefined> {
+    return db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(termiteDisclosures).where(and(eq(termiteDisclosures.orgId, this.orgId), eq(termiteDisclosures.id, id), isNull(termiteDisclosures.discardedAt))).for("update");
+      if (!locked) return undefined;
+      if (locked.printedAt) throw new DisclosurePrintedError();
+      const person = await this.technicianProfileTx(tx, input.preparedByUserId);
+      const [row] = await tx.update(termiteDisclosures).set({ content: input.content, preparedByUserId: person?.id ?? null, updatedAt: new Date() }).where(eq(termiteDisclosures.id, id)).returning();
+      return this.disclosureDetailTx(tx, row);
+    });
+  }
+
+  // Printed once: the form is stored as it stands, with who prepared it and which files go behind it. Nothing missing stops it.
+  async printDisclosure(id: string, actor: AuditActor): Promise<DisclosureDetail | undefined> {
+    return db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(termiteDisclosures).where(and(eq(termiteDisclosures.orgId, this.orgId), eq(termiteDisclosures.id, id), isNull(termiteDisclosures.discardedAt))).for("update");
+      if (!locked) return undefined;
+      if (locked.printedAt) throw new DisclosurePrintedError();
+      const { form, parts } = await this.disclosureFormTx(tx, locked, false);
+      const [document] = await tx.insert(documents).values({ orgId: this.orgId, kind: "TERMITE_DISCLOSURE", customerId: locked.customerId, locationId: locked.locationId, generatedByUserId: actor.userId ?? null, generatedByLabel: actor.actorLabel ?? null, contentHash: createHash("sha256").update(form).digest("hex"), contentBase64: form.toString("base64"), mimeType: "application/pdf" }).returning({ id: documents.id });
+      const [row] = await tx.update(termiteDisclosures).set({
+        documentId: document.id,
+        attachedFileIds: parts.files.map((file) => file.id),
+        preparedByName: parts.preparedBy?.name ?? null,
+        preparedByLicense: parts.preparedBy?.licenseNumber ?? null,
+        printedAt: new Date(),
+        printedByLabel: actor.actorLabel ?? null,
+        updatedAt: new Date(),
+      }).where(eq(termiteDisclosures.id, id)).returning();
+      await this.recordAuditLogTx(tx, { entityType: "location", entityId: row.locationId, action: "disclosure_printed", actor, after: { workKind: row.workKind, estimateDate: parts.content.estimateDate, priceCents: parts.content.priceCents, preparedBy: parts.preparedBy?.name ?? null } });
+      return this.disclosureDetailTx(tx, row);
+    });
+  }
+
+  /** A draft only; a printed one is a record. */
+  async discardDisclosure(id: string): Promise<boolean> {
+    const row = await this.disclosureRowTx(db, id);
+    if (!row) return false;
+    if (row.printedAt) throw new DisclosurePrintedError();
+    const gone = await db.update(termiteDisclosures).set({ discardedAt: new Date() }).where(and(eq(termiteDisclosures.orgId, this.orgId), eq(termiteDisclosures.id, id), isNull(termiteDisclosures.printedAt), isNull(termiteDisclosures.discardedAt))).returning({ id: termiteDisclosures.id });
+    return gone.length > 0;
+  }
+
+  async getDisclosurePdf(id: string): Promise<{ content: Buffer; fileName: string } | undefined> {
+    const row = await this.disclosureRowTx(db, id);
+    if (!row) return undefined;
+    const estimateDate = disclosureContentSchema.parse(row.content).estimateDate ?? row.createdAt.toISOString().slice(0, 10);
+    const fileName = `termite-disclosure-${estimateDate}${row.printedAt ? "" : "-draft"}.pdf`;
+    if (row.printedAt && row.documentId) {
+      const [document] = await db.select({ contentBase64: documents.contentBase64 }).from(documents).where(and(eq(documents.orgId, this.orgId), eq(documents.id, row.documentId)));
+      if (!document) return undefined;
+      const files = await this.storedFileContentsTx(db, (row.attachedFileIds as string[] | null) ?? []);
+      return { content: await assembleDisclosure(Buffer.from(document.contentBase64, "base64"), files, estimateDate), fileName };
+    }
+    const { form, parts } = await this.disclosureFormTx(db, row, true);
+    return { content: await assembleDisclosure(form, await this.storedFileContentsTx(db, parts.files.map((file) => file.id)), estimateDate), fileName };
   }
 
   // Pass 20 (C3.4a): a product's default unit, allowed areas and default
