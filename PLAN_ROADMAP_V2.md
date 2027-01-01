@@ -408,6 +408,7 @@ so every field action is a route and every screen is data from a read — no pag
 | C3.10 (**Pass 64**) — **done** (`feature/phase-3-termite-measurements`, 2027-01-01; see "Shipped in Pass 64" at the end of Part D) | **Linear feet on termite work**: a linear feet field beside the square feet one on each product, on the ticket, Ticket Review, the service report and the "not recorded yet" line; which one is asked for is set per service type by an admin. | FB-053 | C3.9 | no |
 | C3.11 | **Termite disclosure documents** (4 TAC 7.174, read 2027-01-01 from the Department of Agriculture's own copy; the license holder judges it). What goes with every written termite estimate: the business and the property; a diagram with the perimeter, the activity, the areas to be treated, the conducive conditions and the construction; the label of each product; the warranty; the concentration or the number of bait stations; fixed statements and definitions in 8-point type; the consumer information sheet (7.147); an approval signature by a certified applicator or licensed termite technician; kept two years. A re-treatment needs the label, a diagram and the sheet. **What is missing underneath**: PestFlow stores no uploaded file (no diagram, photo or label), has no estimate, and takes no drawn signature. **Sizes**: (a) stored files - a diagram or photo on a location, a label on a product - one pass; (b) the disclosure itself - a form on the location that fills in what is known, the price, the treatment, the warranty, printed as one PDF with the labels and the sheet behind it - one large pass or two; (c) emailing it and keeping the customer's acceptance - one pass; (d) drawing the graph inside PestFlow instead of uploading one - its own pass, last. **In MVP since 2027-01-01 (owner: "Yes, add it to the MVP"): (a) and (b), signed on paper.** (c) and (d) after. | FB-054, FB-017 | C3.10 | - |
 | C3.11a (**Pass 65**) — **done** (`feature/phase-3-stored-files`, 2027-01-01; see "Shipped in Pass 65" at the end of Part D) | **Files people add**: a graph or photo on a location, a label on a product, the Department's two documents on the organization; in the database. | FB-054 | C3.10 | no |
+| C3.11b (**Pass 66**) — **done** (`feature/phase-3-termite-disclosure`, 2027-01-01; see "Shipped in Pass 66" at the end of Part D) | **The termite disclosure** as one PDF to sign on paper: four kinds, the state's wording, the graph, the labels and the state's documents behind it. Left for after MVP: emailing it with the customer's acceptance, drawing the graph in PestFlow, making the service from it. | FB-054 | C3.11a | no |
 
 ### Phase 4 — Scheduling and dispatch (D8's deferred scheduling pass, split)
 
@@ -7062,6 +7063,24 @@ Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `n
 counts; 36 API assertions, 14 driving the real client in jsdom; Passes 57 (454 and 124), 62 (52) and 64 (22) re-run, 0 failed; 61 (34 of 35 - it counts the permissions of each role, which are one more now). **Not run**: a real browser - the
 shrinking and turning of a phone photo happens there and nowhere else; the owner's database.
 
+**Shipped in Pass 66** (`feature/phase-3-termite-disclosure`, 2027-01-01) — the C3.11b row as built. Decisions in Part E, "Decisions of 2027-01-01 for Passes 65 and 66".
+Signatures:
+
+```ts
+// shared/termite-disclosure.ts: disclosureContentSchema (strict), missingFromDisclosure() -> string[], DISCLOSURE_STATEMENTS (the rule's words), warrantyWordingOf
+// termite_disclosures (server/disclosure-bootstrap.ts): location, work_kind, content jsonb, prepared_by_*, document_id, attached_file_ids, printed_at, discarded_at
+// server/documents/disclosure-pdf.ts: renderDisclosureForm(context) (PDFKit), assembleDisclosure(form, files, date) (pdf-lib)
+// GET / POST /api/locations/:id/disclosures { workKind } | { copyOf }; GET / PATCH /api/disclosures/:id; POST .../print, .../discard; GET .../pdf
+//   all PREPARE_DISCLOSURES; 409 DISCLOSURE_PRINTED on a change to a printed one
+// documents.kind TERMITE_DISCLOSURE holds the form alone; the enclosures stay in stored_files and are put behind it at each opening
+// client/src/components/termite-disclosure.tsx: DisclosuresPanel, on the location's Documents tab
+```
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `npm run check` and `npm run build` clean; double boot with unchanged
+counts; 55 API assertions (each statement in the PDF, the order of the enclosures, the same bytes after the branding, the label, the license and the graphs changed), 21
+driving the real client in jsdom; the printed pages looked at as images; Passes 57 (454 and 124), 62 (52), 63 (38), 64 (22) and 65 (36 and 14) re-run, 0 failed.
+**Not run**: a real browser; a real manufacturer's label; the owner's database.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7860,3 +7879,9 @@ The owner put the disclosure in MVP as a PDF to sign on paper. The rest is the s
 | 4 | Removing archives | The disclosure it went out with is kept two years |
 | 5 | One permission covers the files and the disclosure, and a technician has it | The rule has a licensed technician or applicator write the estimate |
 | 6 | One new tab, Documents, on the location | The disclosure goes there too, so nothing is added to a crowded screen |
+| 7 | Printing fixes the form; a change is a copy | What the customer was given can be shown two years later, to the byte |
+| 8 | Something missing is named, never blocked | Pass 62's rule for the ticket; the license holder judges the form |
+| 9 | The state's statements are in the program, in the rule's own words | They must be there and must not be edited; the version read is named in the file |
+| 10 | The warranty's wording carries over from the last one of its kind | It is the longest thing to type and the one that rarely changes |
+| 11 | The preparer is anybody with a license number on their user | PestFlow does not know a license's category |
+| 12 | It makes no service, price or invoice | One pass, one thing; booking the work stays where it is |

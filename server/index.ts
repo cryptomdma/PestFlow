@@ -33,6 +33,7 @@ import { loadOrgTimeZone } from "./org-time-zone";
 import { requireProductionReady } from "./production-start";
 import { bootstrapDocuments } from "./document-bootstrap";
 import { bootstrapProductionValueLedger } from "./production-value-ledger-bootstrap";
+import { bootstrapDisclosures } from "./disclosure-bootstrap";
 import { bootstrapStoredFiles } from "./stored-files-bootstrap";
 
 const app = express();
@@ -147,6 +148,7 @@ app.use((req, res, next) => {
   await bootstrapPayments().catch((e) => console.error("Payments bootstrap error:", e));
   await bootstrapStoredFiles().catch((e) => console.error("Stored files bootstrap error:", e));
   await bootstrapDocuments().catch((e) => console.error("Document bootstrap error:", e));
+  await bootstrapDisclosures().catch((e) => console.error("Disclosure bootstrap error:", e));
   await bootstrapProductionValueLedger().catch((e) => console.error("Production value ledger bootstrap error:", e));
   await bootstrapTax().catch((e) => console.error("Tax bootstrap error:", e));
   await bootstrapBillingRun().catch((e) => console.error("Billing run bootstrap error:", e));

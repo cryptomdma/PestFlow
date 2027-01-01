@@ -1,6 +1,7 @@
 import { getOrgTimeZone, isTimeZone, orgDayStart, orgToday } from "@shared/org-time";
 import express, { type Express } from "express";
 import { LOCATION_FILE_KINDS, MAX_STORED_FILE_BYTES, ORGANIZATION_FILE_KINDS, cleanFileName, describeFileSize, type StoredFileKind } from "@shared/stored-files";
+import { DISCLOSURE_WORK_KINDS, disclosureContentSchema } from "@shared/termite-disclosure";
 import { StoredFileRefused, checkStoredFile } from "./documents/file-check";
 import { createServer, type Server } from "http";
 import {
@@ -41,7 +42,7 @@ import { BATCH_EMAIL_MAX_INVOICES, EMAIL_ADDRESS_MAX, EMAIL_LOG_MAX_LIMIT, EMAIL
 import { ZodError, z } from "zod";
 import type { Request } from "express";
 import { requirePermission } from "./auth";
-import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PaymentReturnError, PlacementRefusedError, VisitConflictError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
+import { AgreementTypeError, AppointmentCrewError, AppointmentDispositionError, BillingDefaultsError, BillingProfileError, ContactError, DispatchBoardSettingsError, DraftInvoiceDecisionRequiredError, HistoryRevertError, OpportunityAssignmentError, PaymentChargeError, PaymentMethodError, PaymentReturnError, PlacementRefusedError, VisitConflictError, DisclosurePrintedError, PrefinalizationIssueError, RoleProfileError, ServiceCompositionError, ServiceKindError, StatementRefusedError, TechnicianPreferenceError, TicketEditError, TicketLockedError, TicketReopenError, UserError, VisitBillingDraftError, createOrgScopedStorage, findPaymentProviderAccountOrgId } from "./storage";
 import { PaymentProviderError } from "./integrations/payments/types";
 import { AUTO_CHARGE_AUTHORIZATION_METHODS, AUTO_CHARGE_AUTHORIZATION_NOTE_MAX, PAYMENT_METHOD_CARDHOLDER_NAME_MAX, PAYMENT_METHOD_CONFIGURATION_ID_PATTERN, PAYMENT_METHOD_NICKNAME_MAX, PAYMENT_PROVIDER_MODES } from "@shared/payment-methods";
 import { registerPublicPayRoutes } from "./public-pay-routes";
@@ -3848,6 +3849,41 @@ export async function registerRoutes(
     if (!kind.success) return res.status(400).json({ message: "Say whether it is a graph or a photo" });
     await storeFile(req, res, { kind: kind.data, locationId: req.params.id }).catch(next);
   });
+
+  // ---- Termite disclosures (Pass 66, C3.11b; shared/termite-disclosure.ts). A draft is changed and discarded; a printed one is neither.
+  const canDisclose = requirePermission(PERMISSIONS.PREPARE_DISCLOSURES);
+  const answerDisclosure = (handler: (req: Request<any>, res: any) => Promise<unknown>): RequestHandler<any> => async (req, res, next) => {
+    try {
+      const result = await handler(req, res);
+      if (res.headersSent) return;
+      if (!result) return res.status(404).json({ message: "Disclosure not found" });
+      res.json(result);
+    } catch (e: any) {
+      if (e instanceof ZodError) return handleZodError(res, e);
+      if (e instanceof DisclosurePrintedError) return res.status(e.status).json({ code: e.code, message: e.message });
+      next(e);
+    }
+  };
+  app.get("/api/locations/:id/disclosures", canDisclose, answerDisclosure((req) => req.storage.getDisclosures(req.params.id)));
+  app.post("/api/locations/:id/disclosures", canDisclose, answerDisclosure(async (req, res) => {
+    const body = z.object({ workKind: z.enum(DISCLOSURE_WORK_KINDS).optional(), copyOf: z.string().min(1).optional() }).strict().parse(req.body);
+    const created = await req.storage.createDisclosure(req.params.id, body, getAuditActor(req));
+    if (created) res.status(201).json(created);
+    return created;
+  }));
+  app.get("/api/disclosures/:id", canDisclose, answerDisclosure((req) => req.storage.getDisclosure(req.params.id)));
+  app.patch("/api/disclosures/:id", canDisclose, answerDisclosure((req) => req.storage.updateDisclosure(req.params.id, z.object({ content: disclosureContentSchema, preparedByUserId: z.string().min(1).nullable() }).strict().parse(req.body))));
+  app.post("/api/disclosures/:id/print", canDisclose, answerDisclosure((req) => req.storage.printDisclosure(req.params.id, getAuditActor(req))));
+  app.post("/api/disclosures/:id/discard", canDisclose, answerDisclosure(async (req) => (await req.storage.discardDisclosure(req.params.id)) && { discarded: true }));
+  app.get("/api/disclosures/:id/pdf", canDisclose, answerDisclosure(async (req, res) => {
+    const pdf = await req.storage.getDisclosurePdf(req.params.id);
+    if (pdf) {
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `${req.query.download === "1" ? "attachment" : "inline"}; filename="${pdf.fileName}"`);
+      res.send(pdf.content);
+    }
+    return pdf;
+  }));
 
   app.get("/api/product-labels", async (req, res) => {
     res.json(await req.storage.getStoredFiles({ kinds: ["PRODUCT_LABEL"] }));

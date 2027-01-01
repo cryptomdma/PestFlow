@@ -1689,6 +1689,29 @@ export const storedFiles = pgTable("stored_files", {
 });
 export type StoredFile = typeof storedFiles.$inferSelect;
 
+// Pass 66 (PLAN_ROADMAP_V2.md C3.11b): a termite disclosure - shared/termite-disclosure.ts. A draft until it is printed; then its form is a
+// TERMITE_DISCLOSURE document, the files behind it are named, and it changes no more.
+export const termiteDisclosures = pgTable("termite_disclosures", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orgId: varchar("org_id").notNull(),
+  customerId: varchar("customer_id").notNull().references(() => customers.id),
+  locationId: varchar("location_id").notNull().references(() => locations.id),
+  workKind: text("work_kind").notNull(),
+  content: jsonb("content").notNull(),
+  preparedByUserId: varchar("prepared_by_user_id"),
+  preparedByName: text("prepared_by_name"),
+  preparedByLicense: text("prepared_by_license"),
+  documentId: varchar("document_id").references(() => documents.id),
+  attachedFileIds: jsonb("attached_file_ids"),
+  printedAt: timestamp("printed_at"),
+  printedByLabel: text("printed_by_label"),
+  discardedAt: timestamp("discarded_at"),
+  createdByLabel: text("created_by_label"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+export type TermiteDisclosure = typeof termiteDisclosures.$inferSelect;
+
 // Append-only, immutable comp basis ledger - PLAN_BILLING_V1.md §1.6.2:
 // "PestFlow computes earnings. QuickBooks pays them." Phase 1 builds only
 // this basis; the comp-plan/rate engine that reads it is Phase 2/3. Never

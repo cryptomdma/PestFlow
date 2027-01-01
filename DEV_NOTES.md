@@ -667,6 +667,18 @@ permission `prepare_disclosures`, granted to the four built-in roles. No new env
 - A PDF locked against copying is refused with what to do about it. Many manufacturers' labels are locked: open it, print it to PDF, add that.
 - Settings -> Roles: **Graphs and termite disclosures**. A role you made yourselves does not have it ticked.
 
+### The termite disclosure - Pass 66 (C3.11b)
+
+**Restart `npm run dev:full` after the merge** (and `npm install`, if you have not since Pass 65). One line on the first restart: the table `termite_disclosures`. No new env.
+
+**What to check by hand** (simulated browser only so far; the PDF itself was looked at):
+- A location -> **Documents** -> **New disclosure**, one of four kinds. It starts with today, the location's latest graph and, if you have a license number, you as the preparer.
+- The amber line says what the form does not have yet. Nothing is blocked. **Preview** opens the draft with DRAFT at the foot of each page.
+- **Print to sign** asks once, then the form is fixed. Open PDF gives the same pages later, whatever has changed since. **Copy to a new one** to change it.
+- The warranty's wording comes along from the last one printed of the same kind. Check it each time.
+- The price is one figure; say in "About the price" whether tax is on top. It makes no service and no invoice.
+- If the browser blocks the new window, allow pop-ups for PestFlow; the PDF is also under Open PDF.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

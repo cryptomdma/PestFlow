@@ -276,7 +276,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   manage_agreements: "Create, change and cancel agreements.",
   view_billing: "Open invoices, payments, credits, statements and reports, balances included. A visit's own price and what is due today show without it.",
   view_balances: "See what a customer owes, how old it is and money on account - on the customer and on the visit in the Tech View. Opens no invoice, payment or report.",
-  prepare_disclosures: "Add a graph or a photo to a location, and write its termite disclosure. Everybody who can open the customer sees them.",
+  prepare_disclosures: "Add a graph or a photo to a location, and write, print and open its termite disclosures. The graphs and photos are open to everybody who can open the customer.",
   manage_settings: "Every Settings card - reference lists, templates, zones, rules, role profiles, users and technicians, the payment provider.",
 };
 

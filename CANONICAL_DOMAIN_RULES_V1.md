@@ -1263,6 +1263,20 @@ Information Sheet, the guide for builders and consumers) to the organization. Th
 new one takes the old one's place. Removing or replacing archives; nothing is deleted, because what went out with a disclosure may have to be
 shown for two years. Everybody who can open the customer can open its files. A file is checked when it is added: a PDF, JPEG or PNG that can be printed.
 
+### Canonical rule — the termite disclosure (Pass 66; owner, 2027-01-01)
+
+A written estimate for termite or related work goes out with what 4 TAC 7.174 lists (read whole on 2027-01-01 as published by Cornell's Legal Information Institute, amended
+effective 2023-01-16, with the Department's two sample forms of 07/30/2010). One disclosure belongs to one location and is one of four kinds: termites in
+an existing structure, a pretreatment, drywood termites or beetles, a re-treatment for an existing customer. It is a draft until it is printed. Printing stores the form and the list of
+files behind it - graphs, each product's label, the Consumer Information Sheet, for a pretreatment the builders guide - and nothing about it changes
+after that: a change is a copy. The same PDF comes together every time it is opened. The state's statements and definitions are printed in the rule's own words, at 9 point; they are
+not to be reworded. The signature lines are blank: signing is the license holder's. PestFlow names what the form does not have and blocks nothing, and
+an empty list is not a statement that the form complies.
+
+What the rule asks and PestFlow does not see: whether the graph shows the measurements, the activity and the areas to be treated; whether the license is in the termite
+category; the signed copy, which is the paper - it is kept two years (a photo of it can go on the location). A copy of the rule on the Department's own
+site also has a part on treating trees that the amended text does not; there is no form for it. The sample form has the contractor sign the builders guide itself.
+
 ### Canonical rule — lockdown after posting (PLAN_BILLING_V1.1 D9, enforced server-side in Pass 16)
 
 A posted ticket is **locked from the technician**: a re-post over a ticket in office review
