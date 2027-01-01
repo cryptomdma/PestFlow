@@ -405,6 +405,8 @@ so every field action is a route and every screen is data from a read — no pag
 | C3.7 (**Pass 24**) — **done** (`feature/phase-3-service-designation-callbacks`, 2026-09-27; see "Shipped in Pass 24" at the end of Part D) | **Service designation + callback attribution** — `ServiceType.category` (CALLBACK / PRODUCTION / SERVICE) in Settings, instance designation on Service defaulted from the type, a required "answers Service …" link on a CALLBACK chosen at scheduling; production basis and invoice $0 read the designation instead of the slot counter. Canon §10. Its urgency in `CURRENT_FOCUS.md` came from plan-less agreements billing per visit; that drops once Pass 12 lands, so it sequences after it (COD-plan callbacks remain the case it fixes). As built: the new thing is the **work kind** (`serviceTypes.workKind` / `services.workKind`, `shared/service-kind.ts`) - `category` already existed as free text and "designation" is the billing badge's word; the link is `services.answersServiceId` (same location, COMPLETED, not a callback); the override is the price's permission, frozen once the ticket is finalized or the visit invoiced, audited `work_kind_changed`; the slot counter is gone (an extra visit credits the per-visit value); an unpriced callback reads "warranty callback - no charge" on every plan and a priced one bills "callback" on every plan; the type routes' writes are MANAGE_SETTINGS. | (roadmap note in canon) | C2.2 | — |
 | C3.8 (**Pass 59**) — **done** (`feature/phase-3-ticket-review`, 2026-12-27; see "Shipped in Pass 59" at the end of Part D) | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
 | C3.9 (**Pass 62**) — **done** (`feature/phase-3-state-pesticide-record`, 2026-12-31; see "Shipped in Pass 62" at the end of Part D) | **The state pesticide record**: the business's TPCL number, everyone on the job with their license, square feet treated on termite work, on the ticket and the service report; the TPCL number on invoices. Left out, for the owner to ask for: barrier and preconstruction fields, a list of records for a period. | (owner, 2026-12-31) | C3.5 | no |
+| C3.10 (**Pass 64**) — **done** (`feature/phase-3-termite-measurements`, 2027-01-01; see "Shipped in Pass 64" at the end of Part D) | **Linear feet on termite work**: a linear feet field beside the square feet one on each product, on the ticket, Ticket Review, the service report and the "not recorded yet" line; which one is asked for is set per service type by an admin. | FB-053 | C3.9 | no |
+| C3.11 | **Termite disclosure documents** (4 TAC 7.174, read 2027-01-01 from the Department of Agriculture's own copy; the license holder judges it). What goes with every written termite estimate: the business and the property; a diagram with the perimeter, the activity, the areas to be treated, the conducive conditions and the construction; the label of each product; the warranty; the concentration or the number of bait stations; fixed statements and definitions in 8-point type; the consumer information sheet (7.147); an approval signature by a certified applicator or licensed termite technician; kept two years. A re-treatment needs the label, a diagram and the sheet. **What is missing underneath**: PestFlow stores no uploaded file (no diagram, photo or label), has no estimate, and takes no drawn signature. **Sizes**: (a) stored files - a diagram or photo on a location, a label on a product - one pass; (b) the disclosure itself - a form on the location that fills in what is known, the price, the treatment, the warranty, printed as one PDF with the labels and the sheet behind it - one large pass or two; (c) emailing it and keeping the customer's acceptance - one pass; (d) drawing the graph inside PestFlow instead of uploading one - its own pass, last. Unscheduled: the owner says whether it is in MVP. | FB-054, FB-017 | C3.10 | In MVP or after; upload or draw the graph; who signs, and how |
 
 ### Phase 4 — Scheduling and dispatch (D8's deferred scheduling pass, split)
 
@@ -7023,6 +7025,24 @@ browser - jsdom has no layout, so the columns and lines are checked and the look
 Passes 49 to 54, whose fixtures place visits on top of each other and now need `confirmConflicts: true`.
 
 
+**Shipped in Pass 64** (`feature/phase-3-termite-measurements`, 2027-01-01) — the C3.10 row as built (FB-053). Decisions in Part E, "Decisions of 2027-01-01 for
+Pass 64". Signatures:
+
+```ts
+// product_applications.area_treated_linear_ft integer; service_types.treatment_measurement text NOT NULL DEFAULT 'AUTO'
+// shared/pesticide-record.ts: TREATMENT_MEASUREMENTS (AUTO | LINEAR_FT | SQUARE_FT | EITHER | BOTH | NONE), measurementAskedFor(work) -> the setting with
+//   AUTO worked out; missingFromPesticideRecord takes measurement (was termiteWork); describeAreaTreated takes the row
+// POST / PATCH /api/service-types take treatmentMeasurement (MANAGE_SETTINGS); ticket bodies take areaTreatedLinearFt, a whole number of at least 1
+```
+
+Behavior. The setting is read live, so an open ticket follows a change; nothing about it is stored on the ticket. Both fields show on termite
+work whatever is asked, and the one not asked for reads "(optional)".
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `npm run check` and `npm run build` clean; double boot with
+unchanged counts; 22 API assertions, 19 on the pure functions, 27 driving the real client in jsdom (the ticket, the review, the office's edit, the
+setting); Passes 56 (108), 57 (450 and 124), 62 (52) and 63 (38) re-run, 0 failed. **Not run**: a real browser; the owner's database; the smoke
+scripts of Passes 49 to 54.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7795,3 +7815,16 @@ The owner asked for both in FB-020 (2026-10-03) and put them in MVP on 2026-12-3
 | 5 | A card fills whole columns rather than exact minutes | A 30-minute visit stays readable in the 2-hour view |
 | 6 | Adding a service to a visit still tells instead of asking | Pass 29's rule for the office |
 | 7 | No drive time between visits | That is distance scheduling, after MVP |
+
+### Decisions of 2027-01-01 for Pass 64 (C3.10, linear feet)
+
+The owner asked for both fields and for the requirement to be an admin's setting. The rest is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | The setting is on the service type, not one for the whole business | A barrier and a pretreatment are different services, and each has its unit |
+| 2 | Automatic is the default: linear feet on termite work, square feet on a pretreatment | The owner's own words; no type has to be set up first |
+| 3 | "Asked for" means the amber line names it; it never stops a post | Pass 62's rule: the ticket says what is missing, and a technician in the field is not stuck |
+| 4 | The fixed-unit wording of 4 TAC 7.144(b)(1) is reported to the owner, not enforced | The license holder judges it; "Linear and square feet" is one choice away |
+| 5 | Tickets already posted with square feet only now read as missing linear feet until finalized | They are test data, and the setting can say "either" |
+| 6 | No linear feet on the location yet | It is the diagram's perimeter, so it goes with the disclosure (C3.11) |

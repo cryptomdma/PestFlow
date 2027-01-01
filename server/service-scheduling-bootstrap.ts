@@ -209,6 +209,9 @@ export async function bootstrapServiceSchedulingFoundation(): Promise<void> {
   await db.execute(sql`ALTER TABLE service_records ADD COLUMN IF NOT EXISTS business_license_number text`);
   await db.execute(sql`ALTER TABLE service_records ADD COLUMN IF NOT EXISTS other_people jsonb`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS area_treated_sqft integer`);
+  // Pass 64: linear feet beside them, and which one a service type asks for. Nothing stored changes.
+  await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS area_treated_linear_ft integer`);
+  await db.execute(sql`ALTER TABLE service_types ADD COLUMN IF NOT EXISTS treatment_measurement text NOT NULL DEFAULT 'AUTO'`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS material_products_active_idx ON material_products (is_active)`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS material_product_id varchar REFERENCES material_products(id)`);
   await db.execute(sql`ALTER TABLE product_applications ADD COLUMN IF NOT EXISTS dilution_label text`);

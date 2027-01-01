@@ -144,8 +144,9 @@ export interface ServiceReportMaterialLine {
   device: string | null;
   applicationAreas: string[];
   targetPests: string[];
-  /** Pass 62 (C3.9). */
+  /** Pass 62 (C3.9), Pass 64. */
   areaTreatedSqft: number | null;
+  areaTreatedLinearFt: number | null;
   activeIngredientAmount: string | null;
 }
 

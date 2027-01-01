@@ -265,7 +265,7 @@ export function drawServiceReport(doc: Doc, context: ServiceReportDocumentContex
           amountCell(line),
           dilutionCell(line),
           methodCell(line),
-          [listCell(line.applicationAreas), describeAreaTreated(line.areaTreatedSqft)].filter((part) => part && part !== "-").join("\n") || "-",
+          [listCell(line.applicationAreas), describeAreaTreated(line)].filter((part) => part && part !== "-").join("\n") || "-",
           listCell(line.targetPests),
         ],
       })),

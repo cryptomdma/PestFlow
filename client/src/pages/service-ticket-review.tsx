@@ -1,5 +1,5 @@
 import { PesticideRecordGaps, useBusinessLicenseNumber } from "@/components/pesticide-record";
-import { describeAreaTreated, describeTicketPerson, isTermiteWork, ticketPeopleOf } from "@shared/pesticide-record";
+import { describeAreaTreated, describeTicketPerson, measurementAskedFor, ticketPeopleOf } from "@shared/pesticide-record";
 import { orgDayKey, orgToday } from "@shared/org-time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -825,7 +825,7 @@ export default function ServiceTicketReview() {
                       <div key={material.id} className="rounded-md bg-muted/20 p-2 text-sm">
                         <p className="font-medium">{material.productName}</p>
                         <p className="text-xs text-muted-foreground">
-                          {[material.epaRegNumber && `EPA ${material.epaRegNumber}`, material.dilutionLabel, material.amountApplied && `${material.amountApplied} ${material.unit || ""}`.trim(), formatApplicationAreas(material), formatTargetPests(material) && `Pests: ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`, describeAreaTreated(material.areaTreatedSqft)].filter(Boolean).join(" | ")}
+                          {[material.epaRegNumber && `EPA ${material.epaRegNumber}`, material.dilutionLabel, material.amountApplied && `${material.amountApplied} ${material.unit || ""}`.trim(), formatApplicationAreas(material), formatTargetPests(material) && `Pests: ${formatTargetPests(material)}`, material.activeIngredientAmount && `AI ${material.activeIngredientAmount}`, describeAreaTreated(material)].filter(Boolean).join(" | ")}
                         </p>
                         {material.applicationMethod ? <p className="text-xs text-muted-foreground">Method: {material.applicationMethod}</p> : null}
                       </div>
@@ -841,7 +841,8 @@ export default function ServiceTicketReview() {
                   technicianLicenseNumber: selectedRecord.technicianLicenseNumber,
                   otherPeople: ticketPeopleOf(selectedRecord),
                   targetPests: selectedRecord.targetPests,
-                  termiteWork: isTermiteWork({
+                  measurement: measurementAskedFor({
+                    treatmentMeasurement: serviceTypeById.get(selectedRecord.serviceTypeId ?? "")?.treatmentMeasurement,
                     serviceTypeName: serviceTypeById.get(selectedRecord.serviceTypeId ?? "")?.name,
                     serviceTypeCategory: serviceTypeById.get(selectedRecord.serviceTypeId ?? "")?.category,
                     targetPests: selectedRecord.targetPests,

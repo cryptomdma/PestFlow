@@ -643,6 +643,17 @@ follow, part 1 for the test on screen.
 - A visit with a support technician is checked for them too.
 - To double-book on purpose, click the strip under the card.
 
+### Linear feet on termite work - Pass 64 (C3.10)
+
+**Restart `npm run dev:full` after the merge.** Two columns are added on the first restart, silently. No new env; nothing stored changes.
+
+**What to check by hand** (simulated browser only so far):
+- A termite ticket: each material but bait has **Linear Feet Treated** and, beside it, **Square Feet Treated (optional)**. Leave the first
+  empty and the amber line says so; posting is never stopped. Both print on the service report, under the product's areas.
+- Settings -> Service Types -> a type -> **Area Treated**: Automatic, Linear feet, Square feet, Linear or square feet, Linear and square feet, Not
+  asked for. Only someone with Manage Settings can change it. Open tickets follow the setting at once.
+- Automatic reads "pretreat", "pre-treat" or "preconstruction" in the type's name or category as a pretreatment, which asks for square feet.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

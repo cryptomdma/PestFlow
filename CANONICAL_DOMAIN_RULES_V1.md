@@ -1243,7 +1243,11 @@ The ticket is where Texas's record of a pesticide use is kept (4 TAC 7.144, read
 Institute and in the Department of Agriculture's 2021 draft; the license holder, not this document, says what the rule asks). Copied onto the ticket at the
 post, beside the technician's name and license: the business's license number (`businessLicenseNumber`) and everyone else on the job
 (`otherPeople`: name, license, applied / supervised / in training), the visit's support crew unless the ticket names others. Each
-product row may carry the square feet treated (`areaTreatedSqft`), asked for on termite work other than bait. A copied name or
+product row may carry how much was treated, in linear feet (`areaTreatedLinearFt`), square feet (`areaTreatedSqft`) or both. Which one a ticket
+is asked for is the service type's setting (`treatmentMeasurement`; Pass 64, owner, 2027-01-01): Automatic asks for linear feet on termite
+work and square feet on a pretreatment, and an admin may choose linear, square, either, both or neither. Bait is never asked. The rule's own
+words name "square feet" as its example of the unit, and linear feet only for a physical barrier (4 TAC 7.144(b)(1) and (2)); which unit is right
+for a job is the license holder's to say. A copied name or
 license never changes with the profile; one that was blank fills in at the ticket's next write. The ticket and Ticket Review say what is not
 recorded yet (`shared/pesticide-record.ts`); nothing is blocked, and an empty list is not a statement that the record complies.
 

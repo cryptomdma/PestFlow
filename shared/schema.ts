@@ -318,6 +318,9 @@ export const serviceTypes = pgTable("service_types", {
   // Existing rows were defaulted to SERVICE by the Pass 24 migration
   // (service-scheduling-bootstrap); the office sets the rest in Settings.
   workKind: text("work_kind").notNull().default("SERVICE"),
+  // Pass 64 (owner, 2027-01-01): which measurement a ticket of this type is asked for (shared/pesticide-record.ts
+  // TREATMENT_MEASUREMENTS). AUTO is linear feet on termite work and square feet on a pretreatment.
+  treatmentMeasurement: text("treatment_measurement").notNull().default("AUTO"),
 });
 
 // Pass 38 (PLAN_ROADMAP_V2.md C5.7; Part E answer 2): the `technicians` table
@@ -1066,8 +1069,10 @@ export const productApplications = pgTable("product_applications", {
   // rule). service_records.targetPests is the ticket's own picks plus every
   // row's pests, derived by storage whenever a ticket is posted or edited.
   targetPests: text("target_pests").array(),
-  // Pass 62 (C3.9): the area this product was put on, in square feet - asked for on termite work other than bait.
+  // Pass 62 (C3.9), Pass 64: how much this product was put on, in square feet and in linear feet. Which one a ticket is
+  // asked for is the service type's treatmentMeasurement; never on bait.
   areaTreatedSqft: integer("area_treated_sqft"),
+  areaTreatedLinearFt: integer("area_treated_linear_ft"),
   notes: text("notes"),
 });
 

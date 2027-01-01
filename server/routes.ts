@@ -74,7 +74,7 @@ import {
 } from "@shared/dispatch-board";
 import { BILLING_PROFILE_STATUSES, BILLING_TYPES, INVOICE_TERMS } from "@shared/billing-profile-defaults";
 import { MAX_SURCHARGE_LABEL_LENGTH } from "@shared/field-surcharge";
-import { MAX_AREA_TREATED_SQFT, MAX_BUSINESS_LICENSE_LENGTH, TICKET_PERSON_ROLES } from "@shared/pesticide-record";
+import { MAX_AREA_TREATED_LINEAR_FT, MAX_AREA_TREATED_SQFT, MAX_BUSINESS_LICENSE_LENGTH, TICKET_PERSON_ROLES, TREATMENT_MEASUREMENTS } from "@shared/pesticide-record";
 import {
   INITIAL_CHARGE_AMOUNT_MODES,
   INITIAL_CHARGE_COLLECTORS,
@@ -273,6 +273,7 @@ export async function registerRoutes(
   const serviceWorkKindSchema = z.enum(SERVICE_WORK_KINDS);
   const serviceTypeSchema = insertServiceTypeSchema.extend({
     workKind: serviceWorkKindSchema.optional(),
+    treatmentMeasurement: z.enum(TREATMENT_MEASUREMENTS).optional(),
   });
   // Pass 36 (C5.4): one list with the client's labels (shared/agreement-types.ts SCHEDULING_MODES).
   const agreementSchedulingModeSchema = z.enum(SCHEDULING_MODES);
@@ -385,11 +386,12 @@ export async function registerRoutes(
   const ticketDateSchema = z
     .union([z.date(), z.string().refine((value) => /^\d{4}-\d{2}-\d{2}$|(Z|[+-]\d{2}:?\d{2})$/.test(value), "Send a day or a time with its zone").transform(parseDayOrInstant)])
     .pipe(z.date());
-  // Pass 62 (C3.9): who else was on the job, and the square feet a product was put on. The names, the licenses and the
+  // Pass 62 (C3.9): who else was on the job, and how much a product was put on. The names, the licenses and the
   // business's number are copied by the server, so no body carries them.
   const ticketPeopleSchema = z.array(z.object({ technicianId: z.string().min(1), role: z.enum(TICKET_PERSON_ROLES) }).strict()).max(20);
   const ticketMaterialSchema = insertProductApplicationSchema.omit({ serviceRecordId: true }).extend({
     areaTreatedSqft: z.number().int().min(1).max(MAX_AREA_TREATED_SQFT).nullable().optional(),
+    areaTreatedLinearFt: z.number().int().min(1).max(MAX_AREA_TREATED_LINEAR_FT).nullable().optional(),
   });
   const serviceRecordSchema = insertServiceRecordSchema.omit({ serviceDate: true, otherPeople: true, businessLicenseNumber: true }).extend({
     serviceDate: ticketDateSchema,
