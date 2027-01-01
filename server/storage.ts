@@ -1,3 +1,4 @@
+import type { StoredFileInfo, StoredFileKind } from "@shared/stored-files";
 import { ticketPeopleOf, type TicketPerson, type TicketPersonInput } from "@shared/pesticide-record";
 import { formatOrgDate, getOrgTimeZone, orgDayKey, orgDayRange, orgDayStart, orgToday, setOrgTimeZone, ORG_TIME_ZONE_SETTING_KEY } from "@shared/org-time";
 import {
@@ -21,7 +22,7 @@ import {
   agreementCancellationPolicies,
   billingPlans,
   appSettings,
-  serviceRecords, productApplications, materialProducts, targetPests, invoices, invoiceLineItems, invoiceCounters, communications,
+  serviceRecords, productApplications, materialProducts, storedFiles, type StoredFile, targetPests, invoices, invoiceLineItems, invoiceCounters, communications,
   payments, paymentApplications, creditMemos, creditApplications,
   billingProfiles, billingProfileTemplates, customerNotes,
   taxRates, taxRules, taxExemptionCertificates,
@@ -826,6 +827,17 @@ export interface AuditLogEntry {
 // passes its `tx` and gets the audit row committed atomically with the
 // mutation it describes.
 type AuditLogWriter = Pick<typeof db, "insert">;
+
+/** Pass 65 (C3.11a): a checked file (server/documents/file-check.ts) and what it belongs to. */
+export interface AddStoredFileInput {
+  kind: StoredFileKind;
+  locationId?: string;
+  materialProductId?: string;
+  fileName: string;
+  mimeType: string;
+  pageCount: number | null;
+  content: Buffer;
+}
 
 // Pass 33 (C5.1b): what a revert asks of an entity's write path - write the
 // change as `reverted` naming the source row instead of the generic `update`
@@ -2486,6 +2498,11 @@ export interface IStorage {
   getMaterialProducts(includeInactive?: boolean): Promise<MaterialProduct[]>;
   createMaterialProduct(data: InsertMaterialProduct): Promise<MaterialProduct>;
   updateMaterialProduct(id: string, data: Partial<InsertMaterialProduct>): Promise<MaterialProduct | undefined>;
+  // Pass 65 (C3.11a): the files people add (shared/stored-files.ts). A list never carries content.
+  getStoredFiles(filter: { locationId?: string; kinds?: readonly StoredFileKind[] }): Promise<StoredFileInfo[]>;
+  getStoredFile(id: string): Promise<StoredFile | undefined>;
+  addStoredFile(input: AddStoredFileInput, actor?: AuditActor): Promise<StoredFileInfo | undefined>;
+  archiveStoredFile(id: string, actor?: AuditActor): Promise<StoredFileInfo | undefined>;
   getTargetPests(includeInactive?: boolean): Promise<TargetPest[]>;
   createTargetPest(data: InsertTargetPest): Promise<TargetPest>;
   updateTargetPest(id: string, data: Partial<InsertTargetPest>): Promise<TargetPest | undefined>;
@@ -11406,6 +11423,93 @@ export class DatabaseStorage implements IStorage {
       return db.select().from(materialProducts).where(eq(materialProducts.orgId, this.orgId)).orderBy(asc(materialProducts.name));
     }
     return db.select().from(materialProducts).where(and(eq(materialProducts.orgId, this.orgId), eq(materialProducts.isActive, true))).orderBy(asc(materialProducts.name));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stored files (Pass 65, C3.11a; shared/stored-files.ts)
+  // ---------------------------------------------------------------------------
+
+  private readonly storedFileInfoColumns = {
+    id: storedFiles.id,
+    kind: sql<StoredFileKind>`${storedFiles.kind}`,
+    locationId: storedFiles.locationId,
+    materialProductId: storedFiles.materialProductId,
+    fileName: storedFiles.fileName,
+    mimeType: storedFiles.mimeType,
+    sizeBytes: storedFiles.sizeBytes,
+    pageCount: storedFiles.pageCount,
+    uploadedByLabel: storedFiles.uploadedByLabel,
+    createdAt: storedFiles.createdAt,
+  };
+
+  async getStoredFiles(filter: { locationId?: string; kinds?: readonly StoredFileKind[] }): Promise<StoredFileInfo[]> {
+    return db
+      .select(this.storedFileInfoColumns)
+      .from(storedFiles)
+      .where(and(
+        eq(storedFiles.orgId, this.orgId),
+        isNull(storedFiles.archivedAt),
+        filter.locationId ? eq(storedFiles.locationId, filter.locationId) : undefined,
+        filter.kinds ? inArray(storedFiles.kind, [...filter.kinds]) : undefined,
+      ))
+      .orderBy(desc(storedFiles.createdAt));
+  }
+
+  async getStoredFile(id: string): Promise<StoredFile | undefined> {
+    const [row] = await db.select().from(storedFiles).where(and(eq(storedFiles.orgId, this.orgId), eq(storedFiles.id, id)));
+    return row;
+  }
+
+  // Undefined when the location or the product is not this organization's. A label, and each of the organization's own
+  // documents, is one at a time: the earlier one is archived in the same transaction.
+  async addStoredFile(input: AddStoredFileInput, actor?: AuditActor): Promise<StoredFileInfo | undefined> {
+    return db.transaction(async (tx) => {
+      const locationId = input.locationId ?? null;
+      const materialProductId = input.materialProductId ?? null;
+      if (locationId) {
+        const [location] = await tx.select({ id: locations.id }).from(locations).where(and(eq(locations.orgId, this.orgId), eq(locations.id, locationId)));
+        if (!location) return undefined;
+      } else {
+        if (materialProductId) {
+          const [product] = await tx.select({ id: materialProducts.id }).from(materialProducts).where(and(eq(materialProducts.orgId, this.orgId), eq(materialProducts.id, materialProductId))).for("update");
+          if (!product) return undefined;
+        }
+        await tx.update(storedFiles).set({ archivedAt: new Date(), archivedByLabel: actor?.actorLabel ?? null }).where(and(
+          eq(storedFiles.orgId, this.orgId),
+          eq(storedFiles.kind, input.kind),
+          isNull(storedFiles.archivedAt),
+          materialProductId ? eq(storedFiles.materialProductId, materialProductId) : undefined,
+        ));
+      }
+      const [row] = await tx.insert(storedFiles).values({
+        orgId: this.orgId,
+        kind: input.kind,
+        locationId,
+        materialProductId,
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        sizeBytes: input.content.length,
+        pageCount: input.pageCount,
+        contentHash: createHash("sha256").update(input.content).digest("hex"),
+        contentBase64: input.content.toString("base64"),
+        uploadedByUserId: actor?.userId ?? null,
+        uploadedByLabel: actor?.actorLabel ?? null,
+      }).returning(this.storedFileInfoColumns);
+      if (locationId) await this.recordAuditLogTx(tx, { entityType: "location", entityId: locationId, action: "file_added", actor, after: { kind: row.kind, fileName: row.fileName } });
+      return row;
+    });
+  }
+
+  async archiveStoredFile(id: string, actor?: AuditActor): Promise<StoredFileInfo | undefined> {
+    return db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(storedFiles)
+        .set({ archivedAt: new Date(), archivedByLabel: actor?.actorLabel ?? null })
+        .where(and(eq(storedFiles.orgId, this.orgId), eq(storedFiles.id, id), isNull(storedFiles.archivedAt)))
+        .returning(this.storedFileInfoColumns);
+      if (row?.locationId) await this.recordAuditLogTx(tx, { entityType: "location", entityId: row.locationId, action: "file_removed", actor, before: { kind: row.kind, fileName: row.fileName } });
+      return row;
+    });
   }
 
   // Pass 20 (C3.4a): a product's default unit, allowed areas and default

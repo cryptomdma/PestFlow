@@ -654,6 +654,19 @@ follow, part 1 for the test on screen.
   asked for. Only someone with Manage Settings can change it. Open tickets follow the setting at once.
 - Automatic reads "pretreat", "pre-treat" or "preconstruction" in the type's name or category as a pretreatment, which asks for square feet.
 
+### Graphs, photos and labels - Pass 65 (C3.11a)
+
+**Run `npm install` after the merge** (one new package, `pdf-lib`), then restart `npm run dev:full`. Two lines on the first restart: the table `stored_files` and the
+permission `prepare_disclosures`, granted to the four built-in roles. No new env.
+
+**What to check by hand** (simulated browser only so far, which cannot shrink or turn a picture - so look at a real phone photo):
+- A location -> **Documents**: Add graph, Add photo. A photo is saved at a size worth printing. Remove asks first. History keeps both.
+- Settings -> Material Products: **Add label**, then the link Label and Replace.
+- Settings -> **State Documents**: the Consumer Information Sheet and the builders guide. PestFlow does not write them: the rule says the Department's own sheet
+  must be used.
+- A PDF locked against copying is refused with what to do about it. Many manufacturers' labels are locked: open it, print it to PDF, add that.
+- Settings -> Roles: **Graphs and termite disclosures**. A role you made yourselves does not have it ticked.
+
 ## Known issues solved
 - Windows requires `cross-env` for NODE_ENV in scripts
 - `.env` must be loaded with `import "dotenv/config";`

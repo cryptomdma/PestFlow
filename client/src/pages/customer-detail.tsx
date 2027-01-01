@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { LocationFilesPanel } from "@/components/stored-files";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -110,7 +111,7 @@ import {
   ArrowLeft, Mail, Phone, MapPin, Plus, Calendar, FileText, MessageSquare,
   ClipboardList, Building2, User, ChevronDown, ArrowUpRight, StickyNote,
   Flag, History,
-  CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target, Layers } from "lucide-react";
+  CreditCard, KeyRound, Ruler, ChevronUp, Check, Link2, Target, Layers, FolderOpen } from "lucide-react";
 import type { Account, AuditLog, Customer, Contact, Location, Appointment, Invoice, Service, ServiceRecord, ProductApplication, Communication, CustomerNote, BillingPlan, BillingProfile, BillingProfileTemplate, NoteRevision, Agreement, AgreementCancellationPolicy, AgreementTemplate, AgreementType, ServiceType, Technician, Opportunity, OpportunityCategory, OpportunityDisposition } from "@shared/schema";
 
 interface CustomerDetailCompatResponse {
@@ -4356,7 +4357,7 @@ export default function CustomerDetail() {
     // The Comms trigger's value is "comms"; links written as ?tab=communications
     // selected nothing before Pass 33 - both spellings land on the tab now.
     const tab = requestedTab === "communications" ? "comms" : requestedTab;
-    if (tab && ["contacts", "agreements", "services", "invoices", "comms", "opportunities", "history"].includes(tab) && (tab !== "invoices" || canViewBilling)) {
+    if (tab && ["contacts", "agreements", "services", "invoices", "comms", "opportunities", "documents", "history"].includes(tab) && (tab !== "invoices" || canViewBilling)) {
       setActiveTab(tab);
     }
   }, [requestedTab, canViewBilling]);
@@ -4883,6 +4884,7 @@ export default function CustomerDetail() {
             <TabsTrigger value="opportunities" data-testid="tab-opportunities"><Target className="h-3 w-3 mr-1" /> Opportunities ({locationCounts?.opportunities ?? 0}){returnedAlerts?.some((alert) => alert.locationId === activeLocationId) ? <Flag className="ml-1 h-3 w-3 fill-destructive text-destructive" aria-label="A returned payment needs follow-up" data-testid="flag-opportunities-tab" /> : null}</TabsTrigger>
             {canViewBilling ? <TabsTrigger value="invoices" data-testid="tab-invoices"><FileText className="h-3 w-3 mr-1" /> Invoices ({locationCounts?.invoices ?? 0})</TabsTrigger> : null}
             <TabsTrigger value="comms" data-testid="tab-comms"><MessageSquare className="h-3 w-3 mr-1" /> Comms ({locationCounts?.communications ?? 0})</TabsTrigger>
+            <TabsTrigger value="documents" data-testid="tab-documents"><FolderOpen className="h-3 w-3 mr-1" /> Documents</TabsTrigger>
             {/* No count: audit rows aren't part of the location-counts rollup, and a
                 "(0)" that never moves would read as broken rather than empty. */}
             <TabsTrigger value="history" data-testid="tab-history"><History className="h-3 w-3 mr-1" /> History</TabsTrigger>
@@ -5013,6 +5015,11 @@ export default function CustomerDetail() {
                 </CardContent>
               </Card>
             ))}
+          </TabsContent>
+
+          {/* Pass 65 (C3.11): the graphs and photos, and the termite disclosures made from them. */}
+          <TabsContent value="documents" className="mt-4 space-y-3">
+            <LocationFilesPanel locationId={activeLocationId} />
           </TabsContent>
 
           <TabsContent value="history" className="mt-4 space-y-3">

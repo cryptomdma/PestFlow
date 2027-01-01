@@ -1,5 +1,7 @@
 import { getOrgTimeZone, isTimeZone, orgDayStart, orgToday } from "@shared/org-time";
-import type { Express } from "express";
+import express, { type Express } from "express";
+import { LOCATION_FILE_KINDS, MAX_STORED_FILE_BYTES, ORGANIZATION_FILE_KINDS, cleanFileName, describeFileSize, type StoredFileKind } from "@shared/stored-files";
+import { StoredFileRefused, checkStoredFile } from "./documents/file-check";
 import { createServer, type Server } from "http";
 import {
   insertCustomerSchema, insertContactSchema, insertLocationSchema,
@@ -3815,6 +3817,72 @@ export async function registerRoutes(
     const includeInactive = req.query.includeInactive === "true";
     const data = await req.storage.getMaterialProducts(includeInactive);
     res.json(data);
+  });
+
+  // ---- Files (Pass 65, C3.11a; shared/stored-files.ts). The body is the file itself; everybody who can sign in may open one, as
+  // they may open the customer. Checked for what it is, not for what it is called.
+  const rawFile = express.raw({ type: () => true, limit: MAX_STORED_FILE_BYTES });
+  const takeFile: RequestHandler<any> = (req, res, next) => rawFile(req, res, (error?: any) => {
+    if (error?.type === "entity.too.large") return res.status(413).json({ message: `The file is too big. The most PestFlow keeps is ${describeFileSize(MAX_STORED_FILE_BYTES)}.` });
+    next(error);
+  });
+  const storeFile = async (req: Request, res: any, target: { kind: StoredFileKind; locationId?: string; materialProductId?: string }) => {
+    try {
+      const content = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const checked = await checkStoredFile(content);
+      const row = await req.storage.addStoredFile({ ...target, ...checked, content, fileName: cleanFileName(typeof req.query.fileName === "string" ? req.query.fileName : null) }, getAuditActor(req));
+      if (!row) return res.status(404).json({ message: "Not found" });
+      res.status(201).json(row);
+    } catch (e: any) {
+      if (e instanceof StoredFileRefused) return res.status(400).json({ code: "FILE_REFUSED", message: e.message });
+      throw e;
+    }
+  };
+
+  app.get("/api/locations/:id/files", async (req, res) => {
+    res.json(await req.storage.getStoredFiles({ locationId: req.params.id, kinds: LOCATION_FILE_KINDS }));
+  });
+
+  app.post("/api/locations/:id/files", requirePermission(PERMISSIONS.PREPARE_DISCLOSURES), takeFile, async (req, res, next) => {
+    const kind = z.enum(LOCATION_FILE_KINDS).safeParse(req.query.kind);
+    if (!kind.success) return res.status(400).json({ message: "Say whether it is a graph or a photo" });
+    await storeFile(req, res, { kind: kind.data, locationId: req.params.id }).catch(next);
+  });
+
+  app.get("/api/product-labels", async (req, res) => {
+    res.json(await req.storage.getStoredFiles({ kinds: ["PRODUCT_LABEL"] }));
+  });
+
+  app.post("/api/material-products/:id/label", requirePermission(PERMISSIONS.MANAGE_SETTINGS), takeFile, async (req, res, next) => {
+    await storeFile(req, res, { kind: "PRODUCT_LABEL", materialProductId: req.params.id }).catch(next);
+  });
+
+  app.get("/api/organization/files", async (req, res) => {
+    res.json(await req.storage.getStoredFiles({ kinds: ORGANIZATION_FILE_KINDS }));
+  });
+
+  app.post("/api/organization/files", requirePermission(PERMISSIONS.MANAGE_SETTINGS), takeFile, async (req, res, next) => {
+    const kind = z.enum(ORGANIZATION_FILE_KINDS).safeParse(req.query.kind);
+    if (!kind.success) return res.status(400).json({ message: "Say which document it is" });
+    await storeFile(req, res, { kind: kind.data }).catch(next);
+  });
+
+  app.get("/api/files/:id", async (req, res) => {
+    const file = await req.storage.getStoredFile(req.params.id);
+    if (!file) return res.status(404).json({ message: "File not found" });
+    res.setHeader("Content-Type", file.mimeType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Content-Disposition", `${req.query.download === "1" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`);
+    res.send(Buffer.from(file.contentBase64, "base64"));
+  });
+
+  // Put away, not deleted: what was printed with it can still be shown.
+  app.post("/api/files/:id/remove", requirePermission(PERMISSIONS.PREPARE_DISCLOSURES), async (req, res) => {
+    const file = await req.storage.getStoredFile(req.params.id);
+    if (!file || file.archivedAt) return res.status(404).json({ message: "File not found" });
+    if (!file.locationId && !can(req.user!.role, PERMISSIONS.MANAGE_SETTINGS)) return res.status(403).json({ message: `Only ${describePermissionHolders(PERMISSIONS.MANAGE_SETTINGS)} can remove this (Manage Settings)` });
+    res.json(await req.storage.archiveStoredFile(file.id, getAuditActor(req)));
   });
 
   app.post("/api/material-products", requirePermission(PERMISSIONS.MANAGE_SETTINGS), async (req, res) => {

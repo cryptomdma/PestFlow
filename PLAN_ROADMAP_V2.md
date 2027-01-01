@@ -406,7 +406,8 @@ so every field action is a route and every screen is data from a read — no pag
 | C3.8 (**Pass 59**) — **done** (`feature/phase-3-ticket-review`, 2026-12-27; see "Shipped in Pass 59" at the end of Part D) | **Ticket Review viewport** (`OWNER_FEEDBACK.md` FB-002, QUALIFIED 2026-10-07 in Pass 36, which touched the file for C5.4's links and built only FB-010 by the owner's word). "Currently requires horizontal scroll." What exists: the page is full width (`p-4 sm:p-6`, no max-width); the queue row is a five-column grid from `md` up (`row-review-ticket-*`, a `div[role=button]` since Pass 36); the modal is `sm:max-w-3xl` with vertical scroll only (`max-h-[92vh] overflow-y-auto`). Which element overflows has not been rendered by any session - the modal's billing table (`VisitBillingTable`) and the materials rows are the candidates; the pass needs the owner's screen width and the surface named. Unscheduled - the owner sequences it. | FB-002 | — | which surface scrolls, at what width |
 | C3.9 (**Pass 62**) — **done** (`feature/phase-3-state-pesticide-record`, 2026-12-31; see "Shipped in Pass 62" at the end of Part D) | **The state pesticide record**: the business's TPCL number, everyone on the job with their license, square feet treated on termite work, on the ticket and the service report; the TPCL number on invoices. Left out, for the owner to ask for: barrier and preconstruction fields, a list of records for a period. | (owner, 2026-12-31) | C3.5 | no |
 | C3.10 (**Pass 64**) — **done** (`feature/phase-3-termite-measurements`, 2027-01-01; see "Shipped in Pass 64" at the end of Part D) | **Linear feet on termite work**: a linear feet field beside the square feet one on each product, on the ticket, Ticket Review, the service report and the "not recorded yet" line; which one is asked for is set per service type by an admin. | FB-053 | C3.9 | no |
-| C3.11 | **Termite disclosure documents** (4 TAC 7.174, read 2027-01-01 from the Department of Agriculture's own copy; the license holder judges it). What goes with every written termite estimate: the business and the property; a diagram with the perimeter, the activity, the areas to be treated, the conducive conditions and the construction; the label of each product; the warranty; the concentration or the number of bait stations; fixed statements and definitions in 8-point type; the consumer information sheet (7.147); an approval signature by a certified applicator or licensed termite technician; kept two years. A re-treatment needs the label, a diagram and the sheet. **What is missing underneath**: PestFlow stores no uploaded file (no diagram, photo or label), has no estimate, and takes no drawn signature. **Sizes**: (a) stored files - a diagram or photo on a location, a label on a product - one pass; (b) the disclosure itself - a form on the location that fills in what is known, the price, the treatment, the warranty, printed as one PDF with the labels and the sheet behind it - one large pass or two; (c) emailing it and keeping the customer's acceptance - one pass; (d) drawing the graph inside PestFlow instead of uploading one - its own pass, last. Unscheduled: the owner says whether it is in MVP. | FB-054, FB-017 | C3.10 | In MVP or after; upload or draw the graph; who signs, and how |
+| C3.11 | **Termite disclosure documents** (4 TAC 7.174, read 2027-01-01 from the Department of Agriculture's own copy; the license holder judges it). What goes with every written termite estimate: the business and the property; a diagram with the perimeter, the activity, the areas to be treated, the conducive conditions and the construction; the label of each product; the warranty; the concentration or the number of bait stations; fixed statements and definitions in 8-point type; the consumer information sheet (7.147); an approval signature by a certified applicator or licensed termite technician; kept two years. A re-treatment needs the label, a diagram and the sheet. **What is missing underneath**: PestFlow stores no uploaded file (no diagram, photo or label), has no estimate, and takes no drawn signature. **Sizes**: (a) stored files - a diagram or photo on a location, a label on a product - one pass; (b) the disclosure itself - a form on the location that fills in what is known, the price, the treatment, the warranty, printed as one PDF with the labels and the sheet behind it - one large pass or two; (c) emailing it and keeping the customer's acceptance - one pass; (d) drawing the graph inside PestFlow instead of uploading one - its own pass, last. **In MVP since 2027-01-01 (owner: "Yes, add it to the MVP"): (a) and (b), signed on paper.** (c) and (d) after. | FB-054, FB-017 | C3.10 | - |
+| C3.11a (**Pass 65**) — **done** (`feature/phase-3-stored-files`, 2027-01-01; see "Shipped in Pass 65" at the end of Part D) | **Files people add**: a graph or photo on a location, a label on a product, the Department's two documents on the organization; in the database. | FB-054 | C3.10 | no |
 
 ### Phase 4 — Scheduling and dispatch (D8's deferred scheduling pass, split)
 
@@ -7043,6 +7044,24 @@ unchanged counts; 22 API assertions, 19 on the pure functions, 27 driving the re
 setting); Passes 56 (108), 57 (450 and 124), 62 (52) and 63 (38) re-run, 0 failed. **Not run**: a real browser; the owner's database; the smoke
 scripts of Passes 49 to 54.
 
+**Shipped in Pass 65** (`feature/phase-3-stored-files`, 2027-01-01) — the C3.11a row as built. Decisions in Part E, "Decisions of 2027-01-01 for Passes 65 and 66".
+Signatures:
+
+```ts
+// shared/stored-files.ts: STORED_FILE_KINDS, StoredFileInfo (never the content), cleanFileName, sniffMimeType; limits 15 MB, 150 pages
+// stored_files (server/stored-files-bootstrap.ts): org, kind, location or product, name, type, size, pages, hash, content_base64, who, archived_at
+// server/documents/file-check.ts: checkStoredFile(bytes) -> type and pages, or StoredFileRefused in words for the person
+// GET / POST /api/locations/:id/files?kind=; GET /api/product-labels; POST /api/material-products/:id/label; GET / POST /api/organization/files?kind=;
+//   GET /api/files/:id; POST /api/files/:id/remove. An upload's body is the file itself, its name in ?fileName=
+// PREPARE_DISCLOSURES (every built-in role) for a location's files; MANAGE_SETTINGS for labels and the state's documents
+// client/src/components/stored-files.tsx: LocationFilesPanel, ProductLabelControl, StateDocumentsCard, AddFileButton
+// dependency: pdf-lib 1.17.1 (MIT) - PDFKit draws but cannot open a PDF
+```
+
+Verified in a cloud container (Linux, Node 22, PostgreSQL 16) on seeded data: `npm run check` and `npm run build` clean; double boot with unchanged
+counts; 36 API assertions, 14 driving the real client in jsdom; Passes 57 (454 and 124), 62 (52) and 64 (22) re-run, 0 failed; 61 (34 of 35 - it counts the permissions of each role, which are one more now). **Not run**: a real browser - the
+shrinking and turning of a phone photo happens there and nowhere else; the owner's database.
+
 ## Part E — Decision log
 
 **Owner review of 2026-09-19** (answers to the questions the 2026-09-17 plan raised):
@@ -7828,3 +7847,16 @@ The owner asked for both fields and for the requirement to be an admin's setting
 | 4 | The fixed-unit wording of 4 TAC 7.144(b)(1) is reported to the owner, not enforced | The license holder judges it; "Linear and square feet" is one choice away |
 | 5 | Tickets already posted with square feet only now read as missing linear feet until finalized | They are test data, and the setting can say "either" |
 | 6 | No linear feet on the location yet | It is the diagram's perimeter, so it goes with the disclosure (C3.11) |
+
+### Decisions of 2027-01-01 for Passes 65 and 66 (C3.11, the termite disclosure)
+
+The owner put the disclosure in MVP as a PDF to sign on paper. The rest is the session's choice and the owner's to change.
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Files are kept in the database, not on the disk or with a storage service | It survives a new release, a backup holds it, and no second account or bill is needed; the host is not chosen yet |
+| 2 | The Department's sheet and guide are uploaded, not rewritten | 4 TAC 7.147(f): the Department's own sheet must be used |
+| 3 | A photo is shrunk in the browser to 2400 points on its long side | A phone's 8 MB becomes about half a megabyte and still prints sharp |
+| 4 | Removing archives | The disclosure it went out with is kept two years |
+| 5 | One permission covers the files and the disclosure, and a technician has it | The rule has a licensed technician or applicator write the estimate |
+| 6 | One new tab, Documents, on the location | The disclosure goes there too, so nothing is added to a crowded screen |

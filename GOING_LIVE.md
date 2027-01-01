@@ -5,16 +5,18 @@ real server. Nothing here has been bought, signed up for or chosen.
 
 ## 1. Your test on screen
 
-Passes 44 to 64 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
+Passes 44 to 65 were tested by scripts and a simulated browser. Nobody has looked at them. One visit, start to finish, covers most of it;
 anything that looks wrong goes into `OWNER_FEEDBACK.md` and is fixed first. "The details" are the sections of `DEV_NOTES.md` named after
 each pass.
 
-Before: `git pull`, `npm run dev:full`.
+Before: `git pull`, **`npm install`** (Pass 65 uses one more package), `npm run dev:full`.
 
 **As yourself** (`admin@heritage.local`)
 - [ ] Settings -> Organization Branding: enter the TPCL number, address and phone. Settings -> Users: every technician has a license number.
 - [ ] Settings -> Service Types: open a termite type. **Area Treated** says which measurement its tickets ask for. Automatic is linear feet, and
       square feet on a pretreatment.
+- [ ] Settings -> State Documents: download the Consumer Information Sheet from the Department of Agriculture and add it. Settings -> Material
+      Products: **Add label** on your termiticide. Each opens when you click it.
 - [ ] Settings -> Users: add a person, copy their invite link, open it in a private window and set the password. They are signed in.
 - [ ] Settings -> Roles: what Support and Technician may do is what you want. Technicians who sell need Manage agreements. (Until Pass 61 this
       list had no box for it, nor for Edit customers, Schedule work and the invoices.)
@@ -22,6 +24,7 @@ Before: `git pull`, `npm run dev:full`.
 
 **As the office** (`support@heritage.local`)
 - [ ] Add a customer with a location. Set Construction beside Sq Ft; it shows on the location.
+- [ ] The location's **Documents** tab: **Add graph** with a phone photo of a hand-drawn graph. It comes up the right way round and opens large.
 - [ ] Create a service, place it on the Schedule for the technician, today. Its card covers the time it takes, in the 30-minute, 1-hour and
       2-hour views.
 - [ ] Place a second visit on top of it. You are told what is in the way; go back once, then go ahead. Both cards read Double-booked.
@@ -52,7 +55,8 @@ Before: `git pull`, `npm run dev:full`.
 - **HTTPS** in front of it, passing the usual `X-Forwarded-Proto` and `X-Forwarded-For` headers. Without HTTPS nobody can sign in.
 - **A web address** of your own, for example `app.` in front of your domain. Customers see it in every pay link.
 - **Backups of the database**, daily, kept for at least 30 days, and one of them restored once before you rely on them. Everything is in the database,
-  PDFs included; the server's own disk holds nothing. Your logo is a link to a picture, so host that picture somewhere that stays up.
+  PDFs, graphs, photos and labels included; the server's own disk holds nothing, so a new release loses nothing. Expect about half a megabyte
+  a picture. Your logo is a link to a picture, so host that picture somewhere that stays up.
 
 ### Its settings
 | Variable | What |

@@ -178,6 +178,9 @@ export const PERMISSIONS = {
   // no invoice, payment, statement or report. Every built-in profile holds it, the technician included; the office
   // unticks it in Settings -> Roles. VIEW_BILLING includes it (PERMISSION_INCLUDED_IN).
   VIEW_BALANCES: "view_balances",
+  // Pass 65 (C3.11): files on a location, and the termite disclosure made from them. The technician's too: the rule has a
+  // licensed technician or applicator write the estimate.
+  PREPARE_DISCLOSURES: "prepare_disclosures",
   MANAGE_SETTINGS: "manage_settings",
 } as const;
 
@@ -231,6 +234,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   manage_agreements: "Manage agreements",
   view_billing: "View invoices and payments",
   view_balances: "View customer balances",
+  prepare_disclosures: "Graphs and termite disclosures",
   manage_settings: "Manage Settings",
 };
 
@@ -272,6 +276,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   manage_agreements: "Create, change and cancel agreements.",
   view_billing: "Open invoices, payments, credits, statements and reports, balances included. A visit's own price and what is due today show without it.",
   view_balances: "See what a customer owes, how old it is and money on account - on the customer and on the visit in the Tech View. Opens no invoice, payment or report.",
+  prepare_disclosures: "Add a graph or a photo to a location, and write its termite disclosure. Everybody who can open the customer sees them.",
   manage_settings: "Every Settings card - reference lists, templates, zones, rules, role profiles, users and technicians, the payment provider.",
 };
 
@@ -284,7 +289,7 @@ export const PERMISSION_INCLUDED_IN: Partial<Record<Permission, Permission>> = {
 export const PERMISSION_GROUPS = [
   {
     label: "Customers",
-    permissions: [PERMISSIONS.EDIT_CUSTOMERS, PERMISSIONS.VIEW_BALANCES, PERMISSIONS.VIEW_BILLING],
+    permissions: [PERMISSIONS.EDIT_CUSTOMERS, PERMISSIONS.PREPARE_DISCLOSURES, PERMISSIONS.VIEW_BALANCES, PERMISSIONS.VIEW_BILLING],
   },
   {
     label: "Tickets",
@@ -381,6 +386,7 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.TAKE_PAYMENT_FIELD,
     PERMISSIONS.VIEW_CARD_ON_FILE,
     PERMISSIONS.VIEW_BALANCES,
+    PERMISSIONS.PREPARE_DISCLOSURES,
   ]),
   support: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -405,6 +411,7 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.MANAGE_AGREEMENTS,
     PERMISSIONS.VIEW_BILLING,
     PERMISSIONS.VIEW_BALANCES,
+    PERMISSIONS.PREPARE_DISCLOSURES,
   ]),
   manager: new Set<Permission>([
     PERMISSIONS.POST_SERVICE_TICKET,
@@ -444,6 +451,7 @@ export const ROLE_PERMISSIONS: Record<BuiltInRole, ReadonlySet<Permission>> = {
     PERMISSIONS.MANAGE_AGREEMENTS,
     PERMISSIONS.VIEW_BILLING,
     PERMISSIONS.VIEW_BALANCES,
+    PERMISSIONS.PREPARE_DISCLOSURES,
   ]),
   admin: new Set<Permission>(Object.values(PERMISSIONS)),
 };

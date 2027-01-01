@@ -136,6 +136,8 @@ Product owner feedback from hands-on testing — notes for the dev to review, qu
 
 - [ ] **FB-054 — Termite disclosure documents** (owner, in session, 2027-01-01)
   - "... along with tda compliant disclosure forms, including a graph, estimate, warranty and chemical details."
+  - 2027-01-01: "Yes, add it to the MVP" (the form as one PDF to sign on paper).
+  > **Review (2027-01-01, Pass 65):** ACCEPTED — the files it needs are built (`feature/phase-3-stored-files`); the form is Pass 66.
   > **Review (2027-01-01):** QUALIFIED — scoped, not built; the owner says whether it goes in MVP. Roadmap row C3.11 has the sizes. FB-017 (warranty information) belongs with it.
 
 ## Schedule Board
